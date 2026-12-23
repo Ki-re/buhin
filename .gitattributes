@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.buhin binary
+*.png binary
+*.ico binary
+*.woff2 binary
+crates/**/tests/fixtures/** -text
