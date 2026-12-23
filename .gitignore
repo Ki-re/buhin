@@ -1,0 +1,15 @@
+/target/
+**/*.rs.bk
+*.buhin
+!crates/**/tests/fixtures/**/*.buhin
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.claude/
+node_modules/

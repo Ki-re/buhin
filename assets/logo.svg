@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="buhin-logo-title">
+  <title id="buhin-logo-title">Buhin</title>
+  <rect width="128" height="128" rx="28" fill="#15171C"/>
+  <g fill="#F2A63B">
+    <rect x="44" y="22" width="40" height="36" rx="7"/>
+    <rect x="36" y="30" width="9" height="5" rx="2.5"/>
+    <rect x="36" y="45" width="9" height="5" rx="2.5"/>
+    <rect x="83" y="30" width="9" height="5" rx="2.5"/>
+    <rect x="83" y="45" width="9" height="5" rx="2.5"/>
+  </g>
+  <circle cx="53" cy="31" r="3" fill="#15171C"/>
+  <g fill="#F4EFE6">
+    <rect x="20" y="70" width="40" height="36" rx="7"/>
+    <rect x="68" y="70" width="40" height="36" rx="7"/>
+  </g>
+</svg>
