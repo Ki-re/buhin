@@ -130,6 +130,7 @@ fn the_add_form_says_what_it_needs() {
     let offers = Offers::new();
     let page = offers.site.page(&offers.url("/offers/new"));
     assert_eq!(page.texts("h1"), ["Add offer"]);
+    assert_eq!(page.texts(".breadcrumbs li"), ["Parts", "10k", "Add offer"]);
     assert_eq!(
         page.texts(".sentence"),
         [
@@ -204,6 +205,10 @@ fn an_offer_keeps_everything_that_was_entered() {
     let url = offers.url(&format!("/offers/{}", offer["id"].as_str().unwrap()));
     let page = site.page(&url);
     assert_eq!(page.texts("h1"), ["Edit offer"]);
+    assert_eq!(
+        page.texts(".breadcrumbs li"),
+        ["Parts", "10k", "Edit offer"]
+    );
     assert_eq!(page.texts(".sentence"), [""; 0]);
     assert_eq!(page.texts("datalist option").len(), 1);
     let shown = page.form(FORM);
@@ -630,6 +635,7 @@ fn the_offers_of_an_archived_part_are_only_shown() {
         .get(&edit.action)
         .assert_page_with(200, archived(&edit.action));
     assert_eq!(page.texts("h1"), ["Offer"]);
+    assert_eq!(page.texts(".breadcrumbs li"), ["Parts", "10k", "Offer"]);
     assert_eq!(
         page.alert(),
         "This part is archived. Restore it to change it."
