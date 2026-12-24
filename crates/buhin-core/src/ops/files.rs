@@ -9,15 +9,21 @@ use uuid::Uuid;
 use crate::error::{ConflictReason, Error, Result};
 use crate::home::Home;
 use crate::store::blobs::retry_transient;
-use crate::validate;
 
 const CHECK_SOURCE: &str = "Check that the path names an existing file that you may read.";
 const NO_DIRECTORY: &str = "Create the directory first, or choose an existing one.";
 const CHECK_DEST: &str =
     "Check that you may write to this directory and that no program has the file open.";
 
-/// Opens a regular file of at most 256 MiB for reading, but none of the store's database.
-pub(super) fn open_source(home: &Home, field: &str, path: &str) -> Result<File> {
+/// Opens a regular file for reading, but none of the store's database.
+///
+/// `check_size` is the rule for its size in bytes; its first argument is `field`.
+pub(super) fn open_source(
+    home: &Home,
+    field: &str,
+    path: &str,
+    check_size: impl FnOnce(&str, u64) -> Result<()>,
+) -> Result<File> {
     let source = absolute(field, path)?;
     let unreadable = |error: io::Error| failed("read", source, &error).with_hint(CHECK_SOURCE);
     // Before it is opened, because opening or reading a pipe waits for its writer.
@@ -35,7 +41,7 @@ pub(super) fn open_source(home: &Home, field: &str, path: &str) -> Result<File> 
         )
         .with_hint("Choose another file; the database is in use."));
     }
-    validate::file_size(field, metadata.len())?;
+    check_size(field, metadata.len())?;
     File::open(source).map_err(unreadable)
 }
 
