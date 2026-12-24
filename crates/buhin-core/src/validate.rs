@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
 use crate::money::Money;
-use crate::normalize::{name_key, split_authority, strip_http};
+use crate::normalize::{split_authority, strip_http, term_key};
 
 const MAX_LINE: usize = 200;
 const MAX_LONG_TEXT: usize = 10_000;
@@ -225,17 +225,17 @@ pub fn idempotency_key(field: &str, key: &str) -> Result<()> {
     ))
 }
 
-/// The distinct terms of a search query, in any letter case, as they are first written.
+/// The distinct terms of a search query by `term_key`, as they are first written.
 pub(crate) fn query_terms(query: &str) -> Vec<&str> {
     let mut seen = HashSet::new();
     query
         // SQLite ends a text at NUL, so it cannot be part of a term.
         .split(|c: char| c.is_whitespace() || c == '\0')
-        .filter(|term| !term.is_empty() && seen.insert(name_key(term)))
+        .filter(|term| !term.is_empty() && seen.insert(term_key(term)))
         .collect()
 }
 
-/// A search query: at most 500 characters and 20 distinct terms, in any letter case.
+/// A search query: at most 500 characters and 20 distinct terms.
 pub fn search_query(field: &str, query: &str) -> Result<()> {
     max_chars(field, query, MAX_QUERY)?;
     if query_terms(query).len() <= MAX_QUERY_TERMS {
@@ -608,8 +608,9 @@ mod tests {
         let terms: Vec<String> = (1..=20).map(|n| format!("é{n}")).collect();
         let query = terms.join(" \t");
         check(search_query("f", &query), true);
-        // Another letter case is the same term.
-        check(search_query("f", &format!("{query}\nÉ1")), true);
+        // Another letter case is the same term, but in a short one for ASCII letters only.
+        check(search_query("f", &format!("{query}\nÉ20")), true);
+        check(search_query("f", &format!("{query}\nÉ1")), false);
         check(search_query("f", &format!("{query} é21")), false);
         // NUL separates terms too.
         check(search_query("f", &terms.join("\0")), true);
