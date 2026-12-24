@@ -922,8 +922,8 @@ is clickable.
 `enctype="multipart/form-data"`. The hint states the size limit. `accept` is
 `.buhin` for packages and absent for attachments. The file is the last field of its
 form: when an upload is stopped at the size limit, the fields before it have arrived
-and the form can show them again. Browsers cannot keep a chosen file, so when a form with a file returns with an error, the error summary's text
-ends with "Choose the file again."
+and the form can show them again. Browsers cannot keep a chosen file, so when a form
+with a file returns with an error, the error summary's text ends with "Choose the file again."
 
 ```html
 <div class="field">
@@ -1373,8 +1373,8 @@ page outputs a sentence of its own. It never contains a control. **Tokens:** tex
 ### 3.26 Left out on purpose
 
 Tabs (a part's sections are panels on one page, which the browser can search),
-toasts, tooltips, menus, icon buttons, dialogs (a confirmation is a page), switches, date pickers,
-progress bars, avatars, carousels, charts, a theme switch and row selection.
+toasts, tooltips, menus, icon buttons, dialogs (a confirmation is a page), switches,
+date pickers, progress bars, avatars, carousels, charts, a theme switch and row selection.
 
 ## 4. Page patterns
 
@@ -1440,7 +1440,8 @@ the record itself:
 
 - **Primary:** the search field. There is no primary button.
 - **Operations:** `part_search` twice, for its `total` (without a filter, and with
-  `in_stock` false), so that each number is that of the list it links to, `project_list` (first 10 active projects and `total`), `stock_log`
+  `in_stock` false), so that each number is that of the list it links to,
+  `project_list` (first 10 active projects and `total`), `stock_log`
   (10 newest).
 - **Narrow:** the stats wrap; the tables keep their columns and scroll.
 - **Review of agents' work:** the "By" column shows the actor of each movement, so
@@ -2246,6 +2247,9 @@ hostile text (every free text field holds `<b title="x">&'`).
   of `.field-group`.
 - S10. Inside `ui/`, `PreEscaped` occurs nowhere; the document type comes from
   `maud::DOCTYPE`.
+- S11. In the narrow block of `ui/tokens.css`, `--text-body` and `--text-code` have the
+  size `1rem`. In `ui/components.css` the text of `.input`, `.input-number` and
+  `.input-lines` is one of these two tokens, or inherited from `body`.
 
 **Rendered pages**
 
