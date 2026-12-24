@@ -669,8 +669,8 @@ request inside `spawn_blocking`. The only script is htmx, one vendored static fi
 that the binary serves from its own origin.
 
 `buhin_web::serve` takes a `Config`: the home, the address to bind (default
-`127.0.0.1:7341`), the public origin and the token. It blocks until Ctrl-C and then
-gives running requests 10 seconds.
+`127.0.0.1:7341`), the public origin and the token. It blocks until Ctrl-C, then gives
+running requests 10 seconds and store work whose client is gone at most 10 more.
 
 - **Loopback** is `127.0.0.1` or `::1`. It has no public origin, and a token only when
   one is given.
