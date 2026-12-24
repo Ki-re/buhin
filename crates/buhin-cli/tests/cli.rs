@@ -283,6 +283,44 @@ fn an_unknown_operation_suggests_the_closest_one() {
 }
 
 #[test]
+fn help_for_an_operation_names_the_right_form() {
+    let test = TestHome::new();
+    let home = test.home().root().join("none");
+    for word in ["part_get", "nope"] {
+        let error = run(&home, &["help", word]).error(2, "invalid_input");
+        let hint = error["hint"].as_str().unwrap();
+        assert!(hint.contains("`buhin <operation> --help`"), "{hint}");
+    }
+    for arguments in [&["help"][..], &["help", "ops"]] {
+        let help = run(&home, arguments);
+        assert_eq!((help.exit, help.stderr.as_str()), (0, ""));
+    }
+    assert!(!home.exists());
+}
+
+#[test]
+fn the_export_example_of_the_guide_saves_a_file() {
+    let test = TestHome::new();
+    let home = test.home().root();
+    let project = ["project_create", "name=Lamp", "slug=lamp"];
+    run(home, &[&project[..], &["--idempotency-key", "p"]].concat()).json();
+
+    let guide = run(home, &["guide"]).stdout;
+    let example = guide
+        .lines()
+        .find_map(|line| line.strip_prefix("  buhin bom_export "))
+        .unwrap();
+    let mut command = buhin(home);
+    command.arg("bom_export").args(example.split(' '));
+    let export = finish(command.current_dir(home));
+    assert_eq!((export.exit, export.stdout.as_str()), (0, ""), "{export:?}");
+    let file = example.split(' ').next_back().unwrap();
+    let csv = fs::read_to_string(home.join(file)).unwrap();
+    assert!(csv.lines().next().unwrap().contains(','), "{csv}");
+    assert_clean(test.home());
+}
+
+#[test]
 fn the_readme_calls_operations_that_exist() {
     let readme = include_str!("../../../README.md");
     let called: Vec<_> = readme
