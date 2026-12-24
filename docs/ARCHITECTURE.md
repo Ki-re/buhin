@@ -300,8 +300,8 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Typed ids | `id.rs` | `PartId`, `OfferId`, `SupplierId`, `ProjectId`, `AttachmentId`, `MovementId`; UUIDv7; a malformed id is `invalid_input` |
 | `Timestamp` | `time.rs` | RFC 3339 UTC, millisecond precision; supplied by the transaction, never read from the clock inside an operation |
 | `Money`, `Currency` | `money.rs` | `i64` micro-units; decimal string in JSON; a JSON number is accepted through its shortest decimal text; more than six fractional digits or overflow is `invalid_input`; checked arithmetic; half-up rounding helper for derived values |
-| `Quantity`, `UnitKind` | `units.rs` | Parse and format electronics notation to SI. The SI value is built from one decimal conversion of mantissa digits and exponent (never by multiplying floats), so equal quantities are equal numbers; the canonical text re-parses to the same number; total, never panics |
-| Catalog | `catalog.rs` | SPEC Appendix A and B as static data: categories with identity parameter, stock units, parameter keys with kind and aliases |
+| `Quantity` | `units.rs` | Parse and format electronics notation to SI. The SI value is built from one decimal conversion of mantissa digits and exponent (never by multiplying floats), so equal quantities are equal numbers; the canonical text re-parses to the same number; total, never panics |
+| Catalog, `UnitKind` | `catalog.rs` | SPEC Appendix A and B as static data: categories with identity parameter, stock units, parameter keys with kind and aliases |
 | Normalization | `normalize.rs` | The only place keys are computed (table below) |
 | Validation | `validate.rs` | Field limits (table below) and URL rules, used by operation input and by package import alike |
 | Model | `model.rs` | The shared shapes (below), `serde` + `JsonSchema`, used with the same field names by every operation and by the package manifest |
@@ -384,8 +384,8 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 
 ### Approved dependencies
 
-`buhin-core`: `rusqlite` (`bundled`), `serde`, `serde_json`, `serde_path_to_error`,
-`schemars`, `thiserror`, `uuid` (`v7`), `sha2`, `time`, `zip`
+`buhin-core`: `rusqlite` (`bundled`), `serde`, `serde_json` (`float_roundtrip`),
+`serde_path_to_error`, `schemars`, `thiserror`, `uuid` (`v7`), `sha2`, `time`, `zip`
 (`default-features = false`, `deflate`); dev: `tempfile`, `proptest`.
 `buhin-cli`: `clap`. `buhin-web`: `axum`, `tokio`, `maud`, `getrandom`.
 Anything else is a primitive request.
@@ -465,7 +465,7 @@ Idempotency rows are kept forever in version 1.
 - Updates take a `patch` object whose clearable fields are `Patch<T>`: absent =
   keep, `null` = clear, value = set. Every `Patch<T>` field carries
   `#[serde(default, skip_serializing_if = "Patch::is_keep")]`; without it an
-  absent field would clear. Optional fields that cannot be cleared are
+  absent field is an error, never a clear. Optional fields that cannot be cleared are
   `Option<T>` with
   `#[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "non_null")]`
   and `#[schemars(with = "T")]`, so an absent field is kept, `null` is
