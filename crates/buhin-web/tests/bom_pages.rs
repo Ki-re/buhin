@@ -96,6 +96,28 @@ fn a_project_shows_its_costed_bom() {
 }
 
 #[test]
+fn whole_packs_are_bought() {
+    let lamp = Lamp::new();
+    for (supplier, pack, price) in [("Small", 10, "1"), ("Large", 20, "4")] {
+        let packs = json!({ "supplier": supplier, "pack_qty": pack });
+        lamp.offer(&lamp.wire, packs, "USD", price);
+    }
+    let rows = cells(&lamp.open(PROJECT, 200), "BOM lines");
+    let row = rows.iter().find(|row| row[0] == "Wire").unwrap();
+    assert_eq!(
+        row.join("|"),
+        "Wire|5 m|2 m|3 m Short||0 m|Small|0.1 USD|0.5 USD|10 m|1 USD|Edit Wire"
+    );
+    let page = lamp.open(&lamp.line_page(&lamp.wire), 200);
+    assert_eq!(value(&page, "Short").as_deref(), Some("3 m Short"));
+    assert_eq!(value(&page, "Buy").as_deref(), Some("10 m"));
+    assert_eq!(
+        cells(&page, "Alternative offers"),
+        [["Large", "", "0.2 USD", "1 USD", "20 m", "4 USD"]]
+    );
+}
+
+#[test]
 fn the_filter_chooses_the_currency_of_the_costs() {
     let lamp = Lamp::new();
     lamp.offer(
@@ -366,10 +388,9 @@ fn an_archived_project_is_read_only() {
     let lamp = Lamp::new();
     lamp.archive("lamp");
     let page = lamp.open(PROJECT, 200);
-    assert_eq!(
-        texts(&page, ".alert"),
-        ["This project is archived. Restore it to change it."]
-    );
+    let archived = ["This project is archived. Restore it to change it."];
+    assert_eq!(texts(&page, ".alert"), archived);
+    assert_eq!(texts(&page, ".page-header .badge"), ["Archived"]);
     assert_eq!(page.texts("form[method=post]").len(), 1);
     Sheet::of(&page, "/projects/lamp/restore");
     let actions: Vec<_> = cells(&page, "BOM lines")
@@ -382,6 +403,13 @@ fn an_archived_project_is_read_only() {
 
     lamp.offer(&lamp.led, json!({ "supplier": "Other" }), "USD", "9");
     let page = lamp.open(&lamp.line_page(&lamp.resistor), 200);
+    assert_eq!(texts(&page, ".alert-info"), archived);
+    assert_eq!(texts(&page, "h1"), ["BOM line"]);
+    assert_eq!(
+        texts(&page, ".breadcrumbs li"),
+        ["Projects", "Desk lamp", "BOM line"]
+    );
+    assert_eq!(hrefs(&page, ".breadcrumbs a"), ["/projects", PROJECT]);
     assert!(page.texts("main form").is_empty());
     assert!(page.texts("main button").is_empty());
     let shown: Vec<_> = described(&page)
@@ -404,6 +432,10 @@ fn an_archived_project_is_read_only() {
     let page = lamp.open(&lamp.line_page(&lamp.wire), 200);
     assert_eq!(value(&page, "Offer").as_deref(), Some("Cheapest"));
     assert_eq!(value(&page, "Notes").as_deref(), Some("red"));
+    assert_eq!(lamp.remove_offer(&lamp.offer), "retired");
+    let page = lamp.open(&lamp.line_page(&lamp.resistor), 200);
+    let retired = "Example Parts, C1 (retired)";
+    assert_eq!(value(&page, "Offer").as_deref(), Some(retired));
 }
 
 // Adding a line.
@@ -620,6 +652,16 @@ fn the_form_of_a_line_names_its_part_first() {
     assert_eq!(described(&page), shown);
     let part = format!("/parts/{}", lamp.led);
     assert_eq!(hrefs(&page, "form dl a"), [part]);
+    assert_eq!(texts(&page, "h1"), ["Edit BOM line"]);
+    assert_eq!(
+        texts(&page, ".breadcrumbs li"),
+        ["Projects", "Desk lamp", "Edit BOM line"]
+    );
+    assert_eq!(hrefs(&page, ".breadcrumbs a"), ["/projects", PROJECT]);
+    let actions = "main .actions a";
+    assert_eq!(texts(&page, actions), ["Cancel", "Remove line"]);
+    let remove = format!("{url}/remove");
+    assert_eq!(hrefs(&page, actions), [PROJECT, &remove]);
     let failed = lamp.send(&Sheet::of(&page, &url).with(&[("quantity", "0")]), 422);
     assert_eq!(described(&failed), shown);
     assert_eq!(failed.texts("dl").len(), 1);

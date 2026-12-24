@@ -217,6 +217,11 @@ impl Web {
             hostile: self.hostile && shows_text,
             ..Page::new(url, answer.text())
         });
+        // An address without a page is in no section.
+        if answer.status != 405 {
+            let current = answer.texts(".site-nav [aria-current=page]");
+            assert_eq!(current, ["Projects"], "{url}");
+        }
     }
 
     /// Sends a form and checks the page that answers it.

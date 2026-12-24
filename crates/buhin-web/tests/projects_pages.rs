@@ -194,6 +194,38 @@ fn a_project_is_added() {
 }
 
 #[test]
+fn the_form_of_a_project_says_what_it_needs() {
+    let web = Web::new();
+    web.project("Lamp", json!({}));
+    for (url, path, links, slug, hint) in [
+        (
+            "/new-project",
+            &["Projects", "Add project"][..],
+            &["/projects"][..],
+            "Slug",
+            "Used in links and commands. Left empty, it is made from the name.",
+        ),
+        (
+            "/projects/lamp/edit",
+            &["Projects", "Lamp", "Edit project"],
+            &["/projects", "/projects/lamp"],
+            "Slug (required)",
+            "Used in links and commands.",
+        ),
+    ] {
+        let page = web.open(url, 200);
+        assert_eq!(texts(&page, "h1"), path[path.len() - 1..]);
+        assert_eq!(texts(&page, ".breadcrumbs li"), path);
+        assert_eq!(hrefs(&page, ".breadcrumbs a"), links);
+        assert_eq!(
+            texts(&page, "main form label"),
+            ["Name (required)", slug, "Costing currency", "Description"]
+        );
+        assert_eq!(texts(&page, ".field-hint"), [hint]);
+    }
+}
+
+#[test]
 fn a_wrong_project_is_refused_at_its_controls() {
     let web = Web::new();
     web.project("Radio", json!({}));
@@ -288,6 +320,26 @@ fn a_change_by_somebody_else_is_shown_before_it_is_replaced() {
     assert_eq!(again.get("expected_revision"), current);
     web.save(&again, "/projects/lamp", "Saved.");
     assert_eq!(web.stored("lamp")["description"], "Mine");
+}
+
+#[test]
+fn a_change_by_somebody_else_is_noticed_after_another_error() {
+    let web = Web::new();
+    web.project("Lamp", json!({}));
+    let form = Sheet::of(&web.open("/projects/lamp/edit", 200), "/projects/lamp");
+    web.update("lamp", json!({ "description": "Theirs" }));
+    let stored = web.stored("lamp");
+    let page = web.send(&form.with(&[("currency", "usd")]), 422);
+    let again = Sheet::of(&page, "/projects/lamp");
+    // Not the current one: this page does not say what somebody else saved.
+    assert_eq!(
+        again.get("expected_revision"),
+        form.get("expected_revision")
+    );
+    let page = web.send(&again.with(&[("currency", "USD")]), 409);
+    assert!(page.text().contains("Now stored"));
+    assert!(page.text().contains("Theirs"));
+    assert_eq!(web.stored("lamp"), stored);
 }
 
 #[test]
