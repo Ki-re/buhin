@@ -1,9 +1,9 @@
-//! Finding a project.
+//! Finding projects.
 
 use rusqlite::{OptionalExtension, Row};
 
 use crate::error::{Error, Result};
-use crate::model::Project;
+use crate::model::{Project, ProjectStatus};
 use crate::op::Tx;
 
 /// The project with this id or slug.
@@ -21,6 +21,16 @@ pub(crate) fn find_project(tx: &Tx<'_>, id_or_slug: &str) -> Result<Option<Proje
         .query_row([id_or_slug], from_row)
         .optional()?;
     Ok(project)
+}
+
+/// The projects with this status, or all of them, by slug.
+pub(crate) fn list_projects(tx: &Tx<'_>, status: Option<ProjectStatus>) -> Result<Vec<Project>> {
+    let projects = tx
+        .conn()
+        .prepare_cached("SELECT * FROM projects WHERE ?1 IS NULL OR status = ?1 ORDER BY slug")?
+        .query_map([status], from_row)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(projects)
 }
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
