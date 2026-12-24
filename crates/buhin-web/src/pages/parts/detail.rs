@@ -339,10 +339,9 @@ fn offers(part: &Part) -> Html {
         column("Checked", ColumnKind::Text),
         column("Actions", ColumnKind::Actions),
     ];
-    let (retired, active): (Vec<_>, Vec<_>) = part.offers.iter().partition(|offer| offer.retired);
-    let rows: Vec<_> = active
-        .into_iter()
-        .chain(retired)
+    let rows: Vec<_> = part
+        .offers
+        .iter()
         .flat_map(|offer| offer_rows(part, offer, &format!("{href}/{}", offer.id)))
         .collect();
     let table = table("Offers, oldest first, retired offers last", &columns, &rows);
