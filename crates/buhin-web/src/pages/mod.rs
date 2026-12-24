@@ -5,6 +5,7 @@ mod bom_line;
 pub mod dashboard;
 mod line_form;
 mod new_line;
+pub mod offers;
 pub mod parts;
 mod project;
 mod project_form;

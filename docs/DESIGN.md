@@ -1648,6 +1648,13 @@ the record itself:
   (`YYYY-MM-DD`). Primary "Save offer", calls `offer_set`. When editing, an `actions`
   row with the link-button "Remove offer" follows the form, also for a retired offer.
   It leads to a confirmation page (section 5.4).
+- An empty pack quantity or minimum order is 1. Without a supplier or currency the errors
+  are "Error: enter a supplier." and "Error: enter a currency code, for example USD."
+- **Hints of the offer form.** Price breaks: "One per line: smallest quantity and price of
+  a pack, for example “100: 0.21”." Last checked: "For example 2026-12-24."
+- **Offer of an archived part.** The description list has the labels of the form, without the
+  fields that are empty. Quantities have the stock unit and prices the currency
+  (section 6.2): "100 pcs: 0.21 USD".
 - **Last checked** becomes `checked_at` at midnight UTC of that day
   (`2026-12-24T00:00:00.000Z`). When the date is still that of the stored timestamp, the
   stored timestamp is sent, so that saving another field does not change the time. The
@@ -2044,7 +2051,7 @@ to one operation: when "Change stock" is sent again with an option of another op
   | Write | Page header | Content | Link-button |
   |---|---|---|---|
   | Part added or changed | Part saved | None | "Open part" |
-  | Offer added or changed | Offer saved | None | "Open part" |
+  | Offer added or changed (`offer_set` returns no warnings today, so this page does not exist yet) | Offer saved | None | "Open part" |
   | BOM line added or changed | BOM line saved | None | "Open project" |
   | Parts taken, with a shortage | Not all parts were taken | None | "Open project" |
   | Any other write that returned warnings | Saved with warnings | None | "Open part" or "Open project" |

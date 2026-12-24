@@ -9,7 +9,7 @@ use buhin_core::id::PartId;
 use buhin_core::{Error, ErrorCode, normalize};
 use maud::Html;
 
-use crate::format::quantity;
+use crate::format::{quantity, supplier_text};
 use crate::page::{Failure, PageRequest, html};
 use crate::ui::alert::{Alert, alert};
 use crate::ui::button::{Variant, actions, link_button};
@@ -583,8 +583,7 @@ impl FormPlace<'_> {
             (format!("/projects/{slug}"), text("name")?.to_owned())
         } else if let Some(supplier) = text("supplier") {
             let href = format!("{}/offers/{}", at.record()?.href, text("id")?);
-            let sku = text("sku").map(|sku| format!(", {sku}"));
-            (href, supplier.to_owned() + &sku.unwrap_or_default())
+            (href, supplier_text(supplier, text("sku"), text("url")))
         } else {
             (format!("/parts/{}", text("id")?), text("name")?.to_owned())
         };
