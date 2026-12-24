@@ -7,5 +7,6 @@ pub mod normalize;
 pub mod patch;
 mod text;
 pub mod time;
+pub mod validate;
 
 pub use error::{Error, ErrorCode, Result};

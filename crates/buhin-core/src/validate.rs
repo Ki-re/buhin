@@ -1,0 +1,380 @@
+//! Field limits and the URL rule (ARCHITECTURE section 4), for operation input and package import.
+//!
+//! `field` is the field name or JSON pointer that the error reports.
+
+use serde_json::{Map, Value};
+
+use crate::error::{Error, Result};
+use crate::money::Money;
+use crate::normalize::{split_authority, strip_http};
+
+const MAX_LINE: usize = 200;
+const MAX_LONG_TEXT: usize = 10_000;
+const MAX_TAGS: usize = 50;
+const MAX_TAG: usize = 50;
+const MAX_PARAM_KEY: usize = 64;
+const MAX_EXTRA_BYTES: usize = 64 * 1024;
+const MAX_URL: usize = 2_000;
+const MAX_QUANTITY: i64 = 1_000_000_000;
+const MAX_IDEMPOTENCY_KEY: usize = 128;
+
+/// The largest attachment file in bytes.
+pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// A name: 1 to 200 characters on one line, not blank.
+pub fn name(field: &str, text: &str) -> Result<()> {
+    if text.trim().is_empty() {
+        return Err(invalid(field, "must not be empty"));
+    }
+    line(field, text)
+}
+
+/// A short text: at most 200 characters on one line.
+pub fn line(field: &str, text: &str) -> Result<()> {
+    if text.chars().any(char::is_control) {
+        return Err(invalid(
+            field,
+            "must be a single line without control characters",
+        ));
+    }
+    max_chars(field, text, MAX_LINE)
+}
+
+/// A description or note: at most 10 000 characters.
+pub fn long_text(field: &str, text: &str) -> Result<()> {
+    max_chars(field, text, MAX_LONG_TEXT)
+}
+
+/// At most 200 mounting holes.
+pub fn mounting_hole_count(field: &str, count: usize) -> Result<()> {
+    max_entries(field, count, 200)
+}
+
+/// At most 50 tags of at most 50 characters.
+pub fn tags(field: &str, tags: &[String]) -> Result<()> {
+    max_entries(field, tags.len(), MAX_TAGS)?;
+    tags.iter()
+        .try_for_each(|tag| max_chars(field, tag, MAX_TAG))
+}
+
+/// At most 100 parameters per part.
+pub fn param_count(field: &str, count: usize) -> Result<()> {
+    max_entries(field, count, 100)
+}
+
+/// A parameter key: `[a-z][a-z0-9_]{0,63}`.
+pub fn param_key(field: &str, key: &str) -> Result<()> {
+    let valid = key.len() <= MAX_PARAM_KEY
+        && key.starts_with(|c: char| c.is_ascii_lowercase())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if valid {
+        return Ok(());
+    }
+    Err(invalid(
+        field,
+        "must start with a lowercase letter and have at most 64 lowercase letters, digits and underscores",
+    ))
+}
+
+/// A parameter text: at most 200 characters.
+pub fn param_text(field: &str, text: &str) -> Result<()> {
+    max_chars(field, text, MAX_LINE)
+}
+
+/// Free-form data: at most 64 KiB as JSON.
+pub fn extra(field: &str, extra: &Map<String, Value>) -> Result<()> {
+    let fits = serde_json::to_vec(extra).is_ok_and(|json| json.len() <= MAX_EXTRA_BYTES);
+    if fits {
+        return Ok(());
+    }
+    Err(invalid(field, "must be at most 64 KiB of JSON"))
+}
+
+/// A listing URL: `http` or `https`, no user information, at most 2 000 characters.
+pub fn url(field: &str, url: &str) -> Result<()> {
+    max_chars(field, url, MAX_URL)?;
+    // Browsers drop some of these and read `\` as `/`, so the URL would not mean what it shows.
+    if url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return Err(invalid(
+            field,
+            "must not contain spaces, control characters or backslashes",
+        ));
+    }
+    let Some(rest) = strip_http(url) else {
+        return Err(invalid(field, "must start with http:// or https://"));
+    };
+    let (authority, _) = split_authority(rest);
+    if authority.contains('@') {
+        return Err(invalid(field, "must not contain a user name or password"));
+    }
+    if authority.is_empty() || authority.starts_with(':') {
+        return Err(invalid(field, "must name a host"));
+    }
+    Ok(())
+}
+
+/// At most 100 offers per part.
+pub fn offer_count(field: &str, count: usize) -> Result<()> {
+    max_entries(field, count, 100)
+}
+
+/// At most 50 price breaks per offer.
+pub fn price_break_count(field: &str, count: usize) -> Result<()> {
+    max_entries(field, count, 50)
+}
+
+/// At most 200 attachments per part.
+pub fn attachment_count(field: &str, count: usize) -> Result<()> {
+    max_entries(field, count, 200)
+}
+
+/// A quantity: 1 to 1 000 000 000.
+pub fn quantity(field: &str, quantity: i64) -> Result<()> {
+    if (1..=MAX_QUANTITY).contains(&quantity) {
+        return Ok(());
+    }
+    Err(invalid(field, "must be from 1 to 1000000000"))
+}
+
+/// A counted stock: 0 to 1 000 000 000.
+pub fn quantity_or_zero(field: &str, count: i64) -> Result<()> {
+    if (0..=MAX_QUANTITY).contains(&count) {
+        return Ok(());
+    }
+    Err(invalid(field, "must be from 0 to 1000000000"))
+}
+
+/// An amount: at most 1 000 000 000 units. For amounts computed from input, such as unit price × pack.
+pub fn amount(field: &str, amount: Money) -> Result<()> {
+    if amount <= Money::MAX_INPUT {
+        return Ok(());
+    }
+    Err(invalid(field, "must be at most 1000000000"))
+}
+
+/// An idempotency key: 1 to 128 printable ASCII characters.
+pub fn idempotency_key(field: &str, key: &str) -> Result<()> {
+    let valid = (1..=MAX_IDEMPOTENCY_KEY).contains(&key.len())
+        && key.bytes().all(|b| matches!(b, b' '..=b'~'));
+    if valid {
+        return Ok(());
+    }
+    Err(invalid(
+        field,
+        "must be 1 to 128 printable ASCII characters",
+    ))
+}
+
+/// The size of an attachment file: at most 256 MiB.
+pub fn file_size(field: &str, bytes: u64) -> Result<()> {
+    if bytes <= MAX_FILE_BYTES {
+        return Ok(());
+    }
+    Err(invalid(field, "must be a file of at most 256 MiB"))
+}
+
+/// A SHA-256 hash: 64 lowercase hexadecimal digits.
+pub fn sha256(field: &str, hash: &str) -> Result<()> {
+    if hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Ok(());
+    }
+    Err(invalid(field, "must be 64 lowercase hexadecimal digits"))
+}
+
+fn invalid(field: &str, rule: &str) -> Error {
+    Error::invalid_input(field, format!("`{field}` {rule}"))
+}
+
+fn max_chars(field: &str, text: &str, max: usize) -> Result<()> {
+    if text.chars().count() <= max {
+        return Ok(());
+    }
+    Err(invalid(field, &format!("must be at most {max} characters")))
+}
+
+fn max_entries(field: &str, count: usize, max: usize) -> Result<()> {
+    if count <= max {
+        return Ok(());
+    }
+    Err(invalid(field, &format!("must have at most {max} entries")))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::error::ErrorCode;
+
+    /// Checks the outcome, and that a rejection names the field.
+    #[track_caller]
+    fn check(result: Result<()>, valid: bool) {
+        match result {
+            Ok(()) => assert!(valid, "accepted an invalid value"),
+            Err(error) => {
+                assert!(!valid, "{error}");
+                assert_eq!(error.code(), ErrorCode::InvalidInput);
+                assert_eq!(error.details()["field"], "f");
+            }
+        }
+    }
+
+    #[test]
+    fn names_and_lines() {
+        // Characters are counted, not bytes.
+        for (text, is_line, is_name) in [
+            ("部".repeat(200), true, true),
+            ("部".repeat(201), false, false),
+            (String::new(), true, false),
+            ("  ".to_owned(), true, false),
+            ("a\nb".to_owned(), false, false),
+            ("a\tb".to_owned(), false, false),
+            ("a\u{85}b".to_owned(), false, false),
+        ] {
+            check(line("f", &text), is_line);
+            check(name("f", &text), is_name);
+        }
+    }
+
+    #[test]
+    fn long_texts() {
+        check(long_text("f", &"é\n".repeat(5_000)), true);
+        check(long_text("f", &"a".repeat(10_001)), false);
+        check(param_text("f", &"é".repeat(200)), true);
+        check(param_text("f", &"a".repeat(201)), false);
+    }
+
+    #[test]
+    fn counts() {
+        type Count = fn(&str, usize) -> Result<()>;
+        let limits: [(Count, usize); 5] = [
+            (mounting_hole_count, 200),
+            (param_count, 100),
+            (offer_count, 100),
+            (price_break_count, 50),
+            (attachment_count, 200),
+        ];
+        for (validate, max) in limits {
+            check(validate("f", 0), true);
+            check(validate("f", max), true);
+            check(validate("f", max + 1), false);
+        }
+    }
+
+    #[test]
+    fn tag_lists() {
+        check(tags("f", &vec!["é".repeat(50); 50]), true);
+        check(tags("f", &vec!["a".to_owned(); 51]), false);
+        check(tags("f", &["a".repeat(51)]), false);
+    }
+
+    #[test]
+    fn param_keys() {
+        for key in ["r", "vgs_th", "a1_", &"a".repeat(64)] {
+            check(param_key("f", key), true);
+        }
+        for key in [
+            "",
+            "1a",
+            "_a",
+            "A",
+            "aB",
+            "a-b",
+            "a b",
+            "é",
+            &"a".repeat(65),
+        ] {
+            check(param_key("f", key), false);
+        }
+    }
+
+    #[test]
+    fn extra_size() {
+        let extra_of = |len: usize| Map::from_iter([("k".to_owned(), json!("a".repeat(len)))]);
+        // {"k":""} is eight bytes.
+        check(extra("f", &extra_of(64 * 1024 - 8)), true);
+        check(extra("f", &extra_of(64 * 1024 - 7)), false);
+    }
+
+    #[test]
+    fn urls() {
+        for text in [
+            "https://example.com",
+            "HTTP://example.com:8080/a?b=c#d",
+            "https://example.com/@user",
+            "https://example.com?mail=a@example.com",
+            "https://[::1]/a",
+            "https://例え.example/部品",
+        ] {
+            check(url("f", text), true);
+        }
+        for text in [
+            "",
+            "example.com",
+            "//example.com",
+            "ftp://example.com",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https:/example.com",
+            "https://",
+            "https:///a",
+            "https://?a",
+            "https://:80/",
+            "https://user@example.com",
+            "https://user:secret@example.com/",
+            "https://example.com\\@example.org/",
+            "https://example.com/a b",
+            " https://example.com",
+            "https://example.com/\n",
+            "java\nscript:alert(1)",
+        ] {
+            check(url("f", text), false);
+        }
+        let longest = format!("https://example.com/{}", "a".repeat(1_980));
+        check(url("f", &longest), true);
+        check(url("f", &(longest + "a")), false);
+    }
+
+    #[test]
+    fn quantities_and_amounts() {
+        for (value, positive, or_zero) in [
+            (-1, false, false),
+            (0, false, true),
+            (1, true, true),
+            (1_000_000_000, true, true),
+            (1_000_000_001, false, false),
+        ] {
+            check(quantity("f", value), positive);
+            check(quantity_or_zero("f", value), or_zero);
+        }
+        check(amount("f", Money::default()), true);
+        check(amount("f", Money::MAX_INPUT), true);
+        let over = Money::from_micros(Money::MAX_INPUT.micros() + 1).unwrap();
+        check(amount("f", over), false);
+    }
+
+    #[test]
+    fn idempotency_keys() {
+        for key in ["k", "import 42/~", &"a".repeat(128)] {
+            check(idempotency_key("f", key), true);
+        }
+        for key in ["", "a\n", "é", "\u{7f}", &"a".repeat(129)] {
+            check(idempotency_key("f", key), false);
+        }
+    }
+
+    #[test]
+    fn files_and_hashes() {
+        check(file_size("f", MAX_FILE_BYTES), true);
+        check(file_size("f", MAX_FILE_BYTES + 1), false);
+        check(sha256("f", &"0a".repeat(32)), true);
+        for hash in ["", &"0A".repeat(32), &"0a".repeat(31), &"é".repeat(32)] {
+            check(sha256("f", hash), false);
+        }
+    }
+}
