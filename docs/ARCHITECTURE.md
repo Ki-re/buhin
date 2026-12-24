@@ -335,7 +335,11 @@ writing an offer with its price breaks, finding or creating its supplier by
 name (`store/offers.rs`),
 attaching a stored blob (`store/attachments.rs`). `part_create`, `part_update`,
 `offer_set`, `attachment_add` and `package_import` call the same functions; an
-operation never copies another group's SQL.
+operation never copies another group's SQL. Three of them are for `package_import`
+only: `offers::set_offer_as` and `attachments::insert` add a row under a preferred
+id, or under a new one when any row of the table has that id, and
+`attachments::replace` puts another file in the place of an attachment, which keeps
+its id and creation time (`set_offer` and `attach` call the first two with a new id).
 
 Feature code lives in `ops/<group>.rs` (one file per group in SPEC section 6:
 `catalog`, `parts`, `offers`, `stock`, `projects`, `bom`, `attachments`,
