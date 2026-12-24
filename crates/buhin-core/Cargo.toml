@@ -6,17 +6,25 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Temporary stores and the consistency assertion, for tests of this and other crates.
+testkit = ["dep:tempfile"]
+
 [dependencies]
+rusqlite.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_path_to_error.workspace = true
+sha2.workspace = true
+tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 time.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-serde_path_to_error.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
