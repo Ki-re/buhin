@@ -387,6 +387,7 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 | `idempotency_key` | 1 to 128 printable ASCII characters |
 | `sha256` | 64 lowercase hexadecimal characters |
 | `part_search` `query` | 500 characters and 20 distinct terms |
+| `limit` of a list | 1 to 500 |
 | Attachment file | 256 MiB |
 
 ### Approved dependencies
@@ -499,8 +500,8 @@ Idempotency rows are kept forever in version 1.
 - Quantities of stock are positive integers named `quantity`; the operation's
   reason gives the sign.
 - Money: `{ "pack_price": "1.20", "currency": "USD" }` — decimal strings.
-- Lists: `limit` (default 50, `part_search` 20; max 500) and `offset`; the output
-  is `{ items, total }`.
+- Lists: `limit` (1 to 500; default 50, `part_search` 20) and `offset`; the output
+  is `{ items, total }`. A `limit` out of range is `invalid_input`, never clamped.
 - Paths (`PATHS != None`): a path input must be absolute; a relative path is
   `invalid_input`. A destination that is an existing directory gets the stored
   safe filename appended. An existing file is not replaced unless
