@@ -2,7 +2,7 @@
 //!
 //! A package comes from strangers. [`Package::open`] is the only way to read a manifest.
 
-mod blob;
+pub(crate) mod blob;
 mod end;
 mod json;
 mod manifest;

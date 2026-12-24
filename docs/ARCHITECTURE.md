@@ -290,7 +290,8 @@ Notes:
   such as a patch with the stored values or archiving an archived part, succeeds
   and writes nothing: both keep their values. `project_update` reports a stale
   `expected_revision` before it reports that the project is archived. Changes to
-  a part's stock, offers and attachments touch neither.
+  a part's stock, offers and attachments touch neither, and so do changes to a
+  project's BOM and allocations.
 - Ledger order is `seq`, never `id` or `created_at`.
 - The composite foreign keys guarantee that an offer named by a BOM line or a
   movement belongs to the same part, and they block the deletion of a referenced
@@ -320,7 +321,8 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2) |
 | Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock`. `net_use(tx, project, part)` — what a project has used of a part minus what it returned |
 | Project lookup | `store/projects.rs` | `resolve_project(tx, id or slug)` — every operation that accepts a project uses it |
-| Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). The query builder for `part_search`: one subquery per whitespace-separated term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. Terms that differ only in letter case are one term. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq` |
+| Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). `hits_sql(query) → Option<(sql, parameters)>`, public: the term queries of free text over a table named `parts_fts`, giving `(seq, score)`; `None` for a query without terms, which filters nothing. It has one subquery per whitespace-separated term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. Terms that differ only in letter case are one term. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq`. Without a term the order is `name_key`, then `seq` |
+| Parameters | `params.rs` | `resolve` and `resolve_all`: a given key and value to the canonical key, text, number and unit (SPEC R3). `resolve_filter(field, key, ParamFilter) → (key, ParamMatch)`: the same for a filter `{eq, min, max}`; it holds no SQL. A `ParamMatch::Text` is compared by `name_key`, a `Number` as a range with both ends included |
 | Part loading | `store/parts.rs` | `load_part`, `load_summary`, duplicate lookup by hard and soft keys — one implementation, used by every group |
 | Idempotency | `store/idempotency.rs` | Applied by the registry to every mutating operation; operations never implement it themselves |
 | `Op`, `Tx`, `Env`, `Registry` | `op.rs` | Section 5 |
@@ -521,6 +523,14 @@ Idempotency rows are kept forever in version 1.
   safe filename appended. An existing file is not replaced unless
   `overwrite: true`. Output files are written to a temporary file beside the
   destination and renamed. The output returns the absolute path written.
+  A source that is not a regular file (a directory, a pipe, a device) is `io`. The
+  files of the store's own database (`buhin.db`, `buhin.db-wal`, `buhin.db-shm`) are
+  `invalid_input` as a source and are never opened, because on Unix closing them would
+  drop SQLite's locks. The directory of a destination must exist (`io` otherwise),
+  also when the path ends in a separator, and must not be inside the store
+  (`invalid_input`), whichever path leads there. On Windows a file name that contains
+  a colon or ends with a dot or a space is `invalid_input`. A destination that exists
+  and is neither a file nor a link is `io`, with `overwrite` too.
 - Non-fatal findings go in a `warnings: [string]` output field.
 - Outputs omit `null` and empty collections, except the `items` of a list.
 
@@ -539,7 +549,7 @@ Every interface returns the same error object:
 | `possible_duplicate` | Soft key; `details.candidates` | 4 |
 | `revision_conflict` | `details.expected`, `details.actual` | 4 |
 | `idempotency_conflict` | Key reused with a different input | 4 |
-| `insufficient_stock` | `details.shortages` | 4 |
+| `insufficient_stock` | `details.shortages`: `part_id`, `requested`, `on_hand` and `shortage` of each short part; from `bom_allocate` also `name` and `stock_unit` | 4 |
 | `busy` | Store locked for too long; retryable | 5 |
 | `package_invalid` | Malformed or oversized `.buhin`; `details.pointer` | 1 |
 | `io` | A path given by the caller, or a file of the store, could not be read or written | 1 |

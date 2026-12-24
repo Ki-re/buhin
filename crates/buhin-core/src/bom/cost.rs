@@ -110,6 +110,9 @@ pub struct CostedLine {
     /// The selected offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer_id: Option<OfferId>,
+    /// The offer the line is pinned to, also when it is retired and another one is selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_offer_id: Option<OfferId>,
     /// The supplier of the selected offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplier: Option<String>,
@@ -280,6 +283,7 @@ fn cost_line(
         on_hand: input.on_hand,
         shortage,
         offer_id: selected.map(|offer| offer.id),
+        pinned_offer_id: line.offer_id,
         supplier: selected.map(|offer| offer.supplier.clone()),
         sku: selected.and_then(|offer| offer.sku.clone()),
         url: selected.and_then(|offer| offer.url.clone()),
@@ -788,6 +792,28 @@ mod tests {
         assert_eq!(line.alternatives.len(), 2);
         assert_eq!((bom.unpriced_lines, bom.short_lines), (1, 1));
         assert!(bom.material_cost.is_empty() && bom.buy_cost.is_empty());
+    }
+
+    #[test]
+    fn the_pin_is_reported_beside_the_selected_offer() {
+        let offers = vec![
+            offer(1, "USD", 1, 1, &[(1, "1")]),
+            offer(2, "USD", 1, 1, &[(1, "9")]),
+            retired(offer(3, "USD", 1, 1, &[(1, "0.1")])),
+            offer(4, "USD", 1, 1, &[]),
+        ];
+        for (pin, selected) in [(None, 1), (Some(2), 2), (Some(3), 1), (Some(4), 4)] {
+            let line = one(Case {
+                quantity: 1,
+                pin,
+                offers: offers.clone(),
+                ..Case::default()
+            });
+            assert_eq!(line.pinned_offer_id, pin.map(id));
+            assert_eq!(line.offer_id, Some(id(selected)), "{pin:?}");
+            let has_pin = json!(line).get("pinned_offer_id").is_some();
+            assert_eq!(has_pin, pin.is_some());
+        }
     }
 
     #[test]

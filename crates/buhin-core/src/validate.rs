@@ -2,7 +2,7 @@
 //!
 //! `field` is the field name or JSON pointer that the error reports.
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use serde_json::{Map, Value};
 
@@ -217,12 +217,20 @@ pub fn idempotency_key(field: &str, key: &str) -> Result<()> {
     ))
 }
 
+/// The distinct terms of a search query, in any letter case, as they are first written.
+pub(crate) fn query_terms(query: &str) -> Vec<&str> {
+    let mut seen = HashSet::new();
+    query
+        // SQLite ends a text at NUL, so it cannot be part of a term.
+        .split(|c: char| c.is_whitespace() || c == '\0')
+        .filter(|term| !term.is_empty() && seen.insert(name_key(term)))
+        .collect()
+}
+
 /// A search query: at most 500 characters and 20 distinct terms, in any letter case.
 pub fn search_query(field: &str, query: &str) -> Result<()> {
     max_chars(field, query, MAX_QUERY)?;
-    let key = name_key(query);
-    let terms: BTreeSet<&str> = key.split_whitespace().collect();
-    if terms.len() <= MAX_QUERY_TERMS {
+    if query_terms(query).len() <= MAX_QUERY_TERMS {
         return Ok(());
     }
     Err(invalid(field, "must have at most 20 distinct terms"))
@@ -570,6 +578,12 @@ mod tests {
         // Another letter case is the same term.
         check(search_query("f", &format!("{query}\nÉ1")), true);
         check(search_query("f", &format!("{query} é21")), false);
+        // NUL separates terms too.
+        check(search_query("f", &terms.join("\0")), true);
+        check(
+            search_query("f", &format!("{}\0é21", terms.join("\0"))),
+            false,
+        );
     }
 
     #[test]

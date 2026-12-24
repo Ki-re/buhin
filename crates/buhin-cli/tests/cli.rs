@@ -15,7 +15,9 @@ use buhin_core::op::{Idempotency, OpKind};
 use buhin_core::testkit::TestHome;
 use serde_json::{Value, json};
 
-use common::{add_part, assert_clean, buhin, finish, on_hand, part_count, run, run_with_stdin};
+use common::{
+    add_part, assert_clean, buhin, collect, finish, on_hand, part_count, run, run_with_stdin,
+};
 
 /// The arguments of a `part_create`, followed by `more`.
 fn create<'a>(key: &'a str, more: &[&'a str]) -> Vec<&'a str> {
@@ -258,11 +260,9 @@ fn a_result_that_cannot_be_printed_is_reported_with_the_way_to_get_it() {
     // The process waits for its input, so its stdout is closed before it has anything to print.
     drop(child.stdout.take());
     let sent = child.stdin.take().unwrap().write_all(br#"{"name": "A"}"#);
-    let output = child.wait_with_output().unwrap();
+    let output = collect(child);
     sent.unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error["code"], "io");
+    let error = output.error(1, "io");
     assert!(error["hint"].as_str().unwrap().contains("did take effect"));
 
     let again = run_with_stdin(home, &arguments, br#"{"name": "A"}"#).json();
@@ -280,6 +280,44 @@ fn an_unknown_operation_suggests_the_closest_one() {
         assert!(error["hint"].as_str().unwrap().contains("`part_create`"));
     }
     assert!(!home.exists());
+}
+
+#[test]
+fn help_for_an_operation_names_the_right_form() {
+    let test = TestHome::new();
+    let home = test.home().root().join("none");
+    for word in ["part_get", "nope"] {
+        let error = run(&home, &["help", word]).error(2, "invalid_input");
+        let hint = error["hint"].as_str().unwrap();
+        assert!(hint.contains("`buhin <operation> --help`"), "{hint}");
+    }
+    for arguments in [&["help"][..], &["help", "ops"]] {
+        let help = run(&home, arguments);
+        assert_eq!((help.exit, help.stderr.as_str()), (0, ""));
+    }
+    assert!(!home.exists());
+}
+
+#[test]
+fn the_export_example_of_the_guide_saves_a_file() {
+    let test = TestHome::new();
+    let home = test.home().root();
+    let project = ["project_create", "name=Lamp", "slug=lamp"];
+    run(home, &[&project[..], &["--idempotency-key", "p"]].concat()).json();
+
+    let guide = run(home, &["guide"]).stdout;
+    let example = guide
+        .lines()
+        .find_map(|line| line.strip_prefix("  buhin bom_export "))
+        .unwrap();
+    let mut command = buhin(home);
+    command.arg("bom_export").args(example.split(' '));
+    let export = finish(command.current_dir(home));
+    assert_eq!((export.exit, export.stdout.as_str()), (0, ""), "{export:?}");
+    let file = example.split(' ').next_back().unwrap();
+    let csv = fs::read_to_string(home.join(file)).unwrap();
+    assert!(csv.lines().next().unwrap().contains(','), "{csv}");
+    assert_clean(test.home());
 }
 
 #[test]

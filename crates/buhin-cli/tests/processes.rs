@@ -3,14 +3,19 @@
 
 mod common;
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::thread;
+use std::time::Duration;
 
 use buhin_core::home::Home;
 use buhin_core::testkit::TestHome;
 use serde_json::{Value, json};
 
-use common::{Conversation, add_part, assert_clean, batch_line, buhin, on_hand, part_count, run};
+use common::{
+    Conversation, add_part, assert_clean, batch_line, buhin, on_hand, part_count, run, wait,
+};
 
 const PROCESSES: usize = 8;
 const ROUNDS: usize = 3;
@@ -153,10 +158,44 @@ fn short_lived_processes_lose_no_update() {
 }
 
 #[test]
+fn a_child_that_hangs_is_stopped_and_reported() {
+    let test = TestHome::new();
+    let mut command = buhin(test.home().root());
+    // The server waits for input as long as its stdin is open.
+    let mut child = command.arg("mcp").stdin(Stdio::piped()).spawn().unwrap();
+    let limit = Duration::from_millis(200);
+    let panic = catch_unwind(AssertUnwindSafe(|| wait(&mut child, limit))).unwrap_err();
+    let message = panic.downcast_ref::<String>().unwrap();
+    assert_eq!(
+        message,
+        "the process did not exit within 200ms and was stopped"
+    );
+    // It was killed: at the end of its input it would have ended with success.
+    assert!(!child.try_wait().unwrap().unwrap().success());
+}
+
+#[test]
+#[ignore = "the child of the next test, which never reads its input"]
+fn sleeper() {
+    thread::sleep(Duration::from_secs(10));
+}
+
+#[test]
+fn a_child_that_does_not_read_blocks_no_send() {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    let command = command.args(["--exact", "sleeper", "--ignored"]);
+    let mut conversation = Conversation::start(command);
+    // More than any pipe holds. A send that waits for room fails when the sleeper ends.
+    conversation.send_bytes(&vec![b' '; 8 * 1024 * 1024]);
+    conversation.kill();
+}
+
+#[test]
 fn a_killed_process_leaves_a_usable_store() {
     const LINES: usize = 40;
     let test = TestHome::new();
     let home = test.home().root();
+    let mut stopped_midway = 0;
     for round in 0..ROUNDS {
         let part = add_part(home, &"x".repeat(round + 1), 0);
         let line = |index: usize| {
@@ -181,6 +220,7 @@ fn a_killed_process_leaves_a_usable_store() {
             (acknowledged as i64..=LINES as i64).contains(&kept),
             "{kept}"
         );
+        stopped_midway += usize::from(kept < LINES as i64);
         assert_clean(test.home());
 
         // Whoever does not know what was done sends everything again.
@@ -193,5 +233,6 @@ fn a_killed_process_leaves_a_usable_store() {
         assert!(batch.close().success());
         assert_eq!(on_hand(home, &part), LINES as i64);
     }
+    assert!(stopped_midway > 0, "every batch had ended before the kill");
     assert_clean(test.home());
 }

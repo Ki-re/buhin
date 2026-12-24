@@ -4,12 +4,14 @@
 
 mod common;
 
+use std::fs;
 use std::sync::Barrier;
 use std::thread;
 
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use buhin_core::{Buhin, Result};
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 use common::{add_part, add_project, call, keyed, number, on_hand};
 
@@ -312,5 +314,185 @@ fn offers_of_many_suppliers_are_all_kept() {
     assert!(results.iter().all(|output| output["created"] == true));
     assert_eq!(number(&home, "SELECT count(*) FROM offers"), 16);
     assert_eq!(number(&home, "SELECT count(*) FROM suppliers"), 16);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn one_file_is_attached_once() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("a.step");
+    for round in 1..=ROUNDS {
+        fs::write(&source, format!("round {round}")).unwrap();
+        let part = add_part(&buhin, &format!("part {round}"), 0);
+        let results = race(&home, THREADS, |buhin, _| {
+            let input = json!({"part_id": part, "path": source});
+            call(buhin, "attachment_add", input).unwrap()
+        });
+        let added = results.iter().filter(|output| output["added"] == true);
+        assert_eq!(added.count(), 1);
+        let first = &results[0]["attachment"];
+        assert!(results.iter().all(|output| output["attachment"] == *first));
+        let count = i64::try_from(round).unwrap();
+        assert_eq!(number(&home, "SELECT count(*) FROM attachments"), count);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn files_are_attached_while_others_are_exported() {
+    const PAIRS: usize = 8;
+    let home = TestHome::new();
+    let buhin = home.open();
+    let dir = TempDir::new().unwrap();
+    let part = add_part(&buhin, "a", 0);
+    let source = dir.path().join("shared.step");
+    let content = "solid ".repeat(5_000);
+    fs::write(&source, &content).unwrap();
+    let input = json!({"part_id": part, "path": source});
+    let shared = call(&buhin, "attachment_add", input).unwrap()["attachment"]["id"].take();
+    race(&home, 2 * PAIRS, |buhin, index| {
+        for round in 0..ROUNDS {
+            let path = dir.path().join(format!("{index} {round}.step"));
+            if index < PAIRS {
+                fs::write(&path, format!("{index} {round}")).unwrap();
+                let input = json!({"part_id": part, "path": path});
+                assert_eq!(call(buhin, "attachment_add", input).unwrap()["added"], true);
+            } else {
+                let input = json!({"attachment_id": shared, "dest": path});
+                call(buhin, "attachment_export", input).unwrap();
+                assert!(fs::read_to_string(&path).unwrap() == content);
+            }
+        }
+    });
+    let count = i64::try_from(PAIRS * ROUNDS + 1).unwrap();
+    assert_eq!(number(&home, "SELECT count(*) FROM attachments"), count);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn one_of_many_exports_creates_the_file() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let dir = TempDir::new().unwrap();
+    let part = add_part(&buhin, "a", 0);
+    let source = dir.path().join("a.step");
+    fs::write(&source, "content").unwrap();
+    let input = json!({"part_id": part, "path": source});
+    let id = call(&buhin, "attachment_add", input).unwrap()["attachment"]["id"].take();
+    for round in 0..ROUNDS {
+        let dest = dir.path().join(format!("{round}.step"));
+        let results = race(&home, 8, |buhin, _| {
+            let input = json!({"attachment_id": id, "dest": dest});
+            call(buhin, "attachment_export", input)
+        });
+        assert_eq!(wins(&results, "conflict"), 1);
+        for error in results.iter().filter_map(|result| result.as_ref().err()) {
+            assert_eq!(error.details()["reason"], "file_exists");
+        }
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "content");
+    }
+    // No temporary file is left.
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), ROUNDS + 1);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn projects_that_compete_for_stock_get_all_or_nothing() {
+    const NEED: i64 = 10;
+    const STOCK: i64 = 15;
+    let home = TestHome::new();
+    let buhin = home.open();
+    for round in 0..ROUNDS {
+        let parts = ["a", "b"].map(|name| add_part(&buhin, &format!("part {name}{round}"), STOCK));
+        let projects = [format!("lamp-{round}"), format!("robot-{round}")];
+        for project in &projects {
+            add_project(&buhin, project);
+            let lines = parts
+                .each_ref()
+                .map(|part| json!({"part_id": part, "quantity": NEED}));
+            let input = json!({"project": project, "lines": lines});
+            call(&buhin, "bom_set_lines", input).unwrap();
+        }
+        let results = race(&home, THREADS, |buhin, index| {
+            let input = json!({"project": projects[index % 2]});
+            call(buhin, "bom_allocate", input)
+        });
+        // Every call of one project succeeds, and every call of the other finds too little.
+        assert_eq!(wins(&results, "insufficient_stock"), THREADS / 2);
+        let winner = results.iter().position(Result::is_ok).unwrap() % 2;
+        for (index, project) in projects.iter().enumerate() {
+            let output = call(&buhin, "project_get", json!({"project": project})).unwrap();
+            let allocations = output["allocations"].as_array();
+            let taken: Vec<_> = allocations
+                .into_iter()
+                .flatten()
+                .map(|allocation| allocation["quantity"].as_i64().unwrap())
+                .collect();
+            let expected = if index == winner {
+                vec![NEED; 2]
+            } else {
+                vec![]
+            };
+            assert_eq!(taken, expected, "{project}");
+        }
+        for part in &parts {
+            assert_eq!(on_hand(&buhin, part), STOCK - NEED);
+        }
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn a_bom_allocated_by_many_is_allocated_once() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    for round in 0..ROUNDS {
+        let part = add_part(&buhin, &format!("part {round}"), 100);
+        let project = format!("lamp-{round}");
+        add_project(&buhin, &project);
+        let input = json!({"project": project, "lines": [{"part_id": part, "quantity": 5}]});
+        call(&buhin, "bom_set_lines", input).unwrap();
+
+        // 16 requests, then one request sent 16 times.
+        let results = race(&home, THREADS, |buhin, _| {
+            call(buhin, "bom_allocate", json!({"project": project})).unwrap()
+        });
+        let took = |output: &&Value| output.get("movements").is_some();
+        assert_eq!(results.iter().filter(took).count(), 1);
+        assert_eq!(on_hand(&buhin, &part), 95);
+
+        let mut results = race(&home, THREADS, |buhin, _| {
+            let input = json!({"project": project, "builds": 2});
+            buhin.call("bom_allocate", input, &keyed(&project)).unwrap()
+        });
+        let replayed = results
+            .iter_mut()
+            .filter_map(|output| output.as_object_mut().unwrap().remove("replayed"))
+            .count();
+        assert_eq!(replayed, THREADS - 1);
+        assert_eq!(results[0]["movements"][0]["quantity"], -5);
+        assert!(results.iter().all(|output| *output == results[0]));
+        assert_eq!(on_hand(&buhin, &part), 90);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn one_of_many_parts_with_the_same_listing_is_created() {
+    let home = TestHome::new();
+    for round in 1..=ROUNDS {
+        let results = race(&home, THREADS, |buhin, index| {
+            let input = json!({
+                "name": format!("part {round} of {index}"), "category": "other",
+                "offers": [{"supplier": "LCSC", "sku": format!("C{round}"), "currency": "USD"}],
+            });
+            call(buhin, "part_create", input)
+        });
+        assert_eq!(wins(&results, "possible_duplicate"), 1);
+        let count = i64::try_from(round).unwrap();
+        assert_eq!(number(&home, "SELECT count(*) FROM offers"), count);
+    }
     assert_store_consistent(home.home());
 }
