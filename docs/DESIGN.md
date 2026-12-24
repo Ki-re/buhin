@@ -2293,14 +2293,18 @@ hostile text (every free text field holds `<b title="x">&'`).
 - P14. The elements and attributes `disabled`, `aria-disabled`, `readonly`,
   `placeholder`, `target`, `type="number"`, `<iframe>`, `<object>`, `<embed>`,
   `<svg>`, `<font>`, `<center>`, `<noscript>`, `<template>`, `align`, `bgcolor`,
-  `width` and `height` do not occur. The only value of `inputmode` is `numeric`.
+  `width` and `height` do not occur, nor does the attribute `form`, which moves a
+  control into another form. The only value of `inputmode` is `numeric`.
 - P15. Every POST form contains the hidden field `csrf`. A form with
   `enctype="multipart/form-data"` and the login form have no `idempotency_key`; every
-  other POST form has it as a hidden field. No form is inside another form.
+  other POST form has it as a hidden field. No form is inside another form, and the
+  document has no HTML parse error, after which a browser can build other forms than
+  the source shows.
 - P16. An `href` is internal when it starts with `#`, or with `/` that no second `/`
   follows, and contains no backslash, white space or control character, with which a
   browser could leave the site. Every other `href` starts with `http://` or
-  `https://` in any letter case, and its `<a>` has `rel="noopener noreferrer"`.
+  `https://` in any letter case, and is on an `<a>` with `rel="noopener noreferrer"`.
+  `<base>` does not occur.
 - P17. Every `<table>` is inside `[role="region"][tabindex="0"]`, has a
   `<caption>` with text, and every `<th>` has a `scope`.
 - P18. Every element with `aria-invalid="true"` has an `aria-describedby` that
@@ -2317,9 +2321,11 @@ hostile text (every free text field holds `<b title="x">&'`).
   each control is that prefix, `-` and its
   `name`, for a radio followed by `-` and its `value`. A file input is the last
   control of its form.
-- P22. Every `action` and `formaction` with its method, and the path of every internal
-  `href` that starts with `/`, is in the tables of sections 4 or 4.12 or is one of the
-  three files under `/static/`. An `href` needs an address that answers GET.
+- P22. Every `action` with its method, and the path of every internal `href` that
+  starts with `/`, is in the tables of sections 4 or 4.12 or is one of the three files
+  under `/static/`. An `href` needs an address that answers GET. A `method` is `get` or
+  `post`. The only `formaction` is `/sharing/check`, inside the form with the action
+  `/sharing/import`; `formmethod` does not occur.
   Every query parameter in an `href`, and every `name` in a GET form, is listed for
   its URL in section 4.13.
 - P23. `cell-optional` occurs only on `/parts`.

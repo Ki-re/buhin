@@ -1121,16 +1121,18 @@ fn p13_classes() {
 fn p14_forbidden_elements_and_attributes() {
     let list = parts_list();
     for element in [
-        "iframe", "object", "embed", "svg", "font", "center", "noscript", "template",
+        "iframe", "object", "svg", "font", "center", "noscript", "template",
     ] {
         breaks_with(&["P14"], &list, &format!("<{element}></{element}>"));
     }
+    breaks_with(&["P14"], &list, "<embed>");
     for attr in [
         "disabled",
         "aria-disabled",
         "readonly",
         "placeholder",
         "target",
+        "form",
         "align",
         "bgcolor",
         "width",
@@ -1170,10 +1172,27 @@ fn p15_hidden_fields() {
             r#"<form method="get" action="/parts"></form></form>"#,
         )],
     );
-    // Uploads and the login have no key.
+    // Directly in a table the parser reports the inner form with another error.
+    breaks(
+        &["P15"],
+        &form,
+        &[(
+            "</form>",
+            r#"<div role="region" tabindex="0"><table><caption id="more-caption">More</caption><form method="get" action="/parts"></form></table></div></form>"#,
+        )],
+    );
+    // Uploads and the login have no key, whatever the control.
     let with_key = format!("{{csrf}}{key}");
     breaks(&["P15"], &sharing(), &[("{csrf}", &with_key)]);
     breaks(&["P15"], &login("/login"), &[("{csrf}", &with_key)]);
+    let checkbox = r#"{csrf}<input id="import-idempotency_key" name="idempotency_key" type="checkbox" value="example"> <label for="import-idempotency_key">Key</label>"#;
+    breaks(&["P15"], &sharing(), &[("{csrf}", checkbox)]);
+    // A button cannot make a write without these fields of a GET form.
+    breaks_with(
+        &["P22"],
+        &parts_list(),
+        r#"<form method="get" action="/parts"><button type="submit" formmethod="post">Go</button></form>"#,
+    );
 }
 
 #[test]
@@ -1206,6 +1225,22 @@ fn p16_addresses_of_links() {
         &list,
         r#"<a href="http://example.com" rel="noopener noreferrer">Example</a>"#,
     );
+    breaks_with(
+        &["P16"],
+        &list,
+        r#"<map name="more"><area href="https://example.com" rel="noopener noreferrer" alt="Example"></map>"#,
+    );
+    for element in [
+        r#"<link href="https://example.com" rel="noopener noreferrer">"#,
+        r#"<base href="https://example.com/" rel="noopener noreferrer">"#,
+        r#"<base href="/parts">"#,
+    ] {
+        breaks(
+            &["P16"],
+            &list,
+            &[("</head>", &format!("{element}</head>"))],
+        );
+    }
     breaks_with(
         &[],
         &list,
@@ -1269,8 +1304,9 @@ fn p19_hostile_text() {
     let form = hostile_form();
     let sentence = |text: &str| format!(r#"<p class="sentence">{text}</p>"#);
     breaks_with(&[], &form, &sentence("{hostile}"));
-    // Not escaped, escaped twice, and only the brackets escaped twice.
-    breaks_with(&["P19"], &form, &sentence(r#"<b title="x">&'"#));
+    // Not escaped, which also leaves an element open (P15), escaped twice, and only the
+    // brackets escaped twice.
+    breaks_with(&["P15", "P19"], &form, &sentence(r#"<b title="x">&'"#));
     breaks_with(
         &["P19"],
         &form,
@@ -1281,9 +1317,9 @@ fn p19_hostile_text() {
         &form,
         &sentence("&amp;lt;b title=&quot;x&quot;&amp;gt;&amp;'"),
     );
-    // The quote in the text ends the attribute.
+    // The quote in the text ends the attribute, which is also a parse error (P15).
     breaks(
-        &["P19"],
+        &["P15", "P19"],
         &form,
         &[(r#"value="{hostile}""#, r#"value="<b title="x">&amp;'""#)],
     );
@@ -1394,40 +1430,40 @@ fn p22_addresses_and_parameters() {
         breaks(&["P22"], &project, &[(take, other)]);
     }
     let list = parts_list();
-    breaks_with(
-        &["P22"],
-        &list,
-        r#"<form method="get" action="/parts/{part}/stock"><button type="submit">Go</button></form>"#,
-    );
+    for form in [
+        r#"method="get" action="/parts/{part}/stock""#,
+        r#"method="dialog" action="/parts""#,
+    ] {
+        breaks_with(
+            &["P22"],
+            &list,
+            &format!(r#"<form {form}><button type="submit">Go</button></form>"#),
+        );
+    }
     let sharing = sharing();
     let check = r#"formaction="/sharing/check""#;
-    breaks(
-        &["P22"],
-        &sharing,
-        &[(check, r#"formaction="/sharing/inspect""#)],
-    );
-    breaks(
-        &["P22"],
-        &sharing,
-        &[(check, r#"formaction="/sharing/check" formmethod="get""#)],
-    );
-    // An export with the method of a write.
+    for other in [
+        r#"formaction="/sharing/inspect""#,
+        r#"formaction="/parts""#,
+        r#"formaction="/sharing/check" formmethod="get""#,
+        r#"formaction="/sharing/check" formmethod="post""#,
+    ] {
+        breaks(&["P22"], &sharing, &[(check, other)]);
+    }
     let export = r#"<button class="button" type="submit">Download"#;
-    breaks(
+    for attr in [
+        r#"formmethod="post""#,
+        r#"formaction="/stock""#,
+        r#"formaction="/sharing/check""#,
+        r#"name="go""#,
+    ] {
+        let other = format!(r#"<button class="button" type="submit" {attr}>Download"#);
+        breaks(&["P22"], &sharing, &[(export, &other)]);
+    }
+    breaks_with(
         &["P22"],
         &sharing,
-        &[(
-            export,
-            r#"<button class="button" type="submit" formmethod="post">Download"#,
-        )],
-    );
-    breaks(
-        &["P22"],
-        &sharing,
-        &[(
-            export,
-            r#"<button class="button" type="submit" name="go">Download"#,
-        )],
+        r#"<button type="submit" formaction="/sharing/check">Go</button>"#,
     );
     for href in [
         "/parts/{part}/stock",
@@ -1504,6 +1540,21 @@ fn p25_archived_records() {
             ),
         );
     }
+    // A button cannot make another write of the restore form or of a GET form.
+    let button = r#"<button class="button" type="submit">Restore part"#;
+    breaks(
+        &["P22"],
+        &archived,
+        &[(
+            button,
+            r#"<button class="button" type="submit" formaction="/parts/{part}/stock">Restore part"#,
+        )],
+    );
+    breaks_with(
+        &["P22"],
+        &archived,
+        r#"<form method="get" action="/parts"><button type="submit" formmethod="post" formaction="/parts/{part}/stock">Go</button></form>"#,
+    );
 }
 
 #[test]
@@ -1570,8 +1621,17 @@ fn p31_confirmation_pages() {
     ] {
         breaks_with(&["P31"], &part_detail(), &post(action));
     }
+    // P22 keeps a button from posting to such an address, or elsewhere from this page.
+    breaks(
+        &["P22"],
+        &page,
+        &[(
+            r#"<button class="button button-danger" type="submit">"#,
+            r#"<button class="button button-danger" type="submit" formaction="/parts/{part}/stock">"#,
+        )],
+    );
     breaks_with(
-        &["P31"],
+        &["P22"],
         &part_detail(),
         r#"<form method="post" action="/parts/{part}/restore">{hidden}<button type="submit" formaction="/parts/{part}/archive">Go</button></form>"#,
     );

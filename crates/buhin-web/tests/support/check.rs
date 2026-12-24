@@ -894,6 +894,7 @@ fn p14(doc: &Doc, report: &mut Report) {
             "readonly",
             "placeholder",
             "target",
+            "form",
             "align",
             "bgcolor",
             "width",
@@ -914,28 +915,35 @@ fn p14(doc: &Doc, report: &mut Report) {
 
 fn p15(doc: &Doc, report: &mut Report) {
     for form in doc.post_forms() {
-        let has = |field: &str| {
+        let named = |field| {
             form.descendent_elements()
-                .any(|el| is_hidden_input(el) && el.attr("name") == Some(field))
+                .filter(move |el| el.attr("name") == Some(field))
         };
-        if !has("csrf") {
+        if !named("csrf").any(is_hidden_input) {
             report.at(form, "the hidden field csrf is missing");
         }
         // Section 5.2: these two forms have no key.
         let keyless = is_multipart(form) || form.attr("action") == Some("/login");
-        match (has("idempotency_key"), keyless) {
-            (false, false) => report.at(form, "the hidden field idempotency_key is missing"),
-            (true, true) => report.at(form, "an upload or login has no idempotency_key"),
-            _ => {}
+        let mut keys = named("idempotency_key");
+        if keyless {
+            if keys.next().is_some() {
+                report.at(form, "an upload or login has no idempotency_key");
+            }
+        } else if !keys.any(is_hidden_input) {
+            report.at(form, "the hidden field idempotency_key is missing");
         }
     }
-    // The parser drops the inner form as a browser does, and says so.
-    if doc.parse_errors.iter().any(|error| error == "nested forms") {
-        report.page("a form is inside another form");
+    // The parser drops a form inside another one as a browser does. Its error depends on
+    // the place: "nested forms", or "Unexpected token" directly in a table.
+    for error in doc.parse_errors {
+        report.page(format!("the document has a parse error: {error}"));
     }
 }
 
 fn p16(doc: &Doc, report: &mut Report) {
+    for el in doc.all(&["base"]) {
+        report.at(el, "<base> is not allowed: it moves every internal address");
+    }
     for &el in &doc.elements {
         let Some(href) = el.attr("href").filter(|href| !is_internal(href)) else {
             continue;
@@ -943,6 +951,8 @@ fn p16(doc: &Doc, report: &mut Report) {
         let scheme = href.split_once("://").map(|(scheme, _)| scheme);
         if !scheme.is_some_and(|s| ["http", "https"].iter().any(|h| s.eq_ignore_ascii_case(h))) {
             report.at(el, "the href is neither internal nor http(s)");
+        } else if name(el) != "a" {
+            report.at(el, "only an <a> has an external href");
         } else if el.attr("rel") != Some("noopener noreferrer") {
             report.at(el, "an external link has rel=\"noopener noreferrer\"");
         }
@@ -1087,16 +1097,16 @@ fn p21(doc: &Doc, report: &mut Report) {
 
 fn p22(doc: &Doc, report: &mut Report) {
     let is_get = |path: &str| is_address(PAGES, path) || is_address(DOWNLOADS, path);
-    let is_submit_target = |post: bool, path: &str| {
-        if post {
-            is_address(POSTS, path)
-        } else {
-            is_get(path)
-        }
-    };
     for form in doc.all(&["form"]) {
         let action = form.attr("action").unwrap_or_default();
-        if !is_submit_target(is_post(form), action) {
+        let known = if is_post(form) {
+            is_address(POSTS, action)
+        } else {
+            is_get(action)
+        };
+        if form.attr("method").is_some() && !is_post(form) && !attr_is(form, "method", "get") {
+            report.at(form, "the method is neither get nor post");
+        } else if !known {
             report.at(
                 form,
                 "the action with its method is not in section 4 or 4.12",
@@ -1112,19 +1122,18 @@ fn p22(doc: &Doc, report: &mut Report) {
         }
     }
     for &el in &doc.elements {
-        if el.attr("formaction").is_none() && el.attr("formmethod").is_none() {
-            continue;
+        // The other rules read the method and the action of the form only.
+        if el.attr("formmethod").is_some() {
+            report.at(el, "the attribute formmethod is not allowed");
         }
-        let form = closest(el, "form");
-        let action = el
-            .attr("formaction")
-            .or_else(|| form.and_then(|form| form.attr("action")));
-        let post = match el.attr("formmethod") {
-            Some(method) => method.eq_ignore_ascii_case("post"),
-            None => form.is_some_and(is_post),
-        };
-        if !is_submit_target(post, action.unwrap_or_default()) {
-            report.at(el, "the formaction with its method is not in section 4.12");
+        let form_action = closest(el, "form").and_then(|form| form.attr("action"));
+        if let Some(action) = el.attr("formaction")
+            && (action, form_action) != ("/sharing/check", Some("/sharing/import"))
+        {
+            report.at(
+                el,
+                "the only formaction is /sharing/check in the form to /sharing/import",
+            );
         }
     }
     for &el in &doc.elements {
@@ -1255,10 +1264,9 @@ fn p31(doc: &Doc, report: &mut Report) {
     let path = doc.page.path;
     if !doc.page.confirmation {
         for &el in &doc.elements {
-            for attr in ["action", "formaction"] {
-                if el.attr(attr).is_some_and(is_confirmation_address) {
-                    report.at(el, "only the confirmation page itself posts to its address");
-                }
+            // P22 reports a `formaction`.
+            if el.attr("action").is_some_and(is_confirmation_address) {
+                report.at(el, "only the confirmation page itself posts to its address");
             }
         }
         return;
