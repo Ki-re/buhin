@@ -395,7 +395,8 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 `serde_path_to_error`, `schemars`, `thiserror`, `uuid` (`v7`), `sha2`, `time`, `zip`
 (`default-features = false`, `deflate`), and `tempfile` as an optional dependency of
 the `testkit` feature; dev: `tempfile`, `proptest`.
-`buhin-cli`: `clap`. `buhin-web`: `axum`, `tokio`, `maud`, `getrandom`.
+`buhin-cli`: `clap`. `buhin-web`: `axum`, `tokio`, `maud`, `getrandom`; dev:
+`scraper` (`default-features = false`), `cssparser`, `sha2`.
 Anything else is a primitive request.
 
 ## 5. Operations
