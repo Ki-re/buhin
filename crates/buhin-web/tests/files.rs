@@ -142,6 +142,12 @@ fn multipart(parts: &[Part<'_>]) -> Vec<u8> {
     body
 }
 
+/// Where `text` starts in a form.
+fn find(body: &[u8], text: &[u8]) -> usize {
+    let mut windows = body.windows(text.len());
+    windows.position(|window| window == text).unwrap()
+}
+
 struct Uploads {
     site: Site,
     received: Received,
@@ -314,15 +320,62 @@ fn a_file_without_an_end_is_refused_with_its_form() {
 
 #[test]
 fn an_upload_that_stalls_is_cut_off_and_leaves_nothing() {
+    type End = fn(&[u8]) -> usize;
+    let ends: [(&str, End); 5] = [
+        ("nothing", |_| 0),
+        ("a part header", |_| b"--xx\r\nContent-Disp".len()),
+        ("a text field", |body| find(body, b"kept") + 2),
+        ("half of the file", |body| body.len() / 2),
+        ("all but four bytes", |body| body.len() - 4),
+    ];
+    for (what, end) in ends {
+        let uploads = Uploads::new();
+        let mut body = multipart(&[
+            uploads.csrf(),
+            ("notes", None, b"kept"),
+            ("file", Some("x"), &[0; 200_000]),
+        ]);
+        body.truncate(end(&body));
+        let request = uploads.request(Vec::new());
+        let (answer, time) = uploads.site.send_and_stall(request, body);
+        assert_eq!(answer.status, 408, "{what}");
+        assert_eq!(time.as_secs(), 60, "{what}");
+        assert_eq!(temp_files(uploads.site.home()), [] as [PathBuf; 0]);
+        assert_eq!(uploads.received(), 0, "{what}");
+    }
+}
+
+/// Each part header has a limit of its own, wherever the network cuts the form.
+#[test]
+fn a_part_header_in_two_pieces_may_follow_a_long_text() {
     let uploads = Uploads::new();
-    let body = multipart(&[uploads.csrf(), ("file", Some("x"), &[0; 200_000])]);
-    let request = uploads.request(Vec::new());
-    let half = body[..body.len() / 2].to_vec();
-    let (answer, time) = uploads.site.send_and_stall(request, half);
-    assert_eq!(answer.status, 408);
-    assert_eq!(time.as_secs(), 60);
-    assert_eq!(temp_files(uploads.site.home()), [] as [PathBuf; 0]);
-    assert_eq!(uploads.received(), 0);
+    let notes = [b'n'; 70_000];
+    let mut start = multipart(&[
+        uploads.csrf(),
+        ("notes", None, &notes),
+        ("file", Some("reel.png"), b"content"),
+    ]);
+    let rest = start.split_off(find(&start, b"filename="));
+    // The second piece has no room before the server took the first one.
+    let (mut sender, body) = Channel::<Bytes, io::Error>::new(1);
+    let request = uploads.request(Vec::new()).map(|_| Body::new(body));
+    let answer = uploads.site.runtime.block_on(async {
+        tokio::spawn(async move {
+            for piece in [start, rest] {
+                // An error means that the server refused the form, which its answer says.
+                let _ = sender.send_data(piece.into()).await;
+            }
+        });
+        support::http::answer(uploads.site.router.clone(), request).await
+    });
+    assert_eq!(answer.status, 303);
+    let received = uploads.received.lock().unwrap();
+    let (_, filename, content, found) = &received[0];
+    assert_eq!(
+        (filename.as_str(), &content[..]),
+        ("reel.png", &b"content"[..])
+    );
+    assert_eq!(found.as_bytes(), notes);
 }
 
 #[test]

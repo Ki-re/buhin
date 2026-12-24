@@ -122,6 +122,12 @@ fn a_write_comes_from_a_page_of_this_server_or_from_no_page() {
         let error = send(&[(header, value)]).error(403, "invalid_input");
         assert_eq!(error["details"]["field"], header, "{value}");
     }
+    for method in [Method::PUT, Method::DELETE] {
+        let request = site.request(method, LIST);
+        let request = with(request, &[("origin", "http://evil.example")]);
+        let error = site.send(request).error(403, "invalid_input");
+        assert_eq!(error["details"]["field"], "origin");
+    }
     let mut twice = site.call_request("store_info", &json!({}));
     for _ in 0..2 {
         let origin = HeaderValue::from_static("http://127.0.0.1:7341");

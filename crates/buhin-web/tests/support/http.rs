@@ -88,7 +88,8 @@ impl Site {
     }
 
     /// Sends a request whose body stops after `start` and never ends. Returns the answer and how
-    /// long it took on a clock that runs ahead whenever nothing else is left to do.
+    /// long it took on a clock that runs ahead whenever nothing else is left to do. It fails when
+    /// there is no answer within an hour of that clock.
     #[track_caller]
     pub fn send_and_stall(&self, request: Request<Body>, start: Vec<u8>) -> (Answer, Duration) {
         let (mut sender, body) = Channel::<Bytes, io::Error>::new(1);
@@ -96,9 +97,12 @@ impl Site {
         self.runtime.block_on(async {
             tokio::time::pause();
             let before = tokio::time::Instant::now();
-            sender.send_data(start.into()).await.unwrap();
-            let answer = answer(self.router.clone(), request).await;
-            (answer, before.elapsed())
+            if !start.is_empty() {
+                sender.send_data(start.into()).await.unwrap();
+            }
+            let answer = answer(self.router.clone(), request);
+            let answer = tokio::time::timeout(Duration::from_secs(3600), answer).await;
+            (answer.unwrap(), before.elapsed())
         })
     }
 
