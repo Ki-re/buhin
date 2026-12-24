@@ -607,6 +607,13 @@ fn new_line() -> Document {
     )
 }
 
+/// The same form as the answer to its POST.
+fn new_line_after_error() -> Document {
+    let mut document = new_line();
+    document.context = Page::new("/projects/lamp/bom", "");
+    document
+}
+
 const LINE_FORM: &str = r#"
 <div class="page-header"><div class="page-title"><h1>Edit BOM line</h1></div></div>
 <form class="form" id="line-form" method="post" action="/projects/lamp/bom/{part}" novalidate>
@@ -728,6 +735,7 @@ fn valid_documents_pass() {
         login("/parts"),
         error_page(),
         new_line(),
+        new_line_after_error(),
         edit_line(),
         edit_line_with_error(),
         stock_of_part(),
@@ -861,6 +869,20 @@ fn p5_skip_link() {
     ] {
         breaks(&["P5"], &list, &[(link, &format!("{before}{link}"))]);
     }
+    // A control there is also without a label and outside a form.
+    for before in [
+        r#"<input type="text">"#,
+        "<select></select>",
+        "<textarea></textarea>",
+    ] {
+        breaks(
+            &["P5", "P7", "P21"],
+            &list,
+            &[(link, &format!("{before}{link}"))],
+        );
+    }
+    let elsewhere = link.replace("#main", "#list");
+    breaks(&["P5"], &list, &[(link, &elsewhere)]);
     // Neither a hidden input nor `tabindex="-1"` is focusable with the keyboard.
     breaks(
         &[],
@@ -1187,6 +1209,27 @@ fn p15_hidden_fields() {
     breaks(&["P15"], &login("/login"), &[("{csrf}", &with_key)]);
     let checkbox = r#"{csrf}<input id="import-idempotency_key" name="idempotency_key" type="checkbox" value="example"> <label for="import-idempotency_key">Key</label>"#;
     breaks(&["P15"], &sharing(), &[("{csrf}", checkbox)]);
+    // Letter case does not change the encoding, and a file without it is not sent.
+    let encoding = r#"enctype="multipart/form-data""#;
+    let upper = r#"enctype="MULTIPART/form-data""#;
+    let part = part_detail();
+    let button = r#"<button class="button" type="submit">Add file"#;
+    let keyed = format!("{key}{button}");
+    breaks(&[], &part, &[(encoding, upper)]);
+    breaks(&["P15"], &part, &[(encoding, upper), (button, &keyed)]);
+    for other in ["", r#"enctype="text/plain""#] {
+        breaks(&["P15"], &part, &[(encoding, other)]);
+        breaks(&["P15"], &part, &[(encoding, other), (button, &keyed)]);
+    }
+    // Without the encoding the only error is that, not a missing key.
+    let html = part.with(&[(encoding, "")]);
+    assert_eq!(check_page(&part.page(&html)).len(), 1);
+    // The encoding alone makes a form an upload.
+    breaks(
+        &["P15"],
+        &form,
+        &[("novalidate", &format!("{upper} novalidate"))],
+    );
     // A button cannot make a write without these fields of a GET form.
     breaks_with(
         &["P22"],
@@ -1447,9 +1490,19 @@ fn p22_addresses_and_parameters() {
         r#"formaction="/parts""#,
         r#"formaction="/sharing/check" formmethod="get""#,
         r#"formaction="/sharing/check" formmethod="post""#,
+        r#"formaction="/sharing/check" formenctype="multipart/form-data""#,
     ] {
         breaks(&["P22"], &sharing, &[(check, other)]);
     }
+    // It would make an upload of a form with a key.
+    breaks(
+        &["P22"],
+        &project,
+        &[(
+            r#"<button class="button" type="submit">Take"#,
+            r#"<button class="button" type="submit" formenctype="multipart/form-data">Take"#,
+        )],
+    );
     let export = r#"<button class="button" type="submit">Download"#;
     for attr in [
         r#"formmethod="post""#,
@@ -1559,11 +1612,13 @@ fn p25_archived_records() {
 
 #[test]
 fn p26_parts_with_a_line() {
-    breaks(
-        &["P26"],
-        &new_line(),
-        &[(r#"<option value="{part2}""#, r#"<option value="{part}""#)],
-    );
+    for document in [new_line(), new_line_after_error()] {
+        breaks(
+            &["P26"],
+            &document,
+            &[(r#"<option value="{part2}""#, r#"<option value="{part}""#)],
+        );
+    }
 }
 
 #[test]
@@ -1595,6 +1650,18 @@ fn p31_confirmation_pages() {
         )
     };
     breaks_with(&["P31"], &page, &post("/parts/{part}/archive"));
+    // Neither a GET form to its own address nor any form to that of another confirmation.
+    for form in [
+        r#"method="get" action="/parts/{part}/archive""#,
+        r#"method="get" action="/parts/{part2}/archive""#,
+        r#"action="/projects/lamp/archive""#,
+    ] {
+        breaks_with(
+            &["P31"],
+            &page,
+            &format!(r#"<form {form}><button type="submit">Go</button></form>"#),
+        );
+    }
     breaks(
         &["P31"],
         &page,
@@ -1681,14 +1748,16 @@ fn cancel_leads_to_the_page_with_the_link() {
 
 #[test]
 fn p32_no_offer_when_a_line_is_added() {
-    breaks(
-        &["P32"],
-        &new_line(),
-        &[(
-            "</select></div>",
-            r#"</select></div><label for="line-offer_id">Offer</label><select id="line-offer_id" name="offer_id"></select>"#,
-        )],
-    );
+    for document in [new_line(), new_line_after_error()] {
+        breaks(
+            &["P32"],
+            &document,
+            &[(
+                "</select></div>",
+                r#"</select></div><label for="line-offer_id">Offer</label><select id="line-offer_id" name="offer_id"></select>"#,
+            )],
+        );
+    }
 }
 
 #[test]

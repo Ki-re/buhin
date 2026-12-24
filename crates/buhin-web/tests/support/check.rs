@@ -496,8 +496,12 @@ fn is_post(form: Element) -> bool {
     attr_is(form, "method", "post")
 }
 
+fn is_file_input(el: Element) -> bool {
+    name(el) == "input" && attr_is(el, "type", "file")
+}
+
 fn is_multipart(form: Element) -> bool {
-    form.attr("enctype") == Some("multipart/form-data")
+    attr_is(form, "enctype", "multipart/form-data")
 }
 
 /// The id in `href="#id"`.
@@ -566,6 +570,13 @@ fn is_parameter(path: &str, parameter: &str) -> bool {
     QUERY
         .iter()
         .any(|(pattern, names)| matches_address(pattern, path) && names.contains(&parameter))
+}
+
+/// The address of the BOM when a path is that of the form that adds a line: its own page,
+/// or the address it posts to, which shows it again after an error.
+fn bom_of_new_line(path: &str) -> Option<&str> {
+    let bom = path.strip_suffix("/new").unwrap_or(path);
+    matches_address("/projects/{slug}/bom", bom).then_some(bom)
 }
 
 fn is_confirmation_address(path: &str) -> bool {
@@ -922,8 +933,15 @@ fn p15(doc: &Doc, report: &mut Report) {
         if !named("csrf").any(is_hidden_input) {
             report.at(form, "the hidden field csrf is missing");
         }
-        // Section 5.2: these two forms have no key.
-        let keyless = is_multipart(form) || form.attr("action") == Some("/login");
+        let has_file = form.descendent_elements().any(is_file_input);
+        if has_file && !is_multipart(form) {
+            report.at(
+                form,
+                "a form with a file has enctype=\"multipart/form-data\"",
+            );
+        }
+        // Section 5.2: an upload and the login have no key.
+        let keyless = has_file || is_multipart(form) || form.attr("action") == Some("/login");
         let mut keys = named("idempotency_key");
         if keyless {
             if keys.next().is_some() {
@@ -1085,7 +1103,7 @@ fn p21(doc: &Doc, report: &mut Report) {
             if el.attr("id") != Some(id.as_str()) {
                 report.at(el, format!("the id of this control is {id:?}"));
             }
-            if attr_is(el, "type", "file") && index + 1 != controls.len() {
+            if is_file_input(el) && index + 1 != controls.len() {
                 report.at(el, "the file is not the last control of its form");
             }
         }
@@ -1122,9 +1140,11 @@ fn p22(doc: &Doc, report: &mut Report) {
         }
     }
     for &el in &doc.elements {
-        // The other rules read the method and the action of the form only.
-        if el.attr("formmethod").is_some() {
-            report.at(el, "the attribute formmethod is not allowed");
+        // The other rules read the method, the action and the encoding of the form only.
+        for attr in ["formmethod", "formenctype"] {
+            if el.attr(attr).is_some() {
+                report.at(el, format!("the attribute {attr} is not allowed"));
+            }
         }
         let form_action = closest(el, "form").and_then(|form| form.attr("action"));
         if let Some(action) = el.attr("formaction")
@@ -1207,14 +1227,12 @@ fn p25(doc: &Doc, report: &mut Report) {
 }
 
 fn p26(doc: &Doc, report: &mut Report) {
-    let path = doc.page.path;
-    if !matches_address("/projects/{slug}/bom/new", path) {
+    let Some(bom) = bom_of_new_line(doc.page.path) else {
         return;
-    }
-    let bom = path.strip_suffix("new").unwrap_or_default();
+    };
     let lines: HashSet<&str> = doc
         .all(&["a"])
-        .filter_map(|el| el.attr("href")?.strip_prefix(bom))
+        .filter_map(|el| el.attr("href")?.strip_prefix(bom)?.strip_prefix('/'))
         .collect();
     for el in doc.all(&["option"]) {
         if el.attr("value").is_some_and(|part| lines.contains(part)) {
@@ -1262,13 +1280,14 @@ fn p27(doc: &Doc, report: &mut Report) {
 
 fn p31(doc: &Doc, report: &mut Report) {
     let path = doc.page.path;
-    if !doc.page.confirmation {
-        for &el in &doc.elements {
-            // P22 reports a `formaction`.
-            if el.attr("action").is_some_and(is_confirmation_address) {
-                report.at(el, "only the confirmation page itself posts to its address");
-            }
+    for &el in &doc.elements {
+        // P22 reports a `formaction`. The POST forms of a confirmation page are below.
+        let checked_below = doc.page.confirmation && is_post(el);
+        if !checked_below && el.attr("action").is_some_and(is_confirmation_address) {
+            report.at(el, "only the confirmation page itself posts to its address");
         }
+    }
+    if !doc.page.confirmation {
         return;
     }
     let forms = doc.post_forms().count();
@@ -1300,7 +1319,7 @@ fn p31(doc: &Doc, report: &mut Report) {
 }
 
 fn p32(doc: &Doc, report: &mut Report) {
-    if matches_address("/projects/{slug}/bom/new", doc.page.path) {
+    if bom_of_new_line(doc.page.path).is_some() {
         for &el in &doc.elements {
             if el.attr("name") == Some("offer_id") {
                 report.at(el, "the form that adds a line has no offer_id");

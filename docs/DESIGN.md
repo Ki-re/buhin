@@ -2297,7 +2297,8 @@ hostile text (every free text field holds `<b title="x">&'`).
   control into another form. The only value of `inputmode` is `numeric`.
 - P15. Every POST form contains the hidden field `csrf`. A form with
   `enctype="multipart/form-data"` and the login form have no `idempotency_key`; every
-  other POST form has it as a hidden field. No form is inside another form, and the
+  other POST form has it as a hidden field. A POST form with a file input has this
+  `enctype`. No form is inside another form, and the
   document has no HTML parse error, after which a browser can build other forms than
   the source shows.
 - P16. An `href` is internal when it starts with `#`, or with `/` that no second `/`
@@ -2325,7 +2326,7 @@ hostile text (every free text field holds `<b title="x">&'`).
   starts with `/`, is in the tables of sections 4 or 4.12 or is one of the three files
   under `/static/`. An `href` needs an address that answers GET. A `method` is `get` or
   `post`. The only `formaction` is `/sharing/check`, inside the form with the action
-  `/sharing/import`; `formmethod` does not occur.
+  `/sharing/import`; `formmethod` and `formenctype` do not occur.
   Every query parameter in an `href`, and every `name` in a GET form, is listed for
   its URL in section 4.13.
 - P23. `cell-optional` occurs only on `/parts`.
@@ -2333,7 +2334,8 @@ hostile text (every free text field holds `<b title="x">&'`).
   `aria-describedby` of a control with `aria-invalid="true"` or of a `<fieldset
   class="choices">`; for the latter the alert links to its first radio.
 - P25. A page of an archived record has no POST form except the one to `/restore`.
-- P26. On `/projects/{slug}/bom/new` no `<option>` has the id of a part with a line in
+- P26. On `/projects/{slug}/bom/new`, also when `POST /projects/{slug}/bom` answers
+  with its form after an error, no `<option>` has the id of a part with a line in
   this BOM as its value. When such a part matches the search, the page links to its
   line.
 - P27. On `/stock?part={id}` and on the edit page of a BOM line the form contains a
@@ -2353,7 +2355,7 @@ hostile text (every free text field holds `<b title="x">&'`).
 - P32. The edit form of a BOM line whose notes have two lines, opened and posted without
   a change and with CR LF as the line break, leaves the notes with LF as they were, and
   `pinned_offer_id` too: absent, set, and set to a retired offer. The form on
-  `/projects/{slug}/bom/new` has no control named `offer_id`.
+  `/projects/{slug}/bom/new` has no control named `offer_id`, also after an error.
 - P33. With 501 active projects the select "Project" on the part page has 500 projects
   and its hint says "Only the first 500 of 501 projects are listed." Two projects with
   the same name, and two offers of one supplier, have different option texts.
