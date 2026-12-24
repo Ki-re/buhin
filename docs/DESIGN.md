@@ -2296,14 +2296,20 @@ hostile text (every free text field holds `<b title="x">&'`).
 - P13. Every value of `class` is in section 8.2.
 - P14. The elements and attributes `disabled`, `aria-disabled`, `readonly`,
   `placeholder`, `target`, `type="number"`, `<iframe>`, `<object>`, `<embed>`,
-  `<svg>`, `<font>`, `<center>`, `align`, `bgcolor`, `width` and `height` do not
-  occur. The only value of `inputmode` is `numeric`.
-- P15. Every POST form contains the hidden field `csrf`, and `idempotency_key`
-  unless it has `enctype="multipart/form-data"` or is the login form. No form is
-  inside another form.
+  `<svg>`, `<font>`, `<center>`, `<noscript>`, `<template>`, `align`, `bgcolor`,
+  `width` and `height` do not occur, nor does the attribute `form`, which moves a
+  control into another form. The only value of `inputmode` is `numeric`.
+- P15. Every POST form contains the hidden field `csrf`. A form with
+  `enctype="multipart/form-data"` and the login form have no `idempotency_key`; every
+  other POST form has it as a hidden field. A POST form with a file input has this
+  `enctype`. No form is inside another form, and the
+  document has no HTML parse error, after which a browser can build other forms than
+  the source shows.
 - P16. An `href` is internal when it starts with `#`, or with `/` that no second `/`
-  follows. Every other `href` starts with `http://` or `https://`, and its `<a>` has
-  `rel="noopener noreferrer"`.
+  follows, and contains no backslash, white space or control character, with which a
+  browser could leave the site. Every other `href` starts with `http://` or
+  `https://` in any letter case, and is on an `<a>` with `rel="noopener noreferrer"`.
+  `<base>` does not occur.
 - P17. Every `<table>` is inside `[role="region"][tabindex="0"]`, has a
   `<caption>` with text, and every `<th>` has a `scope`.
 - P18. Every element with `aria-invalid="true"` has an `aria-describedby` that
@@ -2320,16 +2326,21 @@ hostile text (every free text field holds `<b title="x">&'`).
   each control is that prefix, `-` and its
   `name`, for a radio followed by `-` and its `value`. A file input is the last
   control of its form.
-- P22. Every `action` and `formaction` with its method, and the path of every internal
-  `href` that starts with `/`, is in the tables of sections 4, 4.12 or under `/static/`.
+- P22. Every `action` with its method, and the path of every internal `href` that
+  starts with `/`, is in the tables of sections 4 or 4.12 or is one of the three files
+  under `/static/`. An `href` needs an address that answers GET. A `method` is `get` or
+  `post`. The only `formaction` is `/sharing/check`, inside the form with the action
+  `/sharing/import`; `formmethod` and `formenctype` do not occur.
   Every query parameter in an `href`, and every `name` in a GET form, is listed for
   its URL in section 4.13.
 - P23. `cell-optional` occurs only on `/parts`.
 - P24. Every element with the class `field-error` is named by the
   `aria-describedby` of a control with `aria-invalid="true"` or of a `<fieldset
   class="choices">`; for the latter the alert links to its first radio.
-- P25. A page of an archived record has no POST form except the one to `/restore`.
-- P26. On `/projects/{slug}/bom/new` no `<option>` has the id of a part with a line in
+- P25. A page of an archived record has no POST form except the one to its own
+  `/restore`.
+- P26. On `/projects/{slug}/bom/new`, also when `POST /projects/{slug}/bom` answers
+  with its form after an error, no `<option>` has the id of a part with a line in
   this BOM as its value. When such a part matches the search, the page links to its
   line.
 - P27. On `/stock?part={id}` and on the edit page of a BOM line the form contains a
@@ -2349,7 +2360,7 @@ hostile text (every free text field holds `<b title="x">&'`).
 - P32. The edit form of a BOM line whose notes have two lines, opened and posted without
   a change and with CR LF as the line break, leaves the notes with LF as they were, and
   `pinned_offer_id` too: absent, set, and set to a retired offer. The form on
-  `/projects/{slug}/bom/new` has no control named `offer_id`.
+  `/projects/{slug}/bom/new` has no control named `offer_id`, also after an error.
 - P33. With 501 active projects the select "Project" on the part page has 500 projects
   and its hint says "Only the first 500 of 501 projects are listed." Two projects with
   the same name, and two offers of one supplier, have different option texts.

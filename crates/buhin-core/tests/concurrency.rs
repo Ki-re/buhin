@@ -254,6 +254,28 @@ fn readers_see_consistent_snapshots_while_others_write() {
 }
 
 #[test]
+fn one_of_many_edits_of_a_revision_succeeds() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "a", 0);
+    for round in 1..=ROUNDS {
+        let results = race(&home, THREADS, |buhin, index| {
+            let input = json!({
+                "part_id": part, "expected_revision": round,
+                "patch": {"name": format!("name {round} of {index}")},
+            });
+            call(buhin, "part_update", input)
+        });
+        assert_eq!(wins(&results, "revision_conflict"), 1);
+        let winner = results.iter().position(Result::is_ok).unwrap();
+        let stored = call(&buhin, "part_get", json!({"part_id": part})).unwrap();
+        assert_eq!(stored["part"]["name"], format!("name {round} of {winner}"));
+        assert_eq!(stored["part"]["revision"], round + 1);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn one_listing_sent_by_many_is_one_offer() {
     let home = TestHome::new();
     let buhin = home.open();

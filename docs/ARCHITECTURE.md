@@ -286,8 +286,9 @@ Notes:
 - `parts.on_hand` is written only by the `stock_movements_apply` trigger.
 - `revision` guards descriptive edits: `part_update`, `part_archive` and an
   import that replaces the part bump `parts.revision` and set `updated_at`
-  (`project_update` does the same for a project). A patch that changes nothing
-  writes nothing: both keep their values. `project_update` reports a stale
+  (`project_update` does the same for a project). A call that changes nothing,
+  such as a patch with the stored values or archiving an archived part, succeeds
+  and writes nothing: both keep their values. `project_update` reports a stale
   `expected_revision` before it reports that the project is archived. Changes to
   a part's stock, offers and attachments touch neither, and so do changes to a
   project's BOM and allocations.
@@ -392,6 +393,7 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 | `part_search` `query` | 500 characters and 20 distinct terms |
 | `project_list` `query` | 200 characters, single line; compared like a `name_key`, and blank means no filter |
 | `limit` of a list | 1 to 500 |
+| BOM lines set or removed in one call | 1 to 500 |
 | Attachment file | 256 MiB |
 
 ### Approved dependencies
@@ -402,7 +404,7 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 the `testkit` feature; dev: `tempfile`, `proptest`.
 `buhin-cli`: `clap`, `serde`, `serde_json`.
 `buhin-web`: `axum`, `tokio`, `maud`, `getrandom`; dev: `scraper`
-(`default-features = false`), `cssparser`, `sha2`.
+(`default-features = false`, `errors`), `cssparser`, `sha2`.
 Anything else is a primitive request.
 
 ## 5. Operations
@@ -486,7 +488,14 @@ Idempotency rows are kept forever in version 1.
   and `#[schemars(with = "T")]`, so an absent field is kept, `null` is
   `invalid_input`, and the schema is the plain schema of `T`.
   Object fields (`params`, `dimensions`, `extra`) merge per key, `null` removing
-  the key; arrays (`tags`) are replaced whole. `*_set` operations replace the
+  the key; arrays (`tags`) are replaced whole. `null` for a whole object field
+  clears it. The merge of `extra` is one level deep: a nested value is replaced
+  whole, and a `null` that `part_create` stored stays until its key is patched. In
+  `params`, keys are removed before others are set, so
+  `{"resistance": null, "ohms": "10k"}` sets the resistance. Limits apply to the
+  merged result. `part_update` checks, in this order: the part exists, it is not
+  archived, `expected_revision`, the values, whether anything changes, unique
+  keys. `*_set` operations replace the
   record they address; `*_update` operations patch. The registry test asserts
   that no direct property of a `patch` object is `required` or has a `default`.
 

@@ -17,6 +17,8 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
         Operation::of::<catalog::CatalogDescribe>(),
         Operation::of::<parts::PartGet>(),
         Operation::of::<parts::PartCreate>(),
+        Operation::of::<parts::PartUpdate>(),
+        Operation::of::<parts::PartArchive>(),
         Operation::of::<offers::SupplierList>(),
         Operation::of::<offers::OfferSet>(),
         Operation::of::<offers::OfferRemove>(),
