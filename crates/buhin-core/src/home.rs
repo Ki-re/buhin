@@ -49,6 +49,11 @@ impl Home {
         self.root.join("buhin.db")
     }
 
+    /// The registries this store knows, with their tokens.
+    pub fn registries(&self) -> PathBuf {
+        self.root.join("registries.json")
+    }
+
     /// The directory of the attachment contents.
     pub fn blobs(&self) -> PathBuf {
         self.root.join("blobs")
@@ -118,6 +123,7 @@ mod tests {
         let home = choose(Some("s"), None, None).unwrap();
         let root = Path::new("s");
         assert_eq!(home.database(), root.join("buhin.db"));
+        assert_eq!(home.registries(), root.join("registries.json"));
         assert_eq!(home.blobs(), root.join("blobs"));
         assert_eq!(home.tmp(), root.join("tmp"));
         let hash = "ab".repeat(32);

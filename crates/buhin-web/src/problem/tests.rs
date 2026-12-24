@@ -1,4 +1,4 @@
-use buhin_core::error::{ConflictReason, StoreReason};
+use buhin_core::error::{ConflictReason, StoreReason, UnauthorizedReason, UnavailableReason};
 use serde_json::{Value, json};
 
 use super::*;
@@ -463,6 +463,8 @@ fn a_busy_store_keeps_the_form() {
 fn what_no_form_can_mend_is_an_error_page() {
     for error in [
         Error::io("x"),
+        Error::unavailable(UnavailableReason::Network, "x"),
+        Error::unauthorized(UnauthorizedReason::Token, "x"),
         Error::store(StoreReason::Corrupt, "x"),
         Error::internal("x"),
         Error::unknown_op("x"),
