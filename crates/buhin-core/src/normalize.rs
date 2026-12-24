@@ -61,23 +61,24 @@ pub fn package_key(text: &str) -> String {
 pub fn url_key(url: &str) -> String {
     // Repeated, because the key has to be its own key.
     let mut rest = url;
-    while let Some(shorter) = strip_http(rest)
-        .or_else(|| strip_prefix_ignore_case(rest, "www."))
-        .or_else(|| strip_prefix_ignore_case(rest, "m."))
-    {
+    while let Some(shorter) = strip_http(rest).or_else(|| strip_host_label(rest)) {
         rest = shorter;
     }
     let (rest, _fragment) = rest.split_once('#').unwrap_or((rest, ""));
     let (location, query) = rest.split_once('?').unwrap_or((rest, ""));
     let (host, path) = split_authority(location);
 
-    let mut params: Vec<(&str, &str)> = query
+    let mut params: Vec<(String, &str)> = query
         .split('&')
-        .map(|param| (param.split('=').next().unwrap_or_default(), param))
-        .filter(|(name, _)| IDENTITY_PARAMS.contains(name))
+        .map(|param| param.split_at(param.find('=').unwrap_or(param.len())))
+        .map(|(name, value)| (name.to_ascii_lowercase(), value))
+        .filter(|(name, _)| IDENTITY_PARAMS.contains(&name.as_str()))
         .collect();
-    params.sort_by_key(|(name, _)| *name);
-    let params: Vec<&str> = params.into_iter().map(|(_, param)| param).collect();
+    params.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let params: Vec<String> = params
+        .into_iter()
+        .map(|(name, value)| name + value)
+        .collect();
 
     let mut key = host.to_lowercase() + path.trim_end_matches('/');
     if !params.is_empty() {
@@ -144,6 +145,13 @@ pub(crate) fn strip_http(url: &str) -> Option<&str> {
 /// Splits a URL without its scheme into the authority and the rest.
 pub(crate) fn split_authority(url: &str) -> (&str, &str) {
     url.split_at(url.find(['/', '?', '#']).unwrap_or(url.len()))
+}
+
+/// What follows a leading `www.` or `m.`, unless that label is part of the domain itself (`m.com`).
+fn strip_host_label(url: &str) -> Option<&str> {
+    strip_prefix_ignore_case(url, "www.")
+        .or_else(|| strip_prefix_ignore_case(url, "m."))
+        .filter(|rest| split_authority(rest).0.contains('.'))
 }
 
 fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
@@ -300,6 +308,25 @@ mod tests {
             ("https://example.com:8443/a", "example.com:8443/a"),
             ("https://mouser.example/a", "mouser.example/a"),
             ("https://www.m.example.com/a", "example.com/a"),
+            ("https://m.com/a.html", "m.com/a.html"),
+            ("https://www.m.com", "m.com"),
+            ("https://WWW.com:80", "www.com:80"),
+            (
+                "https://example.com/view?itemId=1",
+                "example.com/view?itemid=1",
+            ),
+            (
+                "https://example.com/view?itemId=2",
+                "example.com/view?itemid=2",
+            ),
+            (
+                "https://example.com/view?ItemID=aB",
+                "example.com/view?itemid=aB",
+            ),
+            (
+                "https://example.com/view?SKU=X&ID=7",
+                "example.com/view?id=7&sku=X",
+            ),
         ] {
             assert_eq!(url_key(url), key, "{url}");
         }
@@ -412,7 +439,7 @@ mod tests {
             4 => "[a-zA-Z0-9]",
             8 => prop::sample::select(vec![
                 "http://", "HTTPS://", "www.", "m.", "/", "\\", ":", ".", "?", "&", "=", "#", "-",
-                "_", " ", "\t", "id", "sku", "CON", "nul", "com1", "n/a", "none", "\u{200b}",
+                "_", " ", "\t", "id", "sku", "itemID", "CON", "nul", "com1", "n/a", "none", "\u{200b}",
                 "\u{202e}", "\u{0}", "\u{a0}", "İ", "ß", "Σ", "K", "ŉ",
             ])
             .prop_map(String::from),
