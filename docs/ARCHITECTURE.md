@@ -507,7 +507,8 @@ Idempotency rows are kept forever in version 1.
   destination and renamed. The output returns the absolute path written.
   A source that is not a regular file (a directory, a pipe, a device) is `io`. The
   directory of a destination must exist (`io` otherwise), also when the path ends in
-  a separator, and must not be inside the store (`invalid_input`). A destination
+  a separator, and must not be inside the store (`invalid_input`), whichever path
+  leads there. On Windows a file name with a colon is `invalid_input`. A destination
   that exists and is neither a file nor a link is `io`, with `overwrite` too.
 - Non-fatal findings go in a `warnings: [string]` output field.
 - Outputs omit `null` and empty collections.

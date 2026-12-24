@@ -309,7 +309,17 @@ fn relative_paths_are_rejected() {
 #[test]
 fn a_source_has_to_be_a_file() {
     let setup = Setup::new();
-    for path in [setup.path("missing.step"), setup.dir.path().to_owned()] {
+    for path in [
+        setup.path("missing.step"),
+        setup.dir.path().to_owned(),
+        #[cfg(unix)]
+        PathBuf::from("/dev/null"),
+        // Every Windows has this pipe. Reading it would wait forever.
+        #[cfg(windows)]
+        PathBuf::from(r"\\.\pipe\lsass"),
+        #[cfg(windows)]
+        PathBuf::from(r"\\localhost\pipe\lsass"),
+    ] {
         let input = setup.input(&path, json!({}));
         let error = fails(&setup.buhin, "attachment_add", input, "io");
         assert!(error.message().contains(text(&path)), "{error}");
@@ -543,6 +553,55 @@ fn nothing_is_exported_into_the_store() {
             rejects(&setup.buhin, "attachment_export", input, "dest");
         }
     }
+    setup.check();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_share_does_not_lead_into_the_store() {
+    let setup = Setup::new();
+    let id = setup.attach("a.step", "x");
+    let shared = |path: &Path| {
+        let path = path.canonicalize().unwrap();
+        let path = text(&path).strip_prefix(r"\\?\").unwrap().to_owned();
+        PathBuf::from(format!(r"\\localhost\{}", path.replacen(':', "$", 1)))
+    };
+    if fs::read_dir(shared(setup.dir.path())).is_err() {
+        eprintln!("skipped: the administrative share cannot be reached");
+        return;
+    }
+    let blob = setup.blobs()[0].clone();
+    let home = setup.home.home();
+    for dest in [home.root().to_owned(), home.tmp(), blob.clone()] {
+        let input = json!({"attachment_id": id, "dest": shared(&dest), "overwrite": true});
+        rejects(&setup.buhin, "attachment_export", input, "dest");
+    }
+    assert!(!home.root().join("a.step").exists());
+    assert_eq!(fs::read_dir(blob.parent().unwrap()).unwrap().count(), 1);
+    // Other directories can be reached through a share.
+    setup.export(&id, &shared(setup.dir.path()).join("b.step"));
+    assert_eq!(setup.names(), ["a.step", "b.step"]);
+    setup.check();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_name_with_a_colon_creates_nothing() {
+    let setup = Setup::new();
+    let id = setup.attach("a.step", "x");
+    for name in [
+        "b.step:stream",
+        "lamp 1:10.step",
+        "a.step:x",
+        "b.step::$DATA",
+    ] {
+        for overwrite in [false, true] {
+            let dest = setup.path(name);
+            let input = json!({"attachment_id": id, "dest": dest, "overwrite": overwrite});
+            rejects(&setup.buhin, "attachment_export", input, "dest");
+        }
+    }
+    assert_eq!(setup.names(), ["a.step"]);
     setup.check();
 }
 
