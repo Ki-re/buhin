@@ -603,12 +603,17 @@ fn s8(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// The declarations that keep a page from scrolling sideways: selector, property, value or any.
+/// The declarations that keep a page from scrolling sideways: selector, property, and the whole
+/// value or, when it is empty, any value.
 const NEEDED: [(&str, &str, &str); 13] = [
     (".page", "grid-template-columns", "minmax(0, 1fr)"),
     (".stack", "grid-template-columns", "minmax(0, 1fr)"),
     (".panel", "grid-template-columns", "minmax(0, 1fr)"),
-    (".split", "grid-template-columns", "minmax(0, 1fr)"),
+    (
+        ".split",
+        "grid-template-columns",
+        "minmax(0, 1fr) var(--size-aside)",
+    ),
     (".table .cell-location", "overflow-wrap", "anywhere"),
     (".table tbody th", "min-width", "var(--size-cell-min)"),
     (".table td", "overflow-wrap", "break-word"),
@@ -624,12 +629,11 @@ fn s9(declarations: &[Declaration<'_>]) -> Vec<String> {
     NEEDED
         .iter()
         .filter(|(selector, name, value)| {
-            !declarations.iter().any(|one| {
-                one.at_rule.is_empty()
-                    && one.selects(selector)
-                    && one.name == *name
-                    && one.text.contains(value)
-            })
+            // The last one wins.
+            let last = declarations
+                .iter()
+                .rfind(|one| one.at_rule.is_empty() && one.selects(selector) && one.name == *name);
+            !last.is_some_and(|one| value.is_empty() || one.text == *value)
         })
         .map(|(selector, name, value)| format!("{selector} {{ {name}: {value} }} is missing"))
         .collect()
@@ -642,6 +646,17 @@ fn s10(source: &str) -> Vec<String> {
         .filter(|word| source.contains(word))
         .map(str::to_owned)
         .collect()
+}
+
+/// Whether one of the selectors ends in `input`, `select`, `textarea` or a class `input*`.
+fn selects_a_control(selector: &str) -> bool {
+    selector.split(',').any(|one| {
+        let last = one.trim().rsplit([' ', '>', '+', '~']).next();
+        flat(&css_nodes(last.unwrap_or_default()))
+            .iter()
+            .filter_map(|node| node.ident())
+            .any(|name| name.starts_with("input") || name == "select" || name == "textarea")
+    })
 }
 
 /// Below 16 px a phone zooms into a focused field.
@@ -669,10 +684,7 @@ fn s11(tokens: &str, components: &str) -> Vec<String> {
     }
     let text = |one: &&Declaration<'_>| {
         one.name.starts_with("font")
-            && one
-                .selector
-                .split([',', ' ', '>', '+', '~'])
-                .any(|part| part.contains(".input") || part.starts_with("textarea"))
+            && selects_a_control(&one.selector)
             && !["var(--text-body)", "var(--text-code)", "inherit"].contains(&one.text.as_str())
     };
     broken.extend(
@@ -901,11 +913,15 @@ fn s9_nothing_widens_the_page() {
     for (selector, name, value) in NEEDED {
         let without: Vec<_> = real
             .iter()
-            .filter(|one| !(one.selects(selector) && one.name == name && one.text.contains(value)))
+            .filter(|one| !(one.selects(selector) && one.name == name))
             .cloned()
             .collect();
         let missing = format!("{selector} {{ {name}: {value} }} is missing");
         assert!(s9(&without).contains(&missing), "{missing}");
+        if !value.is_empty() {
+            let changed = format!("{css}\n{selector} {{ {name}: calc({value} + 50%) }}");
+            assert_eq!(s9(&declarations(&changed)), [missing]);
+        }
     }
 }
 
@@ -931,6 +947,9 @@ fn s11_no_control_has_small_text_on_a_phone() {
         ".input-lines { font: var(--text-small) }",
         "select.input { font-size: var(--text-small) }",
         ".field .input { font: var(--text-small) }",
+        ".filter-form select { font: var(--text-small) }",
+        ".field input { font: var(--text-small) }",
+        ".field>textarea:focus, .x { font-size: var(--text-small) }",
     ] {
         let css = format!("{components}\n{rule}");
         assert_eq!(s11(&tokens, &css).len(), 1, "{rule}");
