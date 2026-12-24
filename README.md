@@ -112,13 +112,14 @@ buhin bom_export project=lamp format=csv --raw content --out lamp-bom.csv
 ```
 
 Share the parts of the project as one file. On the other machine, look at what an
-import would do, then import. The paths are absolute, and files from other people
-deserve the look:
+import would do, then import. Files from other people deserve the look. The path must
+be absolute; the shell puts your home directory in the place of `$HOME`, in PowerShell
+too:
 
 ```sh
-buhin package_export project=lamp dest=/tmp/lamp.buhin
-buhin package_inspect path=/tmp/lamp.buhin --pretty
-buhin package_import path=/tmp/lamp.buhin
+buhin package_export project=lamp dest="$HOME/lamp.buhin"
+buhin package_inspect path="$HOME/lamp.buhin" --pretty
+buhin package_import path="$HOME/lamp.buhin"
 ```
 
 PowerShell treats the quotes in a JSON value such as `lines` differently;

@@ -104,7 +104,7 @@ A `.buhin` file carries component definitions between Buhin stores. Media type:
   `resistance`), reject the package with `package_invalid`. A key that is not in
   the dictionary is a warning, and only the text of its value is carried: a number
   that the exporter stored with it is not.
-- The writer sorts the offers and the attachments of a part by id.
+- `package_export` sorts the offers and the attachments of a part by id.
 - Unknown fields are ignored. A `version` greater than the reader supports is
   rejected with `package_invalid`.
 
@@ -190,7 +190,11 @@ transaction began. The whole package is applied in one transaction; blobs are
 written before it.
 
 When the store changes between `package_inspect` and `package_import`, the store at
-the time of the import counts.
+the time of the import counts. The file is read again too.
+
+An import holds the write lock of the store from its first write to its commit.
+Other writers wait for it and may get `busy`, which they can retry. A large file
+holds it for longer, so inspect a file from a stranger before importing it.
 
 The **targets** of an incoming part are the local part with the same id, plus
 every local part that shares its hard key (manufacturer + MPN).
@@ -199,10 +203,10 @@ every local part that shares its hard key (manufacturer + MPN).
 2. **No target, but a soft-key match** (SPEC R8). Not imported, and reported
    under `conflicts` with the matching local ids, unless `allow_duplicates: true`,
    in which case it is created and soft keys are not looked up. At most 20 similar
-   parts are listed; when there are more, the list is cut and which parts it holds
-   is not specified. For the key of category, identity parameter and package, at
-   most 20 local parts with the value are compared: when more parts have it, a
-   match on this key alone can be missed.
+   parts are listed; the list of stored parts may be incomplete, and which parts
+   it holds is not specified. For the fifth soft key (category, identity parameter
+   and package) at most 1 000 stored parts with the same value are compared, so a
+   match on that key alone can be missed in a store that has more.
 3. **Exactly one target, and no other incoming part has the same target.**
    `skip` (default): untouched, reported under `skipped`. `replace`: the target's
    descriptive fields, tags, dimensions, parameters, `extra` and notes are
@@ -228,8 +232,8 @@ is reported under `conflicts` instead.
 
 A row that is **added** (a part's new offer or attachment) keeps the package's id
 only when no local row uses that id; otherwise a new id is issued. That is any row
-of the same kind in the whole store. A row that is updated keeps its local id, and
-an attachment also its creation time. The revision of a part goes up only when its
+of the same kind in the whole store. An offer or attachment that is updated keeps
+its local id and its creation time. The revision of a part goes up only when its
 descriptive data or parameters change, as with every other edit.
 
 With `stock: "apply"`, a part **created** by this import gets one `import`
@@ -239,9 +243,8 @@ movement for its `stock.on_hand` (none when that is zero) and its
 Result: `{ created, replaced, skipped, conflicts, warnings }`. A part is listed
 under the name the package gives it. A conflict has the `part_id` of the target when
 there is exactly one, and the stored parts involved in `local`: all of them, but at
-most 20 when the reason is `similar`; when there are more, the list is cut and which
-parts it holds is not specified. `skipped`,
-`conflicts` and the parts of `package_inspect` give a `reason`:
+most 20 when the reason is `similar`, and then the list of stored parts may be
+incomplete. `skipped`, `conflicts` and the parts of `package_inspect` give a `reason`:
 
 | Reason | Meaning |
 |---|---|
