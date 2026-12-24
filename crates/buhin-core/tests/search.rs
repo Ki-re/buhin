@@ -346,6 +346,7 @@ fn what_cannot_be_searched_for_is_rejected() {
         ("category", json!({"category": "widget"}), true),
         ("query", json!({"query": "a".repeat(501)}), true),
         ("query", json!({"query": terms.join(" ")}), true),
+        ("query", json!({"query": terms.join("\0")}), true),
         ("tags", json!({"tags": vec!["a"; 51]}), false),
         ("tags[1]", json!({"tags": ["a", "a".repeat(51)]}), false),
         ("params", json!({"params": too_many}), false),

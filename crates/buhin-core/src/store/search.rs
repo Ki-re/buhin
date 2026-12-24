@@ -1,7 +1,5 @@
 //! The full-text index of parts and the ranked text query over it.
 
-use std::collections::HashSet;
-
 use rusqlite::params_from_iter;
 use rusqlite::types::Value;
 
@@ -12,6 +10,7 @@ use crate::model::Part;
 use crate::normalize::name_key;
 use crate::op::Tx;
 use crate::params::ParamMatch;
+use crate::validate::query_terms;
 
 /// The index holds sequences of three characters, so shorter terms need `LIKE`.
 const MIN_MATCH_CHARS: usize = 3;
@@ -54,13 +53,8 @@ pub(crate) fn reindex_part(tx: &Tx<'_>, part_id: PartId) -> Result<()> {
 /// lower score is better. It has bare `?` placeholders. A query without terms is `None`: it
 /// filters nothing. The caller has checked the query with `validate::search_query`.
 pub fn hits_sql(query: &str) -> Option<(String, Vec<String>)> {
-    let mut seen = HashSet::new();
-    let (selects, patterns): (Vec<&str>, Vec<String>) = query
-        // SQLite ends a text at NUL, so it cannot be part of a term.
-        .split(|c: char| c.is_whitespace() || c == '\0')
-        .filter(|term| !term.is_empty() && seen.insert(name_key(term)))
-        .map(term_query)
-        .unzip();
+    let (selects, patterns): (Vec<&str>, Vec<String>) =
+        query_terms(query).into_iter().map(term_query).unzip();
     (!selects.is_empty()).then(|| (selects.join(" UNION ALL "), patterns))
 }
 
