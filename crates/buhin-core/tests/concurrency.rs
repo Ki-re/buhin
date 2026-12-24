@@ -11,7 +11,7 @@ use buhin_core::testkit::{TestHome, assert_store_consistent};
 use buhin_core::{Buhin, Result};
 use serde_json::{Value, json};
 
-use common::{add_part, call, keyed, number, on_hand};
+use common::{add_part, add_project, call, keyed, number, on_hand};
 
 const THREADS: usize = 16;
 /// Every commit reaches the disk, so the number of rounds is what the suite spends its time on.
@@ -176,6 +176,50 @@ fn one_of_many_equal_slugs_is_created() {
 }
 
 #[test]
+fn many_counts_leave_the_last_one() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    for round in 0..ROUNDS {
+        let part = add_part(&buhin, &format!("part {round}"), 100);
+        let results = race(&home, THREADS, |buhin, index| {
+            // Some counts are more and some are less than the stock.
+            let input = json!({"part_id": part, "quantity": 93 + index});
+            call(buhin, "stock_set", input)
+        });
+        for (index, result) in results.into_iter().enumerate() {
+            assert_eq!(result.unwrap()["on_hand"], 93 + index);
+        }
+        let stock = on_hand(&buhin, &part);
+        assert!((93..109).contains(&stock), "{stock}");
+        let ledger = format!("SELECT sum(delta) FROM stock_movements WHERE part_id = '{part}'");
+        assert_eq!(number(&home, &ledger), stock);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn one_of_many_edits_of_a_revision_wins() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    add_project(&buhin, "lamp");
+    for revision in 1..=ROUNDS {
+        let results = race(&home, THREADS, |buhin, index| {
+            let input = json!({
+                "project": "lamp", "expected_revision": revision,
+                "patch": {"name": format!("lamp {revision} of {index}")},
+            });
+            call(buhin, "project_update", input)
+        });
+        assert_eq!(wins(&results, "revision_conflict"), 1);
+        let winner = results.into_iter().find_map(Result::ok).unwrap();
+        assert_eq!(winner["project"]["revision"], revision + 1);
+        let stored = call(&buhin, "project_get", json!({"project": "lamp"})).unwrap();
+        assert_eq!(stored["project"], winner["project"]);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn readers_see_consistent_snapshots_while_others_write() {
     const PAIRS: usize = 8;
     const POSTS: i64 = 25;
@@ -206,5 +250,45 @@ fn readers_see_consistent_snapshots_while_others_write() {
     for part in &parts {
         assert_eq!(on_hand(&buhin, part), 2 * POSTS);
     }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn one_listing_sent_by_many_is_one_offer() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    for round in 0..ROUNDS {
+        let part = add_part(&buhin, &format!("part {round}"), 0);
+        let results = race(&home, THREADS, |buhin, index| {
+            let input = json!({
+                "part_id": part, "supplier": "LCSC", "sku": format!("C{round}"),
+                "currency": "USD", "prices": [{"min_qty": 1, "pack_price": index + 1}],
+            });
+            call(buhin, "offer_set", input).unwrap()
+        });
+        let created = results.iter().filter(|output| output["created"] == true);
+        assert_eq!(created.count(), 1);
+        let mut part = call(&buhin, "part_get", json!({"part_id": part})).unwrap();
+        let offers = part["part"]["offers"].take();
+        assert_eq!(offers.as_array().unwrap().len(), 1);
+        // One break, and all of it from one of the calls.
+        assert!(results.iter().any(|output| output["offer"] == offers[0]));
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn offers_of_many_suppliers_are_all_kept() {
+    let home = TestHome::new();
+    let part = add_part(&home.open(), "a", 0);
+    let results = race(&home, THREADS, |buhin, index| {
+        let input = json!({
+            "part_id": part, "supplier": format!("supplier {index}"), "currency": "USD",
+        });
+        call(buhin, "offer_set", input).unwrap()
+    });
+    assert!(results.iter().all(|output| output["created"] == true));
+    assert_eq!(number(&home, "SELECT count(*) FROM offers"), 16);
+    assert_eq!(number(&home, "SELECT count(*) FROM suppliers"), 16);
     assert_store_consistent(home.home());
 }
