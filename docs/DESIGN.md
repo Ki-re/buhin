@@ -1638,10 +1638,12 @@ description list, without a form or a button. The part form, the project form an
   it." Each name is a link to its line. When no match is left, an empty state takes
   the place of the form: "No other part matches. Search for another part or add a
   part." After an error the select also holds the submitted part, unless that part
-  has a line by now; then the sentence names it.
+  has a line by now; then the sentence names it. A line that someone adds between
+  loading the form and saving it is still replaced: `bom_set_lines` has no way to
+  refuse it.
 - **Editing a line.** The page header is "Edit BOM line". The form starts with a
   description list (section 3.7): Part, linked to its page, then the values of the
-  row for one build that are not fields: Required, On hand, Short, Allocated, Unit
+  row for one build that are not fields: On hand, Short, Allocated, Unit
   price, Line cost, Buy, Buy cost. Nothing else on the page repeats them. After the
   form come the panel "Alternative offers", when there are any, and a "Remove line"
   button with its dialog.
@@ -1840,8 +1842,9 @@ Because of the key, submitting twice has the effect of submitting once.
 
 - **Result page:** when the operation returned `warnings`, when `bom_allocate`
   left a shortage, and after every import or check, the POST is answered with
-  status 200 and a page of its own: breadcrumbs that end with the page header, an
-  alert, the page header, the content of this table, and one link-button.
+  status 200 and a page of its own: the breadcrumbs of the page that holds the form,
+  whose last item becomes a link, followed by the page header; an alert, the page
+  header, the content of this table, and one link-button.
   Reloading it is harmless: the key replays the result, and an import can be
   repeated.
 
@@ -1851,11 +1854,9 @@ Because of the key, submitting twice has the effect of submitting once.
   | Offer added or changed | Offer saved | None | "Open part" |
   | BOM line added or changed | BOM line saved | None | "Open project" |
   | Parts taken, with a shortage | Not all parts were taken | None | "Open project" |
+  | Any other write that returned warnings | Saved with warnings | None | "Open part" or "Open project" |
   | Import | Import finished | The outcomes | "Show parts", to `/parts` |
   | Check | Contents of the file | The contents of the file | "Import and export", to `/sharing` |
-
-  These are all writes that can end in a result page; the other writes return no
-  warnings.
 
   - **Alert.** With warnings or shortages it is the warning alert "Warning: check
     these points." with one list item each. A shortage reads "“10k 0805 1% resistor”:
@@ -1895,7 +1896,7 @@ Because of the key, submitting twice has the effect of submitting once.
 | `conflict`, `return_exceeds_use` | 409 | The form again: error at "Quantity" |
 | `conflict`, `file_exists` | 500 | Error page; the web view never exports onto an existing file |
 | `revision_conflict` | 409 | The form again with the entered values, the current `expected_revision`, and "Now stored: …" at each field that differs (section 3.7). "Error: this record was changed while the form was open, and nothing was saved. Compare the fields below. Saving again replaces the stored values." |
-| `idempotency_conflict` | 409 | The form again with the entered values. The summary has one link. `POST /parts`: "Error: this form was already saved with other values. Look for the part in the list.", link "Parts" to `/parts`. `POST /projects`: the same with "project", link "Projects" to `/projects`. Every other form: "Error: this form was already saved with other values. Open the record to see it.", with the name of the part or project whose id or slug is in the form's address as the link to its page |
+| `idempotency_conflict` | 409 | The form again with the entered values and the same key, so that submitting it again gives this answer again and saves nothing twice. The summary has one link. `POST /parts`: "Error: this form was already saved with other values. Look for the part in the list.", link "Parts" to `/parts`. `POST /projects`: the same with "project", link "Projects" to `/projects`. Every other form: "Error: this form was already saved with other values. Open the record to see it.", with the name of the part or project whose id or slug is in the form's address as the link to its page. When a project no longer has this slug, because the first submit changed it, the text and link are those of `POST /projects` |
 | `insufficient_stock` | 409 | The form again: error at "Quantity" with the stock on hand; for a BOM, one summary line per short part, with the name and unit from the BOM on the same page |
 | `not_found` | 404 | Error page |
 | `package_invalid` | 422 | The form again: error at "File" |
@@ -2176,10 +2177,15 @@ page of section 5.3, and with hostile text (every free text field holds
 - P26. On `/projects/{slug}/bom/new` no `<option>` has the id of a part with a line in
   this BOM as its value. When such a part matches the search, the page links to its
   line.
-- P27. `POST /parts/{id}/stock` with `change` = `count`, a valid quantity and a value in
+- P27. On `/stock?part={id}` and on the edit page of a BOM line the form contains a
+  `<dl class="description-list">` before its first field, with the part's name, which
+  the form shows once.
+- P28. Every quantity in a table of stock movements or allocated parts ends with the
+  part's stock unit, also for a part whose unit is not `pcs`.
+- P29. `POST /parts/{id}/stock` with `change` = `count`, a valid quantity and a value in
   `project`, `offer_id`, `unit_cost` and `currency` answers 422 with an error at each
   of these four fields, and the stock log is unchanged.
-- P28. When `POST /parts` or `POST /projects` is repeated with the same
+- P30. When `POST /parts` or `POST /projects` is repeated with the same
   `idempotency_key` and another name, the answer is 409 and its error summary links
   to `/parts` or `/projects`.
 
