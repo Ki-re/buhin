@@ -149,6 +149,7 @@ What protects the inventory:
 - Scripts send the token as `Authorization: Bearer`; browsers log in once. It is never accepted in a URL.
 - Operations that take a path of the local file system are not served.
 - The server speaks plain HTTP. Beyond your own machine, put a TLS proxy in front of it.
+- The server sets no time limit for request headers, for the body of an API call and for a download that nobody reads. If others can reach it, the proxy has to set these limits.
 
 ## How it works
 
