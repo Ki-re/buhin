@@ -9,9 +9,10 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{corrupt, hex};
+use super::corrupt;
 use crate::error::{Error, Result};
 use crate::home::Home;
+use crate::text::hex;
 use crate::validate::MAX_FILE_BYTES;
 
 /// Nothing still writes to a temp file this old.

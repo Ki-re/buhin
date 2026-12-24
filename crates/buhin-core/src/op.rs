@@ -13,7 +13,8 @@ use crate::error::{Error, Result};
 use crate::home::Home;
 use crate::id::Id;
 use crate::store::blobs::BlobStore;
-use crate::store::{hex, idempotency};
+use crate::store::idempotency;
+use crate::text::hex;
 use crate::time::Timestamp;
 use crate::validate;
 

@@ -1,4 +1,4 @@
-//! Macros for types whose JSON and database form is one string.
+//! Text forms: macros for types whose JSON and database form is one string, and hexadecimal.
 
 /// Implements serde, JSON Schema and the database form for a type through its `Display` and
 /// `FromStr`.
@@ -112,3 +112,8 @@ macro_rules! text_enum {
 }
 
 pub(crate) use {string_serde, text_enum};
+
+/// Lowercase hexadecimal.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
