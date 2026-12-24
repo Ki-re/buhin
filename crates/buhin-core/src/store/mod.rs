@@ -228,6 +228,8 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use rusqlite::types::Type;
 
     use super::*;
@@ -265,31 +267,30 @@ mod tests {
         let holder = Store::open(home.home()).unwrap();
         let waiter = Store::open(home.home()).unwrap();
         waiter.conn.busy_timeout(Duration::ZERO).unwrap();
-        let begin = |limit| {
-            retry_busy(limit, || {
-                Ok(Transaction::new_unchecked(
-                    &waiter.conn,
-                    TransactionBehavior::Immediate,
-                )?)
-            })
-        };
-
         let lock = holder.begin(TransactionBehavior::Immediate).unwrap();
-        let error = begin(Duration::from_millis(50)).unwrap_err();
+        let error = retry_busy(Duration::from_millis(50), || {
+            Ok(Transaction::new_unchecked(
+                &waiter.conn,
+                TransactionBehavior::Immediate,
+            )?)
+        })
+        .unwrap_err();
         assert_eq!(error.code(), ErrorCode::Busy);
         assert!(error.retryable());
 
-        let mut lock = Some(lock);
-        let mut attempts = 0;
-        retry_busy(Duration::from_secs(30), || {
-            attempts += 1;
-            if attempts == 3 {
-                lock.take();
-            }
-            begin(Duration::ZERO).map(drop)
-        })
-        .unwrap();
-        assert_eq!(attempts, 3);
+        drop(lock);
+
+        let (locked, is_locked) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                let lock = holder.begin(TransactionBehavior::Immediate).unwrap();
+                locked.send(()).unwrap();
+                thread::sleep(Duration::from_millis(300));
+                drop(lock);
+            });
+            is_locked.recv().unwrap();
+            waiter.begin(TransactionBehavior::Immediate).unwrap();
+        });
         assert_store_consistent(home.home());
     }
 

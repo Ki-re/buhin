@@ -2,7 +2,7 @@
 
 use rusqlite::{Connection, TransactionBehavior};
 use schemars::JsonSchema;
-use schemars::generate::SchemaSettings;
+use schemars::generate::{Contract, SchemaSettings};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -207,17 +207,14 @@ pub struct Operation {
     /// The JSON Schema of its output, with the replay marker of a write.
     pub output_schema: Value,
     call: fn(&Buhin, Value, &CallMeta) -> Result<Value>,
+    #[cfg(test)]
+    unreadable_outputs: Vec<String>,
 }
 
 impl Operation {
     pub(crate) fn of<O: Op>() -> Self {
-        let settings = SchemaSettings::draft2020_12().with(|settings| {
-            settings.inline_subschemas = true;
-        });
-        let input = settings.clone().for_deserialize().into_generator();
-        let output = settings.for_serialize().into_generator();
-        let mut input_schema = input.into_root_schema_for::<O::Input>().to_value();
-        let mut output_schema = output.into_root_schema_for::<O::Output>().to_value();
+        let mut input_schema = schema_of::<O::Input>(Contract::Deserialize);
+        let mut output_schema = schema_of::<O::Output>(Contract::Serialize);
         if let OpKind::Write { idempotency } = O::KIND {
             let key = json!({
                 "description": "Identifies this request. Repeat the call with the same key to \
@@ -243,6 +240,8 @@ impl Operation {
             input_schema,
             output_schema,
             call: call::<O>,
+            #[cfg(test)]
+            unreadable_outputs: tests::unreadable::<O::Output>(),
         }
     }
 
@@ -250,6 +249,16 @@ impl Operation {
     pub(crate) fn call(&self, buhin: &Buhin, input: Value, meta: &CallMeta) -> Result<Value> {
         (self.call)(buhin, input, meta)
     }
+}
+
+/// The schema of a type as it is read or written, with references inlined.
+fn schema_of<T: JsonSchema>(contract: Contract) -> Value {
+    let settings = SchemaSettings::draft2020_12().with(|settings| {
+        settings.inline_subschemas = true;
+        settings.contract = contract;
+    });
+    let generator = settings.into_generator();
+    generator.into_root_schema_for::<T>().to_value()
 }
 
 fn add_property(schema: &mut Value, name: &str, property: Value, is_required: bool) {
@@ -505,6 +514,74 @@ mod tests {
         FAILS.set(false);
         assert!(!toy(&buhin, "a").unwrap().replayed);
         assert_store_consistent(home.home());
+    }
+
+    /// The fields of an output type that may be left out when it is written but not when a
+    /// remembered response is read back.
+    pub(super) fn unreadable<T: JsonSchema>() -> Vec<String> {
+        let mut problems = Vec::new();
+        compare(
+            &schema_of::<T>(Contract::Deserialize),
+            &schema_of::<T>(Contract::Serialize),
+            "",
+            &mut problems,
+        );
+        problems
+    }
+
+    /// Everything `read` requires, `written` must require at the same place.
+    fn compare(read: &Value, written: &Value, at: &str, problems: &mut Vec<String>) {
+        match read {
+            Value::Object(fields) => {
+                for (name, value) in fields {
+                    let at = format!("{at}/{name}");
+                    match value.as_array().filter(|_| name == "required") {
+                        Some(required) => {
+                            let always = written["required"].as_array();
+                            for field in required {
+                                if !always.is_some_and(|always| always.contains(field)) {
+                                    problems.push(format!("{at}: {field}"));
+                                }
+                            }
+                        }
+                        None => compare(value, &written[name], &at, problems),
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    compare(item, &written[index], &format!("{at}/{index}"), problems);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn every_output_can_be_read_back() {
+        for operation in Buhin::registry().iter() {
+            let name = operation.name;
+            assert_eq!(operation.unreadable_outputs, [""; 0], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_skipped_field_without_a_default_is_found() {
+        #[derive(Serialize, Deserialize, JsonSchema)]
+        struct Item {
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            good: Vec<String>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            bad: Vec<String>,
+        }
+        #[derive(Serialize, Deserialize, JsonSchema)]
+        struct Output {
+            items: Vec<Item>,
+        }
+        assert_eq!(
+            unreadable::<Output>(),
+            ["/properties/items/items/required: \"bad\""]
+        );
     }
 
     #[test]
