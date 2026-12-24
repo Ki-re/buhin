@@ -16,7 +16,7 @@ use crate::validate::MAX_FILE_BYTES;
 
 /// Nothing still writes to a temp file this old.
 const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
-const RENAME_ATTEMPTS: u64 = 10;
+const ACCESS_ATTEMPTS: u64 = 10;
 
 /// The files that hold attachment contents, named by their SHA-256. None is replaced or deleted.
 #[derive(Debug, Clone)]
@@ -50,7 +50,8 @@ impl BlobStore {
 
     /// Opens the content with this hash.
     pub fn open(&self, sha256: &str) -> Result<File> {
-        File::open(self.home.blob(sha256)?).map_err(|error| match error.kind() {
+        let blob = self.home.blob(sha256)?;
+        retry_transient(|| File::open(&blob)).map_err(|error| match error.kind() {
             ErrorKind::NotFound => corrupt(format!("the content `{sha256}` is missing")),
             _ => failed("read the content", &error),
         })
@@ -58,10 +59,17 @@ impl BlobStore {
 
     /// Whether there is content with this hash.
     pub fn exists(&self, sha256: &str) -> Result<bool> {
-        self.home
-            .blob(sha256)?
-            .try_exists()
+        let blob = self.home.blob(sha256)?;
+        retry_transient(|| blob.try_exists())
             .map_err(|error| failed("look for the content", &error))
+    }
+
+    /// The size the content with this hash really has.
+    pub(super) fn size(&self, sha256: &str) -> Result<u64> {
+        let metadata = self.open(sha256)?.metadata();
+        Ok(metadata
+            .map_err(|error| failed("read the content", &error))?
+            .len())
     }
 
     /// The hash the content with this name really has.
@@ -144,21 +152,19 @@ fn install(temp: &Path, blob: &Path) -> io::Result<()> {
         return Err(ErrorKind::InvalidInput.into());
     };
     fs::create_dir_all(fan_out)?;
-    let mut attempt = 0;
-    while !blob.try_exists()? {
-        let Err(error) = fs::rename(temp, blob) else {
-            break;
-        };
-        attempt += 1;
-        // Another writer won; or, on Windows, a virus scanner has the file open for a moment.
+    retry_transient(|| {
         if blob.try_exists()? {
-            break;
+            return Ok(());
         }
-        if !is_transient(&error) || attempt == RENAME_ATTEMPTS {
-            return Err(error);
-        }
-        thread::sleep(Duration::from_millis(10 * attempt));
-    }
+        fs::rename(temp, blob).or_else(|error| {
+            // Another writer won.
+            if blob.try_exists()? {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })
+    })?;
     // Also when the blob was there: its writer may not have got this far, and the row that
     // refers to the blob must not become durable before the blob's name does.
     if cfg!(unix) {
@@ -168,6 +174,21 @@ fn install(temp: &Path, blob: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Repeats an access to a blob that Windows denies for a moment: while another writer renames the
+/// same content into place, or a virus scanner has the file open.
+fn retry_transient<T>(mut access: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut attempt = 1;
+    loop {
+        match access() {
+            Err(error) if is_transient(&error) && attempt < ACCESS_ATTEMPTS => {
+                thread::sleep(Duration::from_millis(10 * attempt));
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
 }
 
 fn is_transient(error: &io::Error) -> bool {
@@ -223,6 +244,30 @@ mod tests {
         let error = buhin.env().blobs().put(reader, "path").unwrap_err();
         assert_eq!(error.code(), ErrorCode::Io);
         assert_eq!(temp_files(&home), 0);
+        assert_store_consistent(home.home());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_blob_denied_for_a_moment_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let home = TestHome::new();
+        let buhin = home.open();
+        let blobs = buhin.env().blobs();
+        let (hash, _) = blobs.put(b"x".as_slice(), "path").unwrap();
+        let exclusive = File::options()
+            .read(true)
+            .share_mode(0)
+            .open(home.home().blob(&hash).unwrap())
+            .unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(50));
+                drop(exclusive);
+            });
+            blobs.open(&hash).unwrap();
+        });
         assert_store_consistent(home.home());
     }
 
