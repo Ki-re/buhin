@@ -549,7 +549,7 @@ Every interface returns the same error object:
 | `unknown_op` | No such operation in this interface | 2 |
 | `idempotency_key_required` | The operation requires a key | 2 |
 | `not_found` | `details.kind`, `details.id` | 3 |
-| `conflict` | The request conflicts with current state; `details.reason` is `unique_key` (with `details.existing`), `archived`, `return_exceeds_use` or `file_exists` | 4 |
+| `conflict` | The request conflicts with current state; `details.reason` is `unique_key` (with `details.existing`), `archived`, `return_exceeds_use`, `file_exists` or `quota` (an account at a registry is full; `details.limit`, `details.max`) | 4 |
 | `possible_duplicate` | Soft key; `details.candidates` | 4 |
 | `revision_conflict` | `details.expected`, `details.actual` | 4 |
 | `idempotency_conflict` | Key reused with a different input | 4 |
@@ -557,6 +557,8 @@ Every interface returns the same error object:
 | `busy` | Store locked for too long; retryable | 5 |
 | `package_invalid` | Malformed or oversized `.buhin`; `details.pointer`, and for an exceeded limit of the reader `details.limit` and `details.max` | 1 |
 | `io` | A path given by the caller, or a file of the store, could not be read or written | 1 |
+| `unavailable` | A registry cannot be reached, gives no usable answer or limits requests; `details.reason` is `network`, `response`, `timeout`, `rate` or `busy`; `details.retry_after_s` when known; retryable, except with the reason `response` | 5 |
+| `unauthorized` | A registry needs a token, or refuses this one; `details.reason` is `token`, `scope` or `owner` | 1 |
 | `store` | The store cannot be used; `details.reason` is `not_a_buhin_store`, `too_new`, `upgraded` or `corrupt` | 1 |
 | `internal` | A bug; never expected | 1 |
 
@@ -711,7 +713,7 @@ running requests 10 seconds and store work whose client is gone at most 10 more.
   | `unknown_op`, `not_found` | 404 |
   | `conflict`, `possible_duplicate`, `revision_conflict`, `idempotency_conflict`, `insufficient_stock` | 409 |
   | `busy` | 503, with `Retry-After: 1` |
-  | `store`, `io`, `package_invalid`, `internal` | 500 |
+  | `store`, `io`, `package_invalid`, `internal`, and for completeness `unavailable` and `unauthorized`, which no served operation returns | 500 |
   | The token is missing or wrong: `invalid_input`, field `authorization` | 401, with `WWW-Authenticate: Bearer` |
   | Rule 1 or 2 is broken: `invalid_input`, field `host`, `origin` or `sec-fetch-site` | 403 |
   | No such address below `/api/`: `not_found`, kind `address` | 404 |

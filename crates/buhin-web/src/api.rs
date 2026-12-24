@@ -150,9 +150,13 @@ fn status(code: ErrorCode) -> StatusCode {
         | ErrorCode::IdempotencyConflict
         | ErrorCode::InsufficientStock => StatusCode::CONFLICT,
         ErrorCode::Busy => StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::Store | ErrorCode::Io | ErrorCode::PackageInvalid | ErrorCode::Internal => {
-            StatusCode::INTERNAL_SERVER_ERROR
-        }
+        // No served operation reaches a registry.
+        ErrorCode::Unavailable
+        | ErrorCode::Unauthorized
+        | ErrorCode::Store
+        | ErrorCode::Io
+        | ErrorCode::PackageInvalid
+        | ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
@@ -193,6 +197,7 @@ where
 mod tests {
     use axum::body::Body;
     use buhin_core::testkit::{TestHome, assert_store_consistent};
+    use buhin_core::error::UnavailableReason;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
@@ -250,7 +255,8 @@ mod tests {
                 | "idempotency_conflict"
                 | "insufficient_stock" => 409,
                 "busy" => 503,
-                "store" | "io" | "package_invalid" | "internal" => 500,
+                "store" | "io" | "package_invalid" | "internal" | "unavailable"
+                | "unauthorized" => 500,
                 other => panic!("no status for {other}"),
             };
             assert_eq!(status(*code), expected, "{code:?}");
@@ -262,7 +268,12 @@ mod tests {
         let busy = failure(&Error::busy());
         assert_eq!(busy.status(), 503);
         assert_eq!(busy.headers()[RETRY_AFTER], "1");
-        assert!(!failure(&Error::io("x")).headers().contains_key(RETRY_AFTER));
+        for error in [
+            Error::io("x"),
+            Error::unavailable(UnavailableReason::Busy, "x"),
+        ] {
+            assert!(!failure(&error).headers().contains_key(RETRY_AFTER));
+        }
     }
 
     #[test]

@@ -208,6 +208,8 @@ fn page_status(error: &Error) -> StatusCode {
         | ErrorCode::InsufficientStock => StatusCode::CONFLICT,
         ErrorCode::Busy => StatusCode::SERVICE_UNAVAILABLE,
         ErrorCode::Io
+        | ErrorCode::Unavailable
+        | ErrorCode::Unauthorized
         | ErrorCode::Store
         | ErrorCode::Internal
         | ErrorCode::UnknownOp
@@ -404,6 +406,8 @@ fn explain(at: At<'_>, failure: &Failure, form: &FormPlace<'_>) -> Answer {
             form.summary(status, title, Vec::new())
         }
         ErrorCode::Io
+        | ErrorCode::Unavailable
+        | ErrorCode::Unauthorized
         | ErrorCode::Store
         | ErrorCode::Internal
         | ErrorCode::UnknownOp
