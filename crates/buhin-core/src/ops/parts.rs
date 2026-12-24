@@ -49,8 +49,10 @@ pub struct PartSearchInput {
     /// `true`: only parts with stock on hand. `false`: only parts without.
     #[serde(default)]
     pub in_stock: Option<bool>,
-    /// Values by parameter key, such as `{"resistance": {"min": "1k", "max": "10k"}}`. The keys
-    /// are in catalog_describe. A part without the parameter does not match.
+    /// Values by parameter key, such as `{"resistance": {"min": "1k", "max": "10k"}}`. Take the
+    /// keys from catalog_describe: a key that no part has finds nothing and is not an error. Keys
+    /// that end in `_min`, `_max` or `_typ` are keys of their own: `supply_voltage` does not look
+    /// at `supply_voltage_max`. A part without the parameter does not match.
     #[serde(default)]
     pub params: BTreeMap<String, ParamFilter>,
     /// The name of a supplier with an active offer, in any letter case.
@@ -97,7 +99,8 @@ impl Op for PartSearch {
         address of its listing, try the `mpn` or the `url` field first; `query` does not look \
         at addresses. Then try `query` with a few words: a part matches when any of them is \
         found, and the parts with most of them come first. All filters that are given must \
-        hold. `params` compares values: `{\"resistance\": {\"min\": \"1k\", \"max\": \"10k\"}}` for a \
+        hold. Search an electrical value with `params`: the text `4k7` in `query` does not find a \
+        part whose value is only a parameter. `params` compares values: `{\"resistance\": {\"min\": \"1k\", \"max\": \"10k\"}}` for a \
         range with both ends included, `{\"capacitance\": {\"eq\": \"100nF\"}}` for one value. Each \
         result has the parameters, size, stock, best prices and files of the part; part_get \
         returns the rest. `total` counts all matches; read further pages with `offset`. Names, \
@@ -507,10 +510,11 @@ impl Op for PartUpdate {
     const DESCRIPTION: &'static str = "Correct or complete what is known about a part. Send only \
         the fields to change in `patch`: an absent field stays, `null` clears it. `dimensions`, \
         `params` and `extra` are merged key by key, and `null` removes a key; `tags` and \
-        `mounting_holes` are replaced whole. The stock unit is fixed when the part is created. \
-        Stock is changed with the stock operations, not here. Send the `revision` you read as \
+        `mounting_holes` are replaced whole. `stock_unit` cannot be changed after part_create and \
+        is not a field of `patch`. Stock is changed with the stock operations, not here. Send the `revision` you read as \
         `expected_revision` so that you do not overwrite the edit of someone else. \
-        `revision_conflict`: the part was edited since; read it with part_get, then repeat the \
+        `not_found`: no part has this id; look for the part with part_search. `invalid_input`: \
+        correct the field that `details.field` names. `revision_conflict`: the part was edited since; read it with part_get, then repeat the \
         change with its current revision. `conflict` with reason `unique_key`: another part has \
         this manufacturer and MPN and is returned; use that part, or correct the two fields. \
         `conflict` with reason `archived`: restore the part first with part_archive and \
@@ -703,7 +707,12 @@ fn merge_params(
         value.unit = value.unit.filter(|unit| !unit.is_empty());
         params.insert(key, value);
     }
-    validate::param_count(FIELD, params.len())?;
+    validate::param_count(FIELD, params.len()).map_err(|error| {
+        error.with_hint(
+            "The count includes the parameters the part already has. Remove those it does not \
+             need: send their keys with `null`.",
+        )
+    })?;
     Ok(set.warnings)
 }
 

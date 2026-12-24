@@ -1,6 +1,6 @@
 //! Finding projects.
 
-use rusqlite::{OptionalExtension, Row};
+use rusqlite::{OptionalExtension, Row, params};
 
 use crate::error::{Error, Result};
 use crate::model::{Project, ProjectStatus};
@@ -23,14 +23,31 @@ pub(crate) fn find_project(tx: &Tx<'_>, id_or_slug: &str) -> Result<Option<Proje
     Ok(project)
 }
 
-/// The projects with this status, or all of them, by slug.
-pub(crate) fn list_projects(tx: &Tx<'_>, status: Option<ProjectStatus>) -> Result<Vec<Project>> {
+/// A page of the projects with this status, or of all of them, by slug. The limit -1 is none.
+pub(crate) fn list_projects(
+    tx: &Tx<'_>,
+    status: Option<ProjectStatus>,
+    limit: i64,
+    offset: u32,
+) -> Result<Vec<Project>> {
     let projects = tx
         .conn()
-        .prepare_cached("SELECT * FROM projects WHERE ?1 IS NULL OR status = ?1 ORDER BY slug")?
-        .query_map([status], from_row)?
+        .prepare_cached(
+            "SELECT * FROM projects WHERE ?1 IS NULL OR status = ?1
+             ORDER BY slug LIMIT ?2 OFFSET ?3",
+        )?
+        .query_map(params![status, limit, offset], from_row)?
         .collect::<rusqlite::Result<_>>()?;
     Ok(projects)
+}
+
+/// The number of projects with this status, or of all of them.
+pub(crate) fn count_projects(tx: &Tx<'_>, status: Option<ProjectStatus>) -> Result<i64> {
+    let count = tx
+        .conn()
+        .prepare_cached("SELECT count(*) FROM projects WHERE ?1 IS NULL OR status = ?1")?
+        .query_row([status], |row| row.get(0))?;
+    Ok(count)
 }
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<Project> {

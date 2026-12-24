@@ -5,16 +5,17 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ConflictReason, Error, Result};
-use crate::id::PartId;
 use crate::model::{Project, ProjectStatus};
 use crate::money::Currency;
 use crate::normalize;
 use crate::op::{Idempotency, Op, OpKind, Paths, Tx};
 use crate::patch::{Patch, non_null};
 use crate::store::ledger;
-use crate::store::projects::{find_project, list_projects, resolve_project};
+use crate::store::projects::{count_projects, find_project, list_projects, resolve_project};
 use crate::text::text_enum;
 use crate::validate;
+
+pub use crate::store::ledger::ProjectAllocation;
 
 /// Creates a project.
 pub struct ProjectCreate;
@@ -168,10 +169,16 @@ impl Op for ProjectList {
             ProjectStatusFilter::Archived => Some(ProjectStatus::Archived),
             ProjectStatusFilter::All => None,
         };
+        let query = normalize::name_key(query);
+        if query.is_empty() {
+            return Ok(ProjectListOutput {
+                items: list_projects(tx, status, input.limit.into(), input.offset)?,
+                total: count_projects(tx, status)?,
+            });
+        }
         // Filtered here because SQLite folds the case of ASCII letters only. That reads every
         // project per call; with many thousands of them, store a key of the name instead.
-        let query = normalize::name_key(query);
-        let mut projects = list_projects(tx, status)?;
+        let mut projects = list_projects(tx, status, -1, 0)?;
         projects.retain(|project| {
             normalize::name_key(&project.name).contains(&query) || project.slug.contains(&query)
         });
@@ -209,19 +216,6 @@ pub struct ProjectGetOutput {
     pub allocations: Vec<ProjectAllocation>,
 }
 
-/// The stock of a part that the project has used and not returned.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ProjectAllocation {
-    /// The part.
-    pub part_id: PartId,
-    /// The name of the part.
-    pub name: String,
-    /// The number of stock units.
-    pub quantity: i64,
-    /// The unit the part is counted in.
-    pub stock_unit: String,
-}
-
 impl Op for ProjectGet {
     const NAME: &'static str = "project_get";
     const DESCRIPTION: &'static str = "Read a project by id or slug: its fields, the number of \
@@ -239,28 +233,10 @@ impl Op for ProjectGet {
             .conn()
             .prepare_cached("SELECT count(*) FROM bom_lines WHERE project_id = ?1")?
             .query_row([project.id], |row| row.get(0))?;
-        // The rule of `ledger::net_use`, for every part at once.
-        let allocations = tx
-            .conn()
-            .prepare_cached(
-                "SELECT p.id, p.name, -sum(m.delta) AS quantity, p.stock_unit
-                 FROM stock_movements m JOIN parts p ON p.id = m.part_id
-                 WHERE m.project_id = ?1 AND m.reason IN ('use', 'return')
-                 GROUP BY p.id HAVING quantity > 0 ORDER BY p.name_key, p.seq",
-            )?
-            .query_map([project.id], |row| {
-                Ok(ProjectAllocation {
-                    part_id: row.get(0)?,
-                    name: row.get(1)?,
-                    quantity: row.get(2)?,
-                    stock_unit: row.get(3)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
         Ok(ProjectGetOutput {
-            project,
             bom_lines,
-            allocations,
+            allocations: ledger::project_allocations(tx, project.id)?,
+            project,
         })
     }
 }
@@ -331,7 +307,13 @@ impl Op for ProjectUpdate {
         `null` clears `description` or `currency`. Archive a finished project with `status: \
         \"archived\"`; it then refuses every change until `status: \"active\"` \
         restores it, alone or together with other changes. Send the `revision` you read as \
-        `expected_revision` so that you do not overwrite the change of someone else.";
+        `expected_revision` so that you do not overwrite the change of someone else. \
+        `not_found`: no project has this id or slug; look it up with project_list. \
+        `invalid_input`: correct the field that `details.field` names. `revision_conflict`: the \
+        project was changed since; read it with project_get, then repeat the change with its \
+        current revision. `conflict` with reason `archived`: send `status: \"active\"` with the \
+        change, if the user wants the project back. `conflict` with reason `unique_key`: another \
+        project has this slug and is returned; send another slug.";
     const KIND: OpKind = OpKind::Write {
         idempotency: Idempotency::Optional,
     };
@@ -353,13 +335,13 @@ impl Op for ProjectUpdate {
         }
 
         let stored = resolve_project(tx, &input.project)?;
+        if stored.status == ProjectStatus::Archived && patch.status != Some(ProjectStatus::Active) {
+            return Err(ledger::archived("project", &stored.name));
+        }
         if let Some(expected) = input.expected_revision
             && expected != stored.revision
         {
             return Err(Error::revision_conflict(expected, stored.revision));
-        }
-        if stored.status == ProjectStatus::Archived && patch.status != Some(ProjectStatus::Active) {
-            return Err(ledger::archived("project", &stored.name));
         }
         if let Some(slug) = &patch.slug
             && let Some(existing) = find_project(tx, slug)?

@@ -56,6 +56,10 @@ fn malformed_input_is_rejected() {
     ] {
         rejects(&buhin, "project_create", input, field);
     }
+    // A project has no `notes`, so the hint must not name a field.
+    let input = json!({"name": "a".repeat(201)});
+    let error = fails(&buhin, "project_create", input, "invalid_input");
+    assert_eq!(error.hint(), Some("Send a shorter text."));
     let input = json!({"name": "a", "slug": "Desk Lamp"});
     let error = fails(&buhin, "project_create", input, "invalid_input");
     assert_eq!(error.details()["field"], "slug");
@@ -171,6 +175,27 @@ fn the_list_comes_in_pages() {
     }
     assert_eq!(seen, slugs);
     assert_eq!(list(&buhin, json!({})).0, slugs[..50]);
+
+    // Archived ones between them count and are skipped only where they are listed.
+    let archived: Vec<String> = slugs.iter().map(|slug| format!("{slug}-old")).collect();
+    for slug in &archived[..3] {
+        add_project(&buhin, slug);
+        update(&buhin, slug, json!({"status": "archived"}));
+    }
+    for (status, total, page) in [
+        ("active", 51, ["p11", "p12", "p13"]),
+        ("all", 54, ["p10-old", "p11", "p11-old"]),
+    ] {
+        for query in [Value::Null, json!(""), json!("  ")] {
+            let input = json!({"status": status, "query": query, "limit": 3, "offset": 1});
+            let (slugs, count) = list(&buhin, input);
+            assert_eq!(slugs, page, "{status} {query}");
+            assert_eq!(count, total, "{status} {query}");
+        }
+    }
+    let input = json!({"status": "archived", "limit": 2, "offset": 2});
+    assert_eq!(list(&buhin, input), (vec!["p12-old".to_owned()], 3));
+    assert_eq!(list(&buhin, json!({"offset": 51})), (vec![], 51));
     assert_store_consistent(home.home());
 }
 
@@ -390,8 +415,12 @@ fn an_archived_project_accepts_only_its_restoration() {
         let error = fails(&buhin, "project_update", input, "conflict");
         assert_eq!(error.details()["reason"], "archived");
     }
-    // What the caller read is stale, which is the first thing to know.
-    let input = json!({"project": "lamp", "expected_revision": 1, "patch": {"name": "a"}});
+    // A stale revision is reported only when the project accepts the change.
+    let stale = |patch: Value| json!({"project": "lamp", "expected_revision": 1, "patch": patch});
+    let input = stale(json!({"name": "a"}));
+    let error = fails(&buhin, "project_update", input, "conflict");
+    assert_eq!(error.details()["reason"], "archived");
+    let input = stale(json!({"status": "active"}));
     fails(&buhin, "project_update", input, "revision_conflict");
     assert_eq!(get(&buhin, "lamp")["project"], archived);
 
@@ -454,6 +483,11 @@ fn a_stale_revision_changes_nothing() {
         assert_eq!(error.details()["expected"], 1);
         assert_eq!(error.details()["actual"], 2);
     }
+    // One that is not there yet is no better.
+    let input = input(3, json!({"name": "a"}));
+    let error = fails(&buhin, "project_update", input, "revision_conflict");
+    assert_eq!(error.details()["expected"], 3);
+    assert_eq!(error.details()["actual"], 2);
     assert_eq!(get(&buhin, "lamp")["project"], *project);
     assert_store_consistent(home.home());
 }

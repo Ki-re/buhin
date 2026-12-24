@@ -80,7 +80,8 @@ Each requirement is verified by an automated test unless marked (manual).
   state, supplier, SKU, MPN and listing URL. Free text is split into terms on
   whitespace; a part matches when **any** term matches as a substring of its
   searchable text; results are ordered by the number of matched terms, then by
-  relevance. Terms of one or two characters (`5V`, `M3`, `1k`) match too.
+  relevance. Terms of one or two characters (`5V`, `M3`, `1k`) match too; they
+  ignore letter case for ASCII letters only.
   Without a term the order is by name, in any letter case, then by age, oldest
   first. All filters that are given must hold. Archived parts are left out
   unless asked for. A parameter filter is `eq`, or `min`, `max` or both with the
@@ -147,7 +148,9 @@ Each requirement is verified by an automated test unless marked (manual).
   part, retired or not, fails with `conflict` (`details.reason = "unique_key"`); two offers
   with one identity in the input of `part_create` are `invalid_input`.
   `part_create` takes `offers` with the fields of `offer_set` except the ids,
-  and writes them together with the part or not at all.
+  and writes them together with the part or not at all. A part's offers are
+  listed by creation time, then id; those of one `part_create` come back in the
+  order of the input.
 - R14. Listing URLs must be `http` or `https` without user information.
 
 ### Stock
@@ -196,7 +199,9 @@ Each requirement is verified by an automated test unless marked (manual).
   alike: id, name, stock unit, requested (what the project still needed), on hand
   and shortage. A movement names the line's pinned offer unless that is retired. An
   archived project is refused always, an archived part when something is needed of
-  it, before any shortage is reported. An empty BOM is fully allocated.
+  it, before any shortage is reported. An empty BOM is fully allocated. One call
+  takes at most 1 000 000 000 of a part; when it would take more, it fails with
+  `invalid_input` for `builds` and moves nothing.
 
 ### Attachments
 - R26. A part has zero or more attachments of kind `model3d`, `source`,
@@ -354,7 +359,9 @@ one that is not retired and has at least one price break.
    half-up to 10⁻⁶ once, from exact integers (material cost). At the break for
    the shortage (step 3): `buy_qty` = `order_qty` and `buy_cost = cost(shortage)`
    (both zero when there is no shortage). An unpriced line has no `unit_price`,
-   `line_cost` or `buy_cost`; its `buy_qty` equals the shortage.
+   `line_cost` or `buy_cost`; its `buy_qty` equals the shortage. The pin is
+   reported as stored (`pinned_offer_id`), apart from the selected offer and also
+   when it is retired.
 6. Totals: `material_cost` (the sum of the line costs) and `buy_cost` as maps
    `currency → amount`, plus `unpriced_lines` and `short_lines`. Amounts in different currencies are never
    added or compared.

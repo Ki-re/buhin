@@ -49,7 +49,8 @@ pub struct BomLineInput {
     /// Reference designators such as `R1, R2`.
     #[serde(default)]
     pub refs: String,
-    /// An offer of this part to cost the line with. The cheapest one is used when absent.
+    /// An offer of this part to pin the line to. The cheapest one is used when absent. For a line
+    /// read with bom_get this is its `pinned_offer_id`, not its `offer_id`.
     #[serde(default)]
     pub offer_id: Option<OfferId>,
     /// Remarks.
@@ -79,7 +80,9 @@ impl Op for BomSetLines {
         project needs, then bom_get for availability and costs, and bom_allocate only when the \
         user really builds it. A project has one line per part, and a line is replaced as a \
         whole: a field that is not sent returns to its default, so leaving out `offer_id` removes \
-        the pin. Lines of other parts stay as they are. `quantity` is for one build. All lines \
+        the pin. To send back a line you read with bom_get, send its `pinned_offer_id` as \
+        `offer_id`, or no `offer_id` when it has none; never send the selected `offer_id`, which \
+        would pin the offer that is the cheapest today. Lines of other parts stay as they are. `quantity` is for one build. All lines \
         are saved or none. This does not move stock.";
     const KIND: OpKind = OpKind::Write {
         idempotency: Idempotency::Optional,
@@ -440,11 +443,13 @@ impl Op for BomAllocate {
     const DESCRIPTION: &'static str = "Take the parts of a project's bill of materials from the \
         stock. This removes them from the shelf, so call it only when the user really builds the \
         project; use bom_get to only look. Each part is taken up to `quantity` times `builds`, \
-        counting what the project already has: calling it again takes only what is still missing, \
-        and `builds` is the total number of builds, not a number of further ones. When a part is \
+        counting what the project already has: another call takes only what is still missing. It \
+        needs a new `idempotency_key`, because the same key returns the first answer again and \
+        takes nothing. `builds` is the total number of builds, not a number of further ones. When a part is \
         short nothing is taken and the error lists every short part in `details.shortages`; with \
         `partial: true` it takes what is there and reports the rest in `shortages`. To undo it, \
-        call stock_add for each part with reason `return` and the project.";
+        call stock_add for each entry of `movements` with its part, its quantity without the \
+        minus sign, reason `return` and the project.";
     const KIND: OpKind = OpKind::Write {
         idempotency: Idempotency::Required,
     };
@@ -482,7 +487,8 @@ impl Op for BomAllocate {
             .collect();
         if !input.partial && !shortages.is_empty() {
             return Err(Error::insufficient_stock(shortages).with_hint(
-                "Add stock, lower `builds`, or send `partial: true` to take what is there.",
+                "Send `partial: true` to take what is there, or lower `builds`. Record a purchase \
+                 only when the parts are really there.",
             ));
         }
 
@@ -495,7 +501,8 @@ impl Op for BomAllocate {
             // The ledger has this limit too, but would name a field that is not in this input.
             validate::quantity("builds", taken).map_err(|error| {
                 error.with_hint(format!(
-                    "One call takes at most 1000000000 of a part; this needs {taken} of `{}`.",
+                    "One call takes at most 1000000000 of a part; this needs {taken} of `{}`. \
+                     Allocate for fewer builds.",
                     part.name
                 ))
             })?;
