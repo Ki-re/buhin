@@ -30,6 +30,9 @@ pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// The largest `limit` of a list.
 pub const MAX_LIMIT: u32 = 500;
 
+/// The most BOM lines set or removed in one call.
+pub const MAX_BOM_LINES: usize = 500;
+
 /// A name: 1 to 200 characters on one line, not blank.
 pub fn name(field: &str, text: &str) -> Result<()> {
     if text.trim().is_empty() {
@@ -231,6 +234,14 @@ pub fn limit(field: &str, limit: u32) -> Result<()> {
         return Ok(());
     }
     Err(invalid(field, "must be from 1 to 500").with_hint("Read further pages with `offset`."))
+}
+
+/// The BOM lines set or removed in one call: 1 to 500.
+pub fn bom_line_count(field: &str, count: usize) -> Result<()> {
+    if (1..=MAX_BOM_LINES).contains(&count) {
+        return Ok(());
+    }
+    Err(invalid(field, "must have 1 to 500 entries").with_hint("Send the rest in a further call."))
 }
 
 /// The size of an attachment file: at most 256 MiB.
@@ -567,6 +578,17 @@ mod tests {
             let result = limit("f", value);
             if let Err(error) = &result {
                 assert_eq!(error.hint(), Some("Read further pages with `offset`."));
+            }
+            check(result, valid);
+        }
+    }
+
+    #[test]
+    fn bom_line_counts() {
+        for (count, valid) in [(0, false), (1, true), (500, true), (501, false)] {
+            let result = bom_line_count("f", count);
+            if let Err(error) = &result {
+                assert_eq!(error.hint(), Some("Send the rest in a further call."));
             }
             check(result, valid);
         }
