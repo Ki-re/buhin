@@ -51,13 +51,13 @@ impl Store {
         let conn = Connection::open(&database)
             .map_err(|error| Error::io(format!("cannot open `{}`: {error}", database.display())))?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        retry_busy(BUSY_LIMIT, || prepare(&conn))?;
+        retry_busy(&conn, BUSY_LIMIT, || prepare(&conn))?;
         Ok(Self { conn })
     }
 
     /// Begins a transaction: deferred for a read, immediate for a write.
     pub(crate) fn begin(&self, behavior: TransactionBehavior) -> Result<Transaction<'_>> {
-        retry_busy(BUSY_LIMIT, || {
+        retry_busy(&self.conn, BUSY_LIMIT, || {
             let transaction = Transaction::new_unchecked(&self.conn, behavior)?;
             if user_version(&transaction)? != SCHEMA_VERSION {
                 return Err(Error::store(
@@ -147,11 +147,25 @@ fn user_version(conn: &Connection) -> Result<usize> {
 }
 
 /// Repeats `attempt` while the store is locked, until `limit` has passed.
-fn retry_busy<T>(limit: Duration, mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+fn retry_busy<T>(
+    conn: &Connection,
+    limit: Duration,
+    mut attempt: impl FnMut() -> Result<T>,
+) -> Result<T> {
     let deadline = Instant::now() + limit;
     let mut longest_pause_ms = 10;
     loop {
-        match attempt() {
+        // SQLite must not wait past the deadline either.
+        let left = deadline.saturating_duration_since(Instant::now());
+        let result = if left < BUSY_TIMEOUT {
+            conn.busy_timeout(left)?;
+            let result = attempt();
+            conn.busy_timeout(BUSY_TIMEOUT)?;
+            result
+        } else {
+            attempt()
+        };
+        match result {
             Err(error) if error.code() == ErrorCode::Busy && Instant::now() < deadline => {
                 // The hasher is seeded at random, so waiting processes spread out.
                 let random = RandomState::new().build_hasher().finish();
@@ -184,7 +198,21 @@ impl From<rusqlite::Error> for Error {
                 | Sql::Utf8Error(..)
         );
         match failure(&error) {
-            Some(ffi::ErrorCode::DatabaseBusy | ffi::ErrorCode::DatabaseLocked) => Self::busy(),
+            // The locking protocol fails when processes race to start using the WAL.
+            Some(
+                ffi::ErrorCode::DatabaseBusy
+                | ffi::ErrorCode::DatabaseLocked
+                | ffi::ErrorCode::FileLockingProtocolFailed,
+            ) => Self::busy(),
+            Some(
+                ffi::ErrorCode::ReadOnly
+                | ffi::ErrorCode::DiskFull
+                | ffi::ErrorCode::SystemIoFailure
+                | ffi::ErrorCode::CannotOpen,
+            ) => Self::io(format!("cannot read or write the store: {error}")).with_hint(
+                "Check that the disk of the store has free space and that its directory and files \
+                 are writable, then send the same call again.",
+            ),
             Some(ffi::ErrorCode::DatabaseCorrupt | ffi::ErrorCode::NotADatabase) => corrupt(&error),
             None if unreadable => corrupt(&error),
             _ => Self::internal(format!("the store failed: {error}")),
@@ -263,7 +291,7 @@ mod tests {
         let waiter = Store::open(home.home()).unwrap();
         waiter.conn.busy_timeout(Duration::ZERO).unwrap();
         let lock = holder.begin(TransactionBehavior::Immediate).unwrap();
-        let error = retry_busy(Duration::from_millis(50), || {
+        let error = retry_busy(&waiter.conn, Duration::from_millis(50), || {
             Ok(Transaction::new_unchecked(
                 &waiter.conn,
                 TransactionBehavior::Immediate,
@@ -275,6 +303,8 @@ mod tests {
 
         drop(lock);
 
+        // Without a wait inside SQLite, only the retry in `begin` can get the lock.
+        waiter.conn.busy_timeout(Duration::ZERO).unwrap();
         let (locked, is_locked) = mpsc::channel();
         thread::scope(|scope| {
             scope.spawn(move || {
@@ -290,6 +320,28 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_does_not_wait_past_the_limit() {
+        let home = TestHome::new();
+        let holder = Store::open(home.home()).unwrap();
+        let waiter = Store::open(home.home()).unwrap();
+        let lock = holder.begin(TransactionBehavior::Immediate).unwrap();
+        let start = Instant::now();
+        let error = retry_busy(&waiter.conn, Duration::from_millis(200), || {
+            Ok(Transaction::new_unchecked(
+                &waiter.conn,
+                TransactionBehavior::Immediate,
+            )?)
+        })
+        .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Busy);
+        assert!(start.elapsed() < BUSY_TIMEOUT / 2);
+        let timeout: i64 = waiter.conn.pragma_query_one(None, "busy_timeout").unwrap();
+        assert_eq!(timeout, 10_000);
+        drop(lock);
+        assert_store_consistent(home.home());
+    }
+
+    #[test]
     fn sqlite_errors_map_to_their_codes() {
         let sqlite =
             |code| Error::from(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None));
@@ -297,8 +349,19 @@ mod tests {
             ffi::SQLITE_BUSY,
             ffi::SQLITE_BUSY_SNAPSHOT,
             ffi::SQLITE_LOCKED,
+            ffi::SQLITE_PROTOCOL,
         ] {
             assert_eq!(sqlite(code).code(), ErrorCode::Busy);
+        }
+        for code in [
+            ffi::SQLITE_READONLY,
+            ffi::SQLITE_FULL,
+            ffi::SQLITE_IOERR_WRITE,
+            ffi::SQLITE_CANTOPEN,
+        ] {
+            let error = sqlite(code);
+            assert_eq!(error.code(), ErrorCode::Io);
+            assert!(error.hint().is_some());
         }
         let unreadable =
             rusqlite::Error::InvalidColumnType(0, "currency".to_owned(), Type::Integer);
@@ -312,7 +375,6 @@ mod tests {
         }
         for error in [
             sqlite(ffi::SQLITE_CONSTRAINT),
-            sqlite(ffi::SQLITE_FULL),
             rusqlite::Error::QueryReturnedNoRows.into(),
         ] {
             assert_eq!(error.code(), ErrorCode::Internal);
