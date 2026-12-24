@@ -208,3 +208,43 @@ fn readers_see_consistent_snapshots_while_others_write() {
     }
     assert_store_consistent(home.home());
 }
+
+#[test]
+fn one_listing_sent_by_many_is_one_offer() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    for round in 0..ROUNDS {
+        let part = add_part(&buhin, &format!("part {round}"), 0);
+        let results = race(&home, THREADS, |buhin, index| {
+            let input = json!({
+                "part_id": part, "supplier": "LCSC", "sku": format!("C{round}"),
+                "currency": "USD", "prices": [{"min_qty": 1, "pack_price": index + 1}],
+            });
+            call(buhin, "offer_set", input).unwrap()
+        });
+        let created = results.iter().filter(|output| output["created"] == true);
+        assert_eq!(created.count(), 1);
+        let mut part = call(&buhin, "part_get", json!({"part_id": part})).unwrap();
+        let offers = part["part"]["offers"].take();
+        assert_eq!(offers.as_array().unwrap().len(), 1);
+        // One break, and all of it from one of the calls.
+        assert!(results.iter().any(|output| output["offer"] == offers[0]));
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn offers_of_many_suppliers_are_all_kept() {
+    let home = TestHome::new();
+    let part = add_part(&home.open(), "a", 0);
+    let results = race(&home, THREADS, |buhin, index| {
+        let input = json!({
+            "part_id": part, "supplier": format!("supplier {index}"), "currency": "USD",
+        });
+        call(buhin, "offer_set", input).unwrap()
+    });
+    assert!(results.iter().all(|output| output["created"] == true));
+    assert_eq!(number(&home, "SELECT count(*) FROM offers"), 16);
+    assert_eq!(number(&home, "SELECT count(*) FROM suppliers"), 16);
+    assert_store_consistent(home.home());
+}

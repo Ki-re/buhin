@@ -121,5 +121,6 @@ In development. The plan and requirements are in [docs/SPEC.md](docs/SPEC.md).
 - [Specification](docs/SPEC.md) — what Buhin does and the rules it follows
 - [Architecture](docs/ARCHITECTURE.md) — primitives, schema, operations
 - [`.buhin` format](docs/FORMAT.md) — the sharing file format
+- [Registry server](docs/SERVER.md) — specification of the v0.3 marketplace
 - [Design system](docs/DESIGN.md) — components and rules of the web view
 - [Contributing](AGENTS.md) — rules for contributors and agents
