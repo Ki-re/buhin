@@ -88,6 +88,14 @@ pub fn url_key(url: &str) -> String {
     key
 }
 
+/// What identifies an offer among the offers of one supplier for one part (SPEC R13).
+pub fn offer_key(sku: Option<&str>, url: Option<&str>) -> String {
+    sku.and_then(sku_key)
+        .map(|key| format!("s:{key}"))
+        .or_else(|| url.map(|url| format!("u:{}", url_key(url))))
+        .unwrap_or_default()
+}
+
 /// The slug of a project name.
 pub fn slug(text: &str) -> String {
     let words: Vec<&str> = text
@@ -358,6 +366,22 @@ mod tests {
     }
 
     #[test]
+    fn offer_keys() {
+        let url = Some("https://www.example.com/item/42/?utm_source=x");
+        for (sku, url, key) in [
+            (Some("c 17414"), None, "s:C17414"),
+            (Some("C17414"), url, "s:C17414"),
+            (None, url, "u:example.com/item/42"),
+            // A placeholder is not a SKU.
+            (Some("n/a"), url, "u:example.com/item/42"),
+            (Some(" "), None, ""),
+            (None, None, ""),
+        ] {
+            assert_eq!(offer_key(sku, url), key, "{sku:?} {url:?}");
+        }
+    }
+
+    #[test]
     fn slugs() {
         for (text, slug_text) in [
             ("Desk Lamp (v2)", "desk-lamp-v2"),
@@ -484,6 +508,11 @@ mod tests {
                 let once = normalize(&text);
                 prop_assert_eq!(once.as_deref().and_then(normalize), once);
             }
+            // Its parts are keys themselves, so an offer stored by its keys keeps its identity.
+            let sku = sku_key(&text);
+            prop_assert_eq!(offer_key(sku.as_deref(), None), offer_key(Some(&text), None));
+            let url = url_key(&text);
+            prop_assert_eq!(offer_key(None, Some(&url)), offer_key(None, Some(&text)));
         }
 
         #[test]

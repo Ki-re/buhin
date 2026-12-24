@@ -11,6 +11,7 @@ pub mod money;
 pub mod normalize;
 pub mod op;
 pub mod ops;
+pub mod package;
 pub mod params;
 pub mod patch;
 mod store;
