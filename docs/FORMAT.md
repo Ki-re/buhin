@@ -119,14 +119,17 @@ in the manifest. Size and SHA-256 are verified before the blob is stored.
 
 Before any blob is written or the transaction begins, the reader checks the
 whole manifest. Any failure rejects the whole package with `package_invalid` and
-the JSON pointer of the offending value:
+the JSON pointer of the offending value, in which a key of more than 100
+characters is shortened:
 
 - Every value passes the same validation as operation input (field limits, URL
   rules, currency, money, quantities, attachment kind, `sha256` as 64 lowercase
   hex characters).
 - Every id is a UUID. Part ids, offer ids and attachment ids are each unique
   inside the package, and so are `(manufacturer, MPN)` pairs. Within one part,
-  offer identities (SPEC R13) and attachment filenames are unique.
+  offer identities (SPEC R13) and attachment filenames (ignoring ASCII letter
+  case) are unique, and within one offer so is `min_qty`.
+- Attachments that list the same `sha256` list the same `size`.
 - Every attachment refers to a blob that is present.
 
 Tolerated, with a warning: a category the reader does not know is imported as

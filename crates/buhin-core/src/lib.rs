@@ -8,6 +8,7 @@ pub mod id;
 pub mod model;
 pub mod money;
 pub mod normalize;
+pub mod package;
 pub mod params;
 pub mod patch;
 mod text;
