@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 use crate::op::{Operation, Registry};
 
 pub mod catalog;
+pub mod offers;
 pub mod parts;
 pub mod projects;
 pub mod stock;
@@ -17,9 +18,17 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
         Operation::of::<parts::PartCreate>(),
         Operation::of::<parts::PartUpdate>(),
         Operation::of::<parts::PartArchive>(),
+        Operation::of::<offers::SupplierList>(),
+        Operation::of::<offers::OfferSet>(),
+        Operation::of::<offers::OfferRemove>(),
         Operation::of::<stock::StockAdd>(),
         Operation::of::<stock::StockRemove>(),
+        Operation::of::<stock::StockSet>(),
+        Operation::of::<stock::StockLog>(),
         Operation::of::<projects::ProjectCreate>(),
+        Operation::of::<projects::ProjectList>(),
+        Operation::of::<projects::ProjectGet>(),
+        Operation::of::<projects::ProjectUpdate>(),
         Operation::of::<store::StoreInfo>(),
         Operation::of::<store::StoreCheck>(),
     ])
@@ -27,4 +36,9 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
 
 pub(crate) fn registry() -> &'static Registry {
     &REGISTRY
+}
+
+/// How many items a list returns when `limit` is absent.
+fn default_limit() -> u32 {
+    50
 }

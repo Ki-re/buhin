@@ -109,6 +109,8 @@ Each requirement is verified by an automated test unless marked (manual).
   currency, pack quantity, minimum order quantity, price breaks
   (`min_qty → price`), notes, last-checked date. An offer may have no price yet.
 - R11. Suppliers are created implicitly by name the first time they are used.
+  Names that differ only in letter case or spacing are one supplier, which keeps
+  the first spelling. A supplier stays when its last offer is removed.
 - R12. Money is exact. A price break stores the price of one pack as integer
   micro-units (10⁻⁶) of the currency; input accepts `pack_price` or `unit_price`
   (multiplied by the pack quantity); purchase costs are whole packs times pack
@@ -123,9 +125,11 @@ Each requirement is verified by an automated test unless marked (manual).
   listing URL; without either, its supplier alone. A part never has two offers
   with the same identity. `offer_set` addresses an offer by `offer_id`, else by
   identity, else it creates one, so sending the same listing again updates it;
-  setting a retired offer makes it active again. A change through `offer_id`
-  that would give the offer the identity of another offer of the part, retired
-  or not, fails with `conflict` (`details.reason = "unique_key"`); two offers
+  setting a retired offer makes it active again. With `offer_id`, an absent
+  supplier stays as it is; every other field that is not sent returns to its
+  default. Removing a retired offer again changes nothing. A change through
+  `offer_id` that would give the offer the identity of another offer of the
+  part, retired or not, fails with `conflict` (`details.reason = "unique_key"`); two offers
   with one identity in the input of `part_create` are `invalid_input`.
 - R14. Listing URLs must be `http` or `https` without user information.
 
@@ -142,7 +146,8 @@ Each requirement is verified by an automated test unless marked (manual).
 - R18. `return` cannot exceed what the project has net used of that part; it
   fails with `conflict` (`details.reason = "return_exceeds_use"`).
 - R19. `stock_set` records the difference between the counted quantity (zero or
-  more) and the stock as one `adjust` movement, or nothing when they are equal.
+  more) and the stock as one `adjust` movement, or nothing when they are equal;
+  a note is then not kept.
 - R20. These operations require an `idempotency_key`: `part_create`, `stock_add`,
   `stock_remove`, `stock_set`, `bom_allocate`.
 
@@ -242,6 +247,7 @@ Each requirement is verified by an automated test unless marked (manual).
   anyone with read access can search parts and download packages; the client has
   `registry_search`, `registry_pull`, `registry_push`. Detailed in a later spec
   revision, after v0.2 ships.
+  The detailed requirements (R44.1 and on) are in [SERVER.md](SERVER.md).
 
 ## 6. Operations
 

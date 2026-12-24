@@ -1,0 +1,23 @@
+[package]
+name = "buhin-cli"
+description = "The buhin command line, batch mode and MCP server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "buhin"
+path = "src/main.rs"
+
+[dependencies]
+buhin-core = { path = "../buhin-core" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+buhin-core = { path = "../buhin-core", features = ["testkit"] }
+
+[lints]
+workspace = true
