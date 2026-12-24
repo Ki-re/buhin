@@ -47,6 +47,20 @@ fn a_part_keeps_everything_that_was_entered() {
     assert_eq!(page.texts("h1"), ["Add part"]);
     assert_eq!(page.form(FORM).get("stock_unit"), "pcs");
     assert_eq!(page.texts("input[type=checkbox]").len(), 0);
+    let mut labels = page.texts("#part-form label");
+    labels.retain(|label| label.contains('('));
+    assert_eq!(labels, ["Name (required)", "Category (required)"]);
+    assert_eq!(
+        page.texts("#part-form .field-hint"),
+        [
+            "What you would search for, for example “10k 0805 1% resistor”.",
+            "It cannot be changed later.",
+            "One per line, for example “resistance: 4k7”.",
+            "One per line: x, y and diameter in mm, for example “3.5, 3.5, 3.2”.",
+            "One per line, for example “smd”.",
+            "One JSON object, for example {\"reel\": 7}."
+        ]
+    );
     assert_eq!(page.attribute(".form a.button", "href"), "/parts");
     let form = new_form(
         &site,
@@ -129,7 +143,7 @@ fn all_errors_are_shown_at_once() {
             ("initial_stock", "1,5"),
             (
                 "params",
-                "resistance\r\nohms: 4k7k\r\ntolerance: 1%\r\ntolerance: 2%",
+                "resistance\r\nohms: 4k7k\r\nnope!: 3\r\ntolerance: 1%\r\ntolerance: 2%",
             ),
             ("dimensions-width_mm", "2,5"),
             ("dimensions-mounting_holes", "\r\n1, 2"),
@@ -163,12 +177,15 @@ fn all_errors_are_shown_at_once() {
     );
     // The summary has every line, not only the first.
     let summary = page.texts(".alert li");
-    assert_eq!(summary.len(), 9, "{summary:?}");
-    assert!(
-        summary
-            .iter()
-            .any(|item| item.starts_with("Parameters: line 2: "))
-    );
+    assert_eq!(summary.len(), 10, "{summary:?}");
+    for text in [
+        "line 2: “4k7k” is not a resistance. Write 4.7k or 4k7.",
+        "line 3: “nope!” cannot be a key. Start with a lowercase letter and use at most 64 \
+         lowercase letters, digits and underscores.",
+        "line 5: “tolerance” is already in an earlier line. Remove one of the two.",
+    ] {
+        assert!(summary.contains(&format!("Parameters: {text}")), "{text}");
+    }
     let again = page.form(FORM);
     for (name, value) in &form.fields {
         assert_eq!(again.get(name), value, "{name}");
@@ -523,5 +540,21 @@ fn recorded_text_is_escaped() {
     let bad: Vec<_> = names.into_iter().map(|name| (name, HOSTILE)).collect();
     let page = site.submit(&new_form(&site, &bad));
     page.assert_page_with(422, hostile("/parts"));
+
+    // The breadcrumbs of the result page and the links to other parts have a stored name.
+    let warned = edit_form(&site, &part, &[("params", "sheen: red")]);
+    let page = site.submit(&warned);
+    let page = page.assert_page_with(200, hostile(&warned.action));
+    assert_eq!(page.texts(".breadcrumbs li")[1], HOSTILE);
+    let twin = json!({"name": HOSTILE, "package": "0805", "params": {"resistance": "10k"}});
+    site.add_part(twin);
+    for changes in [
+        [("package", "0805"), ("params", "resistance: 10k")],
+        [("manufacturer", HOSTILE), ("mpn", HOSTILE)],
+    ] {
+        let page = site.submit(&new_form(&site, &changes));
+        let page = page.assert_page_with(409, hostile("/parts"));
+        assert_eq!(page.texts(".alert a")[0], HOSTILE);
+    }
     site.assert_consistent();
 }

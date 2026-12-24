@@ -32,6 +32,20 @@ fn archived(url: &str) -> Page<'_> {
     }
 }
 
+fn hostile(url: &str) -> Page<'_> {
+    Page {
+        hostile: true,
+        ..about(url)
+    }
+}
+
+fn confirmation(url: &str) -> Page<'_> {
+    Page {
+        confirmation: true,
+        ..about(url)
+    }
+}
+
 fn archive(site: &Site, part: &str) {
     site.output("part_archive", &json!({"part_id": part}));
 }
@@ -82,7 +96,6 @@ fn the_page_shows_everything_that_is_known() {
     let main = page.texts("main").concat();
     for text in [
         "250\u{a0}pcs in Drawer A3",
-        "Allocated to lamp",
         "5\u{a0}pcs",
         "Yageo",
         "RC0805",
@@ -91,18 +104,24 @@ fn the_page_shows_everything_that_is_known() {
         "10 kΩ",
         "2\u{a0}mm",
         "0.5\u{a0}g",
-        "1, 2.5, 3\u{a0}mm",
         "With leads.",
         "Keep dry.",
         "\"reel\": 7",
         "first board",
         "\u{2212}5\u{a0}pcs",
-        "No offers yet.",
-        "No files yet.",
     ] {
-        let text = text.replace("lamp", &slug);
-        assert!(main.contains(&text), "{text}");
+        assert!(main.contains(text), "{text}");
     }
+    let terms = page.texts("dt").into_iter().zip(page.texts("dd"));
+    let terms: Vec<_> = terms.collect();
+    let holes = "Mounting holes (x, y, diameter)";
+    for (term, value) in [
+        (format!("Allocated to {slug}"), "5\u{a0}pcs"),
+        (holes.to_owned(), "1, 2.5, 3\u{a0}mm"),
+    ] {
+        assert!(terms.contains(&(term, value.to_owned())), "{terms:?}");
+    }
+    assert_eq!(page.texts("caption"), ["Stock movements, newest first"]);
     assert_eq!(page.texts(".button-primary"), ["Record change"]);
     let log = page.attribute(
         "#stock-movements-title ~ a, .panel-header a[href^='/stock']",
@@ -111,7 +130,7 @@ fn the_page_shows_everything_that_is_known() {
     assert_eq!(log, format!("/stock?part={part}"));
 
     // What has no content is left out.
-    let bare = site.add_part(json!({}));
+    let bare = site.add_part(json!({"location": "Drawer B1"}));
     let page = site.page(&format!("/parts/{bare}"));
     assert_eq!(
         page.texts("h2"),
@@ -124,9 +143,48 @@ fn the_page_shows_everything_that_is_known() {
             "Stock movements"
         ]
     );
-    let empty = page.texts(".empty-state");
-    assert_eq!(empty[2], "No stock movements yet.");
-    assert!(page.texts("main").concat().contains("Out of stock"));
+    assert_eq!(
+        page.texts(".empty-state"),
+        [
+            "No files yet.",
+            "No offers yet.Add an offer to record a supplier and price.",
+            "No stock movements yet."
+        ]
+    );
+    assert_eq!(
+        page.attribute(".empty-state a", "href"),
+        format!("/parts/{bare}/offers/new")
+    );
+    assert_eq!(page.texts(".sentence"), ["Out of stock in Drawer B1"]);
+    site.assert_consistent();
+}
+
+#[test]
+fn the_forms_say_what_they_need() {
+    let site = Site::new();
+    let part = site.add_part(json!({}));
+    let page = site.page(&format!("/parts/{part}"));
+    let labels = [
+        "What happened (required)",
+        "Quantity (required)",
+        "Project",
+        "Note",
+        "Offer",
+        "Unit cost",
+        "Currency",
+    ];
+    assert_eq!(page.texts("#stock-form label"), labels);
+    assert_eq!(
+        page.texts("#stock-form .field-hint"),
+        [
+            "For a count, enter the number you counted.",
+            "Needed when the part was used in or came back from a project."
+        ]
+    );
+    let labels = ["Kind", "Notes", "File (required)"];
+    assert_eq!(page.texts("#file-form label"), labels);
+    let hint = "Any type, at most 256 MiB.";
+    assert_eq!(page.texts("#file-form .field-hint"), [hint]);
     site.assert_consistent();
 }
 
@@ -168,6 +226,13 @@ fn offers_have_a_row_for_each_price() {
         cells(&["100\u{a0}m", "0.21\u{a0}USD", "0.021\u{a0}USD", "C1"]),
         "{rows:?}"
     );
+    assert_eq!(
+        page.texts("caption"),
+        [
+            "Offers, oldest first, retired offers last",
+            "Stock movements, newest first"
+        ]
+    );
     let last = page.texts("tr:last-child th");
     assert!(last.iter().any(|text| text.contains("Retired")), "{last:?}");
     assert_eq!(page.attribute("a[rel]", "href"), "https://example.com/1");
@@ -190,8 +255,13 @@ fn offers_have_a_row_for_each_price() {
 #[test]
 fn an_archived_part_can_only_be_restored() {
     let site = Site::new();
-    let part = site.add_part(json!({"initial_stock": 1}));
-    let offer = site.add_offer(&part, json!({}));
+    let slug = site.add_project("Desk lamp");
+    let part = site.add_part(json!({"stock_unit": "m", "initial_stock": 100}));
+    site.add_offer(&part, json!({"sku": "C1"}));
+    for quantity in 1..=11 {
+        let used = json!({"part_id": part, "quantity": quantity, "reason": "use", "project": slug});
+        site.create("stock_remove", used);
+    }
     let url = format!("/parts/{part}");
     let open = site.page(&url);
     let file = open.form("#file-form");
@@ -211,6 +281,32 @@ fn an_archived_part_can_only_be_restored() {
     assert_eq!(page.texts("form").len(), 1);
     let attachment = site.stored(&part)["attachments"][0]["id"].clone();
     let attachment = attachment.as_str().unwrap();
+    // Every link: none of them leads to a form.
+    assert_eq!(
+        page.texts("main div a, main section a")[..5],
+        [
+            &slug,
+            "a.txt",
+            "View Example Parts, C1",
+            "All movements of this part",
+            &slug
+        ]
+    );
+    // Each quantity has the unit of the part (P28), and the list has the ten newest.
+    assert_eq!(page.texts(".sentence, dd")[..2], ["34\u{a0}m", "66\u{a0}m"]);
+    let numbers = page.texts("section:last-child .cell-number");
+    let mut left = 100;
+    let movements = (1..=11).map(|quantity| {
+        left -= quantity;
+        [
+            format!("\u{2212}{quantity}\u{a0}m"),
+            format!("{left}\u{a0}m"),
+        ]
+    });
+    let movements: Vec<_> = movements.skip(1).collect();
+    let newest_first: Vec<_> = movements.into_iter().rev().flatten().collect();
+    // The first two are the headers.
+    assert_eq!(numbers[2..], newest_first);
 
     // What was open before, and what an address leads to.
     let refused = "Error: this part is archived. Restore it to change it.";
@@ -233,8 +329,7 @@ fn an_archived_part_can_only_be_restored() {
         assert_eq!(page.alert(), refused);
         assert_eq!(page.texts("title"), ["Error: 10k · Buhin"]);
     }
-    assert_eq!(on_hand(&site, &part), 1);
-    assert!(!offer.is_empty());
+    assert_eq!(on_hand(&site, &part), 34);
 
     let restore = page.form("main form");
     let restored = format!("{url}?notice=restored");
@@ -268,16 +363,16 @@ fn a_part_that_does_not_exist_is_not_found() {
     let site = Site::new();
     for id in [UNKNOWN, "x"] {
         for end in ["", "/edit", "/archive", &format!("/attachments/{UNKNOWN}")] {
-            let page = site.get(&format!("/parts/{id}{end}"));
-            assert_eq!(page.status, 404, "{id}{end}");
+            let path = format!("/parts/{id}{end}");
+            let page = site.get(&path).assert_page(404, &path);
             assert_eq!(page.texts("h1"), ["Part not found"]);
         }
     }
     let part = site.add_part(json!({}));
     for end in ["", "/remove"] {
         for id in [UNKNOWN, "x"] {
-            let page = site.get(&format!("/parts/{part}/attachments/{id}{end}"));
-            assert_eq!(page.status, 404);
+            let path = format!("/parts/{part}/attachments/{id}{end}");
+            let page = site.get(&path).assert_page(404, &path);
             assert_eq!(page.texts("h1"), ["File not found"]);
         }
     }
@@ -285,8 +380,7 @@ fn a_part_that_does_not_exist_is_not_found() {
     let mut form = page.form("#stock-form");
     form = form.with(&[("change", "count"), ("quantity", "1")]);
     form.action = format!("/parts/{UNKNOWN}/stock");
-    let page = site.submit(&form);
-    assert_eq!(page.status, 404);
+    let page = site.submit(&form).assert_page(404, &form.action);
     assert_eq!(page.texts("h1"), ["Part not found"]);
     site.assert_consistent();
 }
@@ -309,29 +403,42 @@ fn recorded_text_is_escaped() {
         "note": HOSTILE});
     site.create("stock_remove", used);
     let url = format!("/parts/{part}");
-    let hostile = |url| Page {
-        hostile: true,
-        ..about(url)
-    };
     let page = site.get(&url).assert_page_with(200, hostile(&url));
     let file = page.form("#file-form").with(&[("notes", HOSTILE)]);
     let saved = site.submit_file(&file, "a &'<b>.txt", b"x");
     saved.assert_leads_to(&format!("{url}?notice=saved"));
     let page = site.get(&url).assert_page_with(200, hostile(&url));
-    let bad = [HOSTILE; 5];
-    let names = ["change", "quantity", "project", "note", "offer_id"];
-    let changes: Vec<_> = names.into_iter().zip(bad).collect();
-    let form = page.form("#stock-form").with(&changes);
-    let refused = site.submit(&form);
-    refused.assert_page_with(422, hostile(&form.action));
+    let names = [
+        "quantity",
+        "project",
+        "note",
+        "offer_id",
+        "unit_cost",
+        "currency",
+    ];
+    let bad = names.map(|name| (name, HOSTILE));
+    for change in [HOSTILE, "purchase", "count"] {
+        let form = page.form("#stock-form").with(&bad);
+        let form = form.with(&[("change", change)]);
+        let refused = site.submit(&form);
+        refused.assert_page_with(422, hostile(&form.action));
+    }
     let name = site.stored(&part)["attachments"][0]["id"].clone();
     let path = format!("{url}/attachments/{}/remove", name.as_str().unwrap());
     for path in [path, format!("{url}/archive")] {
         let page = Page {
-            confirmation: true,
-            ..about(&path)
+            hostile: true,
+            ..confirmation(&path)
         };
         site.get(&path).assert_page_with(200, page);
+    }
+    archive(&site, &part);
+    for (path, status) in [(url.clone(), 200), (format!("{url}/edit"), 409)] {
+        let page = Page {
+            hostile: true,
+            ..archived(&path)
+        };
+        site.get(&path).assert_page_with(status, page);
     }
     site.assert_consistent();
 }
@@ -511,15 +618,36 @@ fn a_value_that_cannot_be_read_is_an_error_at_its_field() {
         assert!(page.errors()[0].1.contains(says), "{:?}", page.errors());
     }
     let purchase = [("change", "purchase"), ("quantity", "1")];
-    for (more, control) in [
-        (&[("unit_cost", "1")][..], "currency"),
-        (&[("currency", "USD")], "unit_cost"),
-        (&[("unit_cost", "1,5"), ("currency", "USD")], "unit_cost"),
-        (&[("unit_cost", "1"), ("currency", "dollar")], "currency"),
-        (&[("offer_id", "x")], "offer_id"),
+    for (more, control, says) in [
+        (
+            &[("unit_cost", "1")][..],
+            "currency",
+            "enter the currency of the unit cost, for example USD.",
+        ),
+        (
+            &[("currency", "USD")],
+            "unit_cost",
+            "enter the unit cost, or empty the field “Currency”.",
+        ),
+        (
+            &[("unit_cost", "1,5"), ("currency", "USD")],
+            "unit_cost",
+            "use a point for decimals, not a comma, for example 2.5.",
+        ),
+        (
+            &[("unit_cost", "1"), ("currency", "dollar")],
+            "currency",
+            "a currency must be three capital letters such as USD.",
+        ),
+        (
+            &[("offer_id", "x")],
+            "offer_id",
+            "this value is not one of the options. Choose one of them.",
+        ),
     ] {
         let page = stock.refused(422, &[&purchase[..], more].concat());
-        assert_eq!(page.invalid(), [format!("stock-{control}")], "{more:?}");
+        let expected = (format!("stock-{control}"), format!("Error: {says}"));
+        assert_eq!(page.errors(), [expected], "{more:?}");
     }
     for change in ["use", "return"] {
         let page = stock.refused(422, &[("change", change), ("quantity", "1")]);
@@ -674,6 +802,39 @@ fn a_form_that_is_sent_twice_counts_once() {
     site.assert_consistent();
 }
 
+/// A key belongs to one operation (SPEC R33), and three of them are behind this form. DESIGN 5.3
+/// wants 409 for every other choice. Until #51 is decided, that of another operation is recorded.
+#[test]
+fn one_key_covers_the_options_of_one_operation() {
+    let stock = Stock::new();
+    let (site, slug) = (&stock.site, stock.slug.as_str());
+    let form = site.page(&stock.url()).form("#stock-form");
+    let form = form.with(&[("quantity", "5"), ("project", "")]);
+    let recorded = format!("{}?notice=stock-recorded", stock.url());
+    let movements = site.movements();
+    let form = form.with(&[("change", "purchase")]);
+    site.submit(&form).assert_leads_to(&recorded);
+    let form = form.with(&[("change", "return"), ("project", slug)]);
+    let page = site.submit(&form).assert_page(409, &form.action);
+    assert!(
+        page.alert()
+            .contains("this form was already saved with other values.")
+    );
+    assert_eq!(site.movements(), movements + 1);
+
+    let form = form.with(&[("change", "lost"), ("project", "")]);
+    site.submit(&form).assert_leads_to(&recorded);
+    let form = form.with(&[("change", "broken")]);
+    site.submit(&form).assert_page(409, &form.action);
+    let form = form.with(&[("change", "count"), ("quantity", "50")]);
+    site.submit(&form).assert_leads_to(&recorded);
+    let form = form.with(&[("quantity", "51")]);
+    site.submit(&form).assert_page(409, &form.action);
+    assert_eq!(site.movements(), movements + 3);
+    assert_eq!(on_hand(site, &stock.part), 50);
+    site.assert_consistent();
+}
+
 /// Sends forms at the same time and returns the status of each answer.
 fn race(site: &Site, forms: &[&support::forms::Filled]) -> Vec<u16> {
     let requests: Vec<_> = forms.iter().map(|form| site.submit_request(form)).collect();
@@ -794,29 +955,22 @@ fn an_old_form_comes_back_with_its_values() {
     assert_eq!(again.form("#file-form").get("notes"), "kept");
 
     let archive = format!("{}/archive", stock.url());
-    let form = site
-        .get(&archive)
-        .form("main form")
-        .with(&[("csrf", "old")]);
-    let page = Page {
-        confirmation: true,
-        ..about(&archive)
-    };
-    let again = site.submit(&form).assert_page_with(403, page);
+    let page = site.get(&archive);
+    let page = page.assert_page_with(200, confirmation(&archive));
+    let form = page.form("main form").with(&[("csrf", "old")]);
+    let again = site.submit(&form);
+    let again = again.assert_page_with(403, confirmation(&archive));
+    assert_eq!(again.texts(".breadcrumbs li")[2], "Archive part");
     assert_eq!(site.stored(&stock.part)["archived"], false);
     let archived = format!("{}?notice=archived", stock.url());
     site.submit(&again.form("main form"))
         .assert_leads_to(&archived);
 
-    let form = site
-        .get(&stock.url())
-        .form("main form")
-        .with(&[("csrf", "old")]);
-    let page = Page {
-        archived: true,
-        ..about(&form.action)
-    };
-    let again = site.submit(&form).assert_page_with(403, page);
+    let page = site.get(&stock.url());
+    let page = page.assert_page_with(200, crate::archived(&stock.url()));
+    let form = page.form("main form").with(&[("csrf", "old")]);
+    let again = site.submit(&form);
+    let again = again.assert_page_with(403, crate::archived(&form.action));
     assert_eq!(site.stored(&stock.part)["archived"], true);
     let restored = format!("{}?notice=restored", stock.url());
     site.submit(&again.form("main form"))
@@ -835,21 +989,33 @@ fn an_address_of_a_write_changes_nothing_when_it_is_only_opened() {
         .assert_leads_to(&format!("{url}?notice=saved"));
     let before = site.stored(&part);
     for end in ["/stock", "/restore", "/attachments"] {
-        assert_eq!(site.get(&format!("{url}{end}")).status, 405, "{end}");
+        let path = format!("{url}{end}");
+        site.get(&path).assert_page(405, &path);
     }
     let id = before["attachments"][0]["id"].as_str().unwrap();
-    for (end, back) in [
-        ("/archive".to_owned(), &url),
-        (format!("/attachments/{id}/remove"), &url),
+    for (end, header, sentence, button) in [
+        (
+            "/archive".to_owned(),
+            "Archive “10k”?",
+            "It disappears from searches and cannot be changed until you restore it. Its stock \
+             and history are kept.",
+            "Archive part",
+        ),
+        (
+            format!("/attachments/{id}/remove"),
+            "Remove “a.txt”?",
+            "The file is no longer attached to this part. To undo this you need the original file.",
+            "Remove file",
+        ),
     ] {
         let path = format!("{url}{end}");
-        let page = Page {
-            confirmation: true,
-            ..about(&path)
-        };
-        let page = site.get(&path).assert_page_with(200, page);
+        let page = site.get(&path).assert_page_with(200, confirmation(&path));
+        assert_eq!(page.texts("h1"), [header]);
+        assert_eq!(page.texts(".breadcrumbs li"), ["Parts", "10k", button]);
+        assert_eq!(page.texts(".sentence"), [sentence]);
+        assert_eq!(page.texts("main button"), [button]);
         assert_eq!(page.form("form[method=post]").action, path);
-        assert_eq!(page.attribute(".actions a.button", "href"), *back);
+        assert_eq!(page.attribute(".actions a.button", "href"), url);
         assert_eq!(page.texts(".actions a.button"), ["Cancel"]);
         assert!(
             !site
@@ -868,14 +1034,18 @@ fn a_part_is_archived_once() {
     let part = site.add_part(json!({}));
     let url = format!("/parts/{part}");
     let path = format!("{url}/archive");
-    let page = site.get(&path);
-    assert_eq!(page.texts("h1"), ["Archive “10k”?"]);
+    let page = site.get(&path).assert_page_with(200, confirmation(&path));
     let form = page.form("main form");
     let archived = format!("{url}?notice=archived");
     site.submit(&form).assert_leads_to(&archived);
     let revision = site.stored(&part)["revision"].clone();
     site.submit(&form).assert_leads_to(&archived);
     assert_eq!(site.stored(&part)["revision"], revision);
+    let page = site.get(&url).assert_page_with(200, crate::archived(&url));
+    assert_eq!(
+        page.texts(".empty-state")[..2],
+        ["No files yet.", "No offers yet."]
+    );
     assert_eq!(site.stored(&part)["archived"], true);
     site.assert_consistent();
 }
@@ -929,13 +1099,13 @@ fn a_file_is_added_handed_out_and_removed() {
     // Not through the address of another part.
     let stranger = site.add_part(json!({"name": "other"}));
     let wrong = href.replace(&part, &stranger);
-    assert_eq!(site.get(&wrong).status, 404);
+    site.get(&wrong).assert_page(404, &wrong);
     let remove = format!("{href}/remove");
     let page = site.get(&remove);
-    assert_eq!(page.texts("h1"), ["Remove “reel.png”?"]);
+    let page = page.assert_page_with(200, confirmation(&remove));
     let mut form = page.form("main form");
     form.action = wrong + "/remove";
-    assert_eq!(site.submit(&form).status, 404);
+    site.submit(&form).assert_page(404, &form.action);
     assert_ne!(site.stored(&part)["attachments"], Value::Null);
     form.action = remove;
     for _ in 0..2 {
@@ -943,7 +1113,7 @@ fn a_file_is_added_handed_out_and_removed() {
             .assert_leads_to(&format!("{url}?notice=removed"));
         assert_eq!(site.stored(&part)["attachments"], Value::Null);
     }
-    assert_eq!(site.get(&href).status, 404);
+    site.get(&href).assert_page(404, &href);
     site.assert_consistent();
 }
 
@@ -988,8 +1158,9 @@ fn a_file_that_cannot_be_added_leaves_the_form() {
 fn only_a_page_can_be_asked_for() {
     let site = Site::new();
     let part = site.add_part(json!({}));
-    let mut request = site.request(Method::DELETE, &format!("/parts/{part}"));
+    let url = format!("/parts/{part}");
+    let mut request = site.request(Method::DELETE, &url);
     *request.body_mut() = Body::empty();
-    assert_eq!(site.send(request).status, 405);
+    site.send(request).assert_page(405, &url);
     site.assert_consistent();
 }

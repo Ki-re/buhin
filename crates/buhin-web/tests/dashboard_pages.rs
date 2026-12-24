@@ -64,6 +64,17 @@ fn it_shows_the_newest_movements_with_their_unit_and_actor() {
         site.create("stock_remove", input);
     }
     let page = site.page("/");
+    assert_eq!(
+        page.texts("caption"),
+        ["Recent stock movements, newest first", "Active projects"]
+    );
+    let all = |at| {
+        let link = format!(".panel:nth-of-type({at}) .panel-header a");
+        (page.texts(&link).concat(), page.attribute(&link, "href"))
+    };
+    let link = |text: &str, href: &str| (text.to_owned(), href.to_owned());
+    assert_eq!(all(1), link("All movements", "/stock"));
+    assert_eq!(all(2), link("All projects", "/projects"));
     let changes = page.texts(".panel:first-of-type tbody tr");
     assert_eq!(changes.len(), 10);
     for (row, quantity) in changes.iter().zip((1..=10).rev()) {

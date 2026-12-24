@@ -427,3 +427,27 @@ fn stock_movements(part: &Part, movements: &[StockLogEntry]) -> Html {
     let all = link(&all, join(&[&"All movements of this part"]));
     panel("Stock movements", &[all], &[content])
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::ui::testing::text;
+
+    #[test]
+    fn a_listing_url_that_is_not_valid_is_text() {
+        for (url, expected) in [
+            ("https://example.com/1", "Example Parts on example.com"),
+            ("javascript:alert(1)", "Example Parts, javascript:alert(1)"),
+        ] {
+            let offer = json!({
+                "id": "0193f1c1-0000-7000-8000-000000000001", "supplier": "Example Parts",
+                "url": url, "currency": "USD", "pack_qty": 1, "moq": 1, "prices": [],
+                "notes": "", "retired": false,
+            });
+            let listing = listing(&serde_json::from_value(offer).unwrap());
+            assert_eq!(text(&sentence(listing), "p"), expected);
+        }
+    }
+}
