@@ -403,7 +403,7 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 the `testkit` feature; dev: `tempfile`, `proptest`.
 `buhin-cli`: `clap`, `serde`, `serde_json`.
 `buhin-web`: `axum`, `tokio`, `maud`, `getrandom`; dev: `scraper`
-(`default-features = false`), `cssparser`, `sha2`.
+(`default-features = false`, `errors`), `cssparser`, `sha2`.
 Anything else is a primitive request.
 
 ## 5. Operations
