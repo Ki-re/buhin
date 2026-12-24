@@ -35,7 +35,7 @@ text_enum! {
         Busy = "busy",
         /// The `.buhin` file is malformed or oversized.
         PackageInvalid = "package_invalid",
-        /// A path given by the caller could not be read or written.
+        /// A path given by the caller, or a file of the store, could not be read or written.
         Io = "io",
         /// The store cannot be used.
         Store = "store",
@@ -201,7 +201,7 @@ impl Error {
         Self::new(ErrorCode::PackageInvalid, message).with_detail("pointer", pointer)
     }
 
-    /// A path given by the caller could not be read or written.
+    /// A path given by the caller, or a file of the store, could not be read or written.
     pub fn io(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::Io, message)
     }

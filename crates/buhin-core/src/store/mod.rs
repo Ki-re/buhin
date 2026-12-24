@@ -168,6 +168,8 @@ fn retry_busy<T>(
         };
         match result {
             Err(error) if error.code() == ErrorCode::Busy && Instant::now() < deadline => {
+                #[cfg(test)]
+                before_retry::run();
                 // The hasher is seeded at random, so waiting processes spread out.
                 let random = RandomState::new().build_hasher().finish();
                 thread::sleep(Duration::from_millis(1 + random % longest_pause_ms));
@@ -250,10 +252,33 @@ impl<T: DeserializeOwned> FromSql for Json<T> {
     }
 }
 
+/// Lets a test end what an attempt failed on before the next attempt, without a second thread.
+#[cfg(test)]
+mod before_retry {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static ACTION: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// Calls `work` and runs `action` before its first retry, which there has to be.
+    pub(super) fn call<T>(action: impl FnOnce() + 'static, work: impl FnOnce() -> T) -> T {
+        ACTION.set(Some(Box::new(action)));
+        let result = work();
+        // Taken, so that what the action owns is dropped here and not when the thread ends.
+        assert!(ACTION.take().is_none(), "nothing was retried");
+        result
+    }
+
+    pub(super) fn run() {
+        if let Some(action) = ACTION.take() {
+            action();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
-
     use rusqlite::types::Type;
 
     use super::*;
@@ -306,17 +331,12 @@ mod tests {
 
         // Without a wait inside SQLite, only the retry in `begin` can get the lock.
         waiter.conn.busy_timeout(Duration::ZERO).unwrap();
-        let (locked, is_locked) = mpsc::channel();
-        thread::scope(|scope| {
-            scope.spawn(move || {
-                let lock = holder.begin(TransactionBehavior::Immediate).unwrap();
-                locked.send(()).unwrap();
-                thread::sleep(Duration::from_millis(300));
-                drop(lock);
-            });
-            is_locked.recv().unwrap();
-            waiter.begin(TransactionBehavior::Immediate).unwrap();
-        });
+        holder.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        before_retry::call(
+            move || holder.conn.execute_batch("ROLLBACK").unwrap(),
+            || waiter.begin(TransactionBehavior::Immediate),
+        )
+        .unwrap();
         assert_store_consistent(home.home());
     }
 
@@ -326,8 +346,17 @@ mod tests {
         let holder = Store::open(home.home()).unwrap();
         let waiter = Store::open(home.home()).unwrap();
         let lock = holder.begin(TransactionBehavior::Immediate).unwrap();
-        let start = Instant::now();
-        let error = retry_busy(&waiter.conn, Duration::from_millis(200), || {
+        let limit = Duration::from_millis(200);
+        let sqlite_waits =
+            || -> i64 { waiter.conn.pragma_query_one(None, "busy_timeout").unwrap() };
+        // Counted from the first attempt, so never before the deadline of `retry_busy`.
+        let mut end = None;
+        let mut is_last = false;
+        let error = retry_busy(&waiter.conn, limit, || {
+            assert!(!is_last, "retried after the limit");
+            let now = Instant::now();
+            is_last = now >= *end.get_or_insert(now + limit);
+            assert!(u128::try_from(sqlite_waits()).unwrap() <= limit.as_millis());
             Ok(Transaction::new_unchecked(
                 &waiter.conn,
                 TransactionBehavior::Immediate,
@@ -335,9 +364,7 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(error.code(), ErrorCode::Busy);
-        assert!(start.elapsed() < BUSY_TIMEOUT / 2);
-        let timeout: i64 = waiter.conn.pragma_query_one(None, "busy_timeout").unwrap();
-        assert_eq!(timeout, 10_000);
+        assert_eq!(sqlite_waits(), 10_000);
         drop(lock);
         assert_store_consistent(home.home());
     }
