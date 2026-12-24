@@ -82,6 +82,9 @@ fn the_same_listing_is_one_offer() {
         let part = add_part(&buhin, &format!("{first}"), 0);
         let created = set(&buhin, &part, first.clone());
         assert_eq!(created["created"], true, "{first}");
+        if first["sku"] == " " {
+            assert_eq!(created["offer"].get("sku"), None);
+        }
         for input in [first, again] {
             let updated = set(&buhin, &part, input.clone());
             assert_eq!(updated["created"], false, "{input}");
@@ -345,6 +348,27 @@ fn offer_set_rejects_what_breaks_a_rule() {
 }
 
 #[test]
+fn a_bad_price_is_told_what_to_send() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "a", 0);
+    for price in [
+        json!({"min_qty": 1}),
+        json!({"min_qty": 1, "pack_price": "1", "unit_price": "1"}),
+    ] {
+        let input = offer(&part, json!({"prices": [price]}));
+        let error = fails(&buhin, "offer_set", input, "invalid_input");
+        assert!(error.message().contains("exactly one of"), "{error}");
+        assert!(error.hint().unwrap().contains("Send `pack_price`"));
+    }
+    let price = json!({"min_qty": 1, "unit_price": "1000000000"});
+    let input = offer(&part, json!({"pack_qty": 2, "prices": [price]}));
+    let error = fails(&buhin, "offer_set", input, "invalid_input");
+    assert!(error.message().contains("at most 1000000000"), "{error}");
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn a_part_has_at_most_100_offers_with_the_retired_ones() {
     let home = TestHome::new();
     let buhin = home.open();
@@ -356,7 +380,7 @@ fn a_part_has_at_most_100_offers_with_the_retired_ones() {
         add(&buhin, &part, json!({"sku": sku.to_string()}));
     }
     let one_more = offer(&part, json!({"supplier": "Mouser"}));
-    rejects(&buhin, "offer_set", one_more, "offers");
+    rejects(&buhin, "offer_set", one_more, "part_id");
     assert_eq!(number(&home, SUPPLIERS), 1);
     assert_eq!(set(&buhin, &part, json!({"sku": "99"}))["created"], false);
     assert_eq!(set(&buhin, &part, json!({"sku": "0"}))["created"], false);
@@ -372,6 +396,8 @@ fn unknown_records_and_offers_of_other_parts_are_errors() {
     let other = add(&buhin, &add_part(&buhin, "b", 0), json!({}));
     for (op, kind, input) in [
         ("offer_set", "part", offer(UNKNOWN, json!({}))),
+        // Before the values are looked at.
+        ("offer_set", "part", offer(UNKNOWN, json!({"moq": 0}))),
         (
             "offer_set",
             "offer",
