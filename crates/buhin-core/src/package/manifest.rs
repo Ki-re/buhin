@@ -20,8 +20,19 @@ pub const FORMAT: &str = "buhin-package";
 /// The version of the format that is written, and the newest one that is read.
 pub const VERSION: u32 = 1;
 
-const MAX_PARTS: usize = 10_000;
+/// The most parts a package can have.
+pub(super) const MAX_PARTS: usize = 10_000;
 const MAX_BLOB_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+// What a value has to be. An error gives this text and nothing of the value itself.
+const TEXT: &str = "must be text";
+const WHOLE_NUMBER: &str = "must be a whole number, not negative and not too large";
+const NUMBER: &str = "must be a finite number, zero or more";
+const ID: &str = "must be a UUID in lowercase with hyphens";
+const TIME: &str = "must be an RFC 3339 date and time such as 2026-12-24T10:00:00.000Z";
+const CURRENCY: &str = "must be three capital letters such as USD";
+const AMOUNT: &str = "must be an amount such as \"0.0021\": from 0 to 1000000000, with at most six digits after the decimal point";
+const EXTRA: &str = "must be a JSON object nested at most 32 levels deep";
 
 /// The contents of `manifest.json`. To read one, open the package.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -197,7 +208,14 @@ pub fn privacy_warnings(manifest: &Manifest) -> Vec<String> {
     let parts = &manifest.parts;
     let with_text = parts
         .iter()
-        .filter(|part| !part.notes.is_empty() || !part.extra.is_empty())
+        .filter(|part| {
+            let offers = part.offers.iter().map(|offer| &offer.notes);
+            let attachments = part.attachments.iter().map(|file| &file.notes);
+            let mut notes = offers
+                .chain(attachments)
+                .chain([&part.notes, &part.dimensions.notes]);
+            !part.extra.is_empty() || notes.any(|notes| !notes.is_empty())
+        })
         .count();
     let with_query = parts
         .iter()
@@ -237,15 +255,15 @@ pub(super) struct BlobRef {
 }
 
 /// Reads and validates `manifest.json`. Every error is `package_invalid` with a pointer.
-pub(super) fn parse(bytes: &[u8]) -> Result<Parsed> {
+pub(super) fn parse(bytes: &[u8], max_parts: usize) -> Result<Parsed> {
     let document = Json::document(bytes)?;
     let [format, version, package, parts] =
         document.fields(["format", "version", "package", "parts"])?;
     // Before anything else is looked at: another version can look different everywhere.
-    if format.parse::<String>()? != FORMAT {
+    if format.parse::<String>(TEXT)? != FORMAT {
         return Err(format.invalid("must be \"buhin-package\""));
     }
-    match version.parse::<u64>()? {
+    match version.parse::<u64>(WHOLE_NUMBER)? {
         1 => {}
         0 => return Err(version.invalid("must be 1")),
         _ => {
@@ -258,7 +276,8 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Parsed> {
     let mut parser = Parser::default();
     let package = package_info(&package)?;
     parts.require()?;
-    let parts = parts.list(part_count, |part| parser.part(part))?;
+    limit_parts(&parts, max_parts)?;
+    let parts = parts.list(|_, _| Ok(()), |part| parser.part(part))?;
     Ok(Parsed {
         manifest: Manifest {
             format: FORMAT.to_owned(),
@@ -321,15 +340,15 @@ impl Parser {
             "stock",
         ])?;
 
-        let part_id = id.parse()?;
+        let part_id = id.parse(ID)?;
         unique(&id, self.part_ids.insert(part_id), "part id")?;
 
-        let mut category_id: String = category.parse()?;
+        let mut category_id: String = category.parse(TEXT)?;
         if catalog::find_category(&category_id).is_none() {
             category_id = "other".to_owned();
             self.warn(&category, "is not a known category and became `other`");
         }
-        let unit: String = stock_unit.parse()?;
+        let unit: String = stock_unit.parse(TEXT)?;
         if !catalog::is_stock_unit(&unit) {
             let units = catalog::STOCK_UNITS.join(", ");
             return Err(stock_unit.invalid(&format!("must be one of {units}")));
@@ -405,10 +424,10 @@ impl Parser {
             "checked_at",
         ])?;
 
-        let offer_id = id.parse()?;
+        let offer_id = id.parse(ID)?;
         unique(&id, self.offer_ids.insert(offer_id), "offer id")?;
 
-        let listing: Option<String> = url.parse_or_default()?;
+        let listing: Option<String> = url.parse_or_default(TEXT)?;
         if let Some(listing) = &listing {
             url.check(|pointer| validate::url(pointer, listing))?;
         }
@@ -420,7 +439,7 @@ impl Parser {
             unique(&min_qty, quantities.insert(quantity), "min_qty")?;
             Ok(ManifestPrice {
                 min_qty: quantity,
-                pack_price: pack_price.parse()?,
+                pack_price: pack_price.parse(AMOUNT)?,
             })
         })?;
 
@@ -429,12 +448,12 @@ impl Parser {
             supplier: text(&supplier, validate::name)?,
             sku: optional_line(&sku)?,
             url: listing,
-            currency: currency.parse()?,
+            currency: currency.parse(CURRENCY)?,
             pack_qty: quantity(&pack_qty, validate::quantity)?,
             moq: quantity(&moq, validate::quantity)?,
             prices,
             notes: long_text(&notes)?,
-            checked_at: checked_at.parse_or_default()?,
+            checked_at: checked_at.parse_or_default(TIME)?,
         })
     }
 
@@ -453,14 +472,14 @@ impl Parser {
             "notes",
         ])?;
 
-        let attachment_id = id.parse()?;
+        let attachment_id = id.parse(ID)?;
         unique(
             &id,
             self.attachment_ids.insert(attachment_id),
             "attachment id",
         )?;
 
-        let file: String = filename.parse()?;
+        let file: String = filename.parse(TEXT)?;
         unique(
             &filename,
             !has_filename(filenames.iter(), &file),
@@ -477,14 +496,14 @@ impl Parser {
             );
         }
 
-        let bytes: u64 = size.parse()?;
+        let bytes: u64 = size.parse(WHOLE_NUMBER)?;
         size.check(|pointer| validate::file_size(pointer, bytes))?;
         let hash = text(&sha256, validate::sha256)?;
         self.add_blob(json, &size, bytes, &hash)?;
 
         Ok(ManifestAttachment {
             id: attachment_id,
-            kind: kind.parse()?,
+            kind: read_kind(&kind)?,
             filename: file,
             media_type: media,
             size: bytes,
@@ -529,12 +548,20 @@ fn package_info(json: &Json) -> Result<PackageInfo> {
     ])?;
     Ok(PackageInfo {
         // The ids share one text form, and there is no type for this one.
-        id: id.parse::<PartId>()?.to_string(),
+        id: id.parse::<PartId>(ID)?.to_string(),
         name: text(&name, validate::name)?,
         description: long_text(&description)?,
         author: line(&author)?,
-        created_at: created_at.parse()?,
+        created_at: created_at.parse(TIME)?,
         generator: line(&generator)?,
+    })
+}
+
+fn read_kind(json: &Json) -> Result<AttachmentKind> {
+    let name: String = json.parse(TEXT)?;
+    AttachmentKind::from_name(&name).ok_or_else(|| {
+        let names: Vec<_> = AttachmentKind::ALL.iter().map(|k| k.as_str()).collect();
+        json.invalid(&format!("must be one of {}", names.join(", ")))
     })
 }
 
@@ -580,7 +607,7 @@ fn read_dimensions(json: &Json) -> Result<Dimensions> {
         height_mm: optional_measure(&height_mm)?,
         diameter_mm: optional_measure(&diameter_mm)?,
         pin_pitch_mm: optional_measure(&pin_pitch_mm)?,
-        pin_count: pin_count.parse_or_default()?,
+        pin_count: pin_count.parse_or_default(WHOLE_NUMBER)?,
         row_spacing_mm: optional_measure(&row_spacing_mm)?,
         weight_g: optional_measure(&weight_g)?,
         mounting_holes: mounting_holes.list(validate::mounting_hole_count, |hole| {
@@ -603,7 +630,7 @@ fn optional_measure(json: &Json) -> Result<Option<f64>> {
 }
 
 fn measure(json: &Json) -> Result<f64> {
-    let value = json.parse()?;
+    let value = json.parse(NUMBER)?;
     json.check(|pointer| validate::measure(pointer, value))?;
     Ok(value)
 }
@@ -612,10 +639,22 @@ fn read_params(json: &Json) -> Result<BTreeMap<String, String>> {
     let mut params = BTreeMap::new();
     json.entries(|key, value| {
         json.check(|pointer| validate::param_count(pointer, params.len() + 1))?;
-        let value = json.entry(&key, value);
-        value.check(|pointer| validate::param_key(pointer, &key))?;
-        let text = text(&value, validate::param_text)?;
-        unique(&value, params.insert(key, text).is_none(), "key")
+        if validate::param_key(json.pointer(), &key).is_err() {
+            return Err(json.invalid("has a key that is not a lowercase letter followed by at most 63 lowercase letters, digits and underscores"));
+        }
+        // A pointer repeats only keys of the dictionary: any other can be written as an instruction.
+        let known = catalog::resolve_param(&key).map(|_| json.entry(&key, value));
+        let text = match &known {
+            Some(value) => text(value, validate::param_text)?,
+            None => serde_json::from_str::<String>(value)
+                .ok()
+                .filter(|text| validate::param_text(json.pointer(), text).is_ok())
+                .ok_or_else(|| {
+                    json.invalid("has a key with a value that is not text of at most 200 characters")
+                })?,
+        };
+        let is_new = params.insert(key, text).is_none();
+        unique(known.as_ref().unwrap_or(json), is_new, "key")
     })?;
     Ok(params)
 }
@@ -626,7 +665,7 @@ fn read_extra(json: &Json) -> Result<Extra> {
     if count_values(json.text()) > validate::MAX_EXTRA_BYTES {
         return Err(json.invalid("must be at most 64 KiB of JSON"));
     }
-    let extra = json.parse_or_default()?;
+    let extra = json.parse_or_default(EXTRA)?;
     json.check(|pointer| validate::extra(pointer, &extra))?;
     Ok(Extra::from(extra))
 }
@@ -733,7 +772,7 @@ fn unique(json: &Json, is_new: bool, what: &str) -> Result<()> {
 }
 
 fn text(json: &Json, rule: fn(&str, &str) -> Result<()>) -> Result<String> {
-    let text: String = json.parse()?;
+    let text: String = json.parse(TEXT)?;
     json.check(|pointer| rule(pointer, &text))?;
     Ok(text)
 }
@@ -743,7 +782,7 @@ fn line(json: &Json) -> Result<String> {
 }
 
 fn optional_line(json: &Json) -> Result<Option<String>> {
-    let text: Option<String> = json.parse_or_default()?;
+    let text: Option<String> = json.parse_or_default(TEXT)?;
     if let Some(text) = &text {
         json.check(|pointer| validate::line(pointer, text))?;
     }
@@ -751,13 +790,13 @@ fn optional_line(json: &Json) -> Result<Option<String>> {
 }
 
 fn long_text(json: &Json) -> Result<String> {
-    let text: String = json.parse_or_default()?;
+    let text: String = json.parse_or_default(TEXT)?;
     json.check(|pointer| validate::long_text(pointer, &text))?;
     Ok(text)
 }
 
 fn quantity(json: &Json, rule: fn(&str, i64) -> Result<()>) -> Result<i64> {
-    let quantity = json.parse()?;
+    let quantity = json.parse(WHOLE_NUMBER)?;
     json.check(|pointer| rule(pointer, quantity))?;
     Ok(quantity)
 }
@@ -765,17 +804,29 @@ fn quantity(json: &Json, rule: fn(&str, i64) -> Result<()>) -> Result<i64> {
 fn read_tags(json: &Json) -> Result<Vec<String>> {
     // `validate` counts tags only together with their texts.
     let limit = |field: &str, count| validate::tags(field, &vec![String::new(); count]);
-    let tags = json.list(limit, Json::parse)?;
+    let tags = json.list(limit, |tag| tag.parse(TEXT))?;
     json.check(|pointer| validate::tags(pointer, &tags))?;
     Ok(tags)
 }
 
-fn part_count(field: &str, count: usize) -> Result<()> {
-    if count <= MAX_PARTS {
-        return Ok(());
-    }
-    Err(Error::invalid_input(
-        field,
-        format!("`{field}` must have at most {MAX_PARTS} entries"),
-    ))
+/// Counts the parts before any of them is validated.
+fn limit_parts(parts: &Json, max: usize) -> Result<()> {
+    let mut count = 0;
+    parts.list(
+        |_, _| Ok(()),
+        |_| {
+            count += 1;
+            if count <= max {
+                return Ok(());
+            }
+            let rule = format!("must have at most {max} entries");
+            Err(over_limit(parts.invalid(&rule), "max_package_parts", max))
+        },
+    )?;
+    Ok(())
+}
+
+/// Names the field of `ReadLimits` that was exceeded, and its value.
+pub(super) fn over_limit(error: Error, limit: &str, max: impl Serialize) -> Error {
+    error.with_detail("limit", limit).with_detail("max", max)
 }

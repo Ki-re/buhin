@@ -190,6 +190,8 @@ pub(crate) fn retry_transient<T>(mut access: impl FnMut() -> io::Result<T>) -> i
     loop {
         match access() {
             Err(error) if is_transient(&error) && attempt < ACCESS_ATTEMPTS => {
+                #[cfg(test)]
+                super::before_retry::run();
                 thread::sleep(Duration::from_millis(10 * attempt));
                 attempt += 1;
             }
@@ -259,6 +261,8 @@ mod tests {
     fn a_blob_denied_for_a_moment_is_waited_for() {
         use std::os::windows::fs::OpenOptionsExt;
 
+        use crate::store::before_retry;
+
         let home = TestHome::new();
         let buhin = home.open();
         let blobs = buhin.env().blobs();
@@ -268,13 +272,7 @@ mod tests {
             .share_mode(0)
             .open(home.home().blob(&hash).unwrap())
             .unwrap();
-        thread::scope(|scope| {
-            scope.spawn(|| {
-                thread::sleep(Duration::from_millis(50));
-                drop(exclusive);
-            });
-            blobs.open(&hash).unwrap();
-        });
+        before_retry::call(move || drop(exclusive), || blobs.open(&hash)).unwrap();
         assert_store_consistent(home.home());
     }
 

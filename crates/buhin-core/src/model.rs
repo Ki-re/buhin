@@ -275,8 +275,10 @@ pub struct MountingHole {
 
 fn measure<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
     let value = f64::deserialize(deserializer)?;
-    // The deserializer does not know the field; its caller reports the path.
-    validate::measure("measure", value).map_err(D::Error::custom)?;
+    // The deserializer does not know the field, so the message names none; its caller reports the
+    // path.
+    validate::measure("", value)
+        .map_err(|_| D::Error::custom("a measure must be a finite number, zero or more"))?;
     Ok(value)
 }
 
@@ -646,7 +648,9 @@ mod tests {
             (f64::INFINITY, false),
         ] {
             let deserializer: F64Deserializer<ValueError> = value.into_deserializer();
-            assert_eq!(measure(deserializer).is_ok(), valid, "{value}");
+            let error = measure(deserializer).err().map(|error| error.to_string());
+            let expected = (!valid).then_some("a measure must be a finite number, zero or more");
+            assert_eq!(error.as_deref(), expected, "{value}");
         }
     }
 

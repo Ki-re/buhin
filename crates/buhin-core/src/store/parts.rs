@@ -18,8 +18,8 @@ use crate::money::{Currency, Money};
 use crate::normalize::{mfr_key, mpn_key, name_key, package_key};
 use crate::op::Tx;
 
-/// The descriptive fields of a part to be inserted, already validated.
-#[derive(Debug, Clone)]
+/// The descriptive fields of a part to be written, already validated.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NewPart {
     pub(crate) name: String,
     pub(crate) category: String,
@@ -54,9 +54,18 @@ impl NewPart {
     }
 }
 
+/// An optional text as it is stored: a blank one is unknown.
+pub(crate) fn known(text: &Option<String>) -> Option<String> {
+    text.clone().filter(|text| !text.trim().is_empty())
+}
+
+/// The value of the identity parameter of the category (SPEC R8.5).
+pub(crate) fn identity_value(category: &str, params: &BTreeMap<String, ParamValue>) -> Option<f64> {
+    params.get(find_category(category)?.identity_param?)?.num
+}
+
 /// Inserts a part without stock. The caller has checked its keys and reindexes it afterwards.
 pub(crate) fn insert_part(tx: &Tx<'_>, id: PartId, part: &NewPart) -> Result<()> {
-    let known = |text: &'_ Option<String>| text.clone().filter(|text| !text.trim().is_empty());
     let keys = part.keys();
     tx.conn()
         .prepare_cached(
@@ -85,6 +94,59 @@ pub(crate) fn insert_part(tx: &Tx<'_>, id: PartId, part: &NewPart) -> Result<()>
             part.notes,
             tx.now(),
         ])?;
+    Ok(())
+}
+
+/// Replaces the descriptive fields of a part and counts the revision up. The stock unit stays.
+/// The caller has checked its keys and reindexes it afterwards.
+pub(crate) fn update_part(tx: &Tx<'_>, id: PartId, part: &NewPart) -> Result<()> {
+    let keys = part.keys();
+    tx.conn()
+        .prepare_cached(
+            "UPDATE parts SET name = ?2, name_key = ?3, category = ?4, description = ?5,
+               manufacturer = ?6, mpn = ?7, mfr_key = ?8, mpn_key = ?9, package = ?10,
+               location = ?11, tags = ?12, dimensions = ?13, extra = ?14, notes = ?15,
+               revision = revision + 1, updated_at = ?16
+             WHERE id = ?1",
+        )?
+        .execute(params![
+            id,
+            part.name,
+            keys.name_key,
+            part.category,
+            part.description,
+            known(&part.manufacturer),
+            known(&part.mpn),
+            keys.mfr_key,
+            keys.mpn_key,
+            known(&part.package),
+            known(&part.location),
+            Json(&part.tags),
+            Json(&part.dimensions),
+            Json(&part.extra),
+            part.notes,
+            tx.now(),
+        ])?;
+    Ok(())
+}
+
+/// Replaces the parameters of a part. The caller reindexes it afterwards.
+pub(crate) fn write_params(
+    tx: &Tx<'_>,
+    id: PartId,
+    params: &BTreeMap<String, ParamValue>,
+) -> Result<()> {
+    tx.conn()
+        .prepare_cached("DELETE FROM part_params WHERE part_id = ?1")?
+        .execute([id])?;
+    let mut insert = tx.conn().prepare_cached(
+        "INSERT INTO part_params (part_id, key, text, num, unit) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    for (key, ParamValue { text, num, unit }) in params {
+        // A number without a unit has the empty one.
+        let unit = num.map(|_| unit.as_deref().unwrap_or_default());
+        insert.execute(params![id, key, text, num, unit])?;
+    }
     Ok(())
 }
 

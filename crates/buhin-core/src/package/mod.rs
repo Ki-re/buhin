@@ -3,6 +3,7 @@
 //! A package comes from strangers. [`Package::open`] is the only way to read a manifest.
 
 pub(crate) mod blob;
+mod end;
 mod json;
 mod manifest;
 mod reader;
@@ -15,7 +16,7 @@ pub use manifest::{
     Extra, FORMAT, Manifest, ManifestAttachment, ManifestOffer, ManifestPart, ManifestPrice,
     ManifestStock, PackageInfo, VERSION, privacy_warnings,
 };
-pub use reader::{Blobs, Package};
+pub use reader::{Blobs, Package, ReadLimits};
 pub use writer::write_package;
 
 const MANIFEST_ENTRY: &str = "manifest.json";
