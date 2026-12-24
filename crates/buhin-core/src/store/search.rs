@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use rusqlite::params_from_iter;
+use rusqlite::types::Value;
 
 use super::parts::load_part;
 use crate::error::Result;
@@ -10,6 +11,7 @@ use crate::id::PartId;
 use crate::model::Part;
 use crate::normalize::name_key;
 use crate::op::Tx;
+use crate::params::ParamMatch;
 
 /// The index holds sequences of three characters, so shorter terms need `LIKE`.
 const MIN_MATCH_CHARS: usize = 3;
@@ -46,14 +48,12 @@ pub(crate) fn reindex_part(tx: &Tx<'_>, part_id: PartId) -> Result<()> {
     Ok(())
 }
 
-/// The parts that match any term of `query`, best first.
+/// The subqueries that find the terms of a text query, and their parameters.
 ///
-/// The caller has checked the query with `validate::search_query`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the part_search operation will use it")
-)]
-pub(crate) fn rank_parts(tx: &Tx<'_>, query: &str) -> Result<Vec<PartId>> {
+/// The text gives `(seq, score)` once per term and matching row of a table named `parts_fts`; a
+/// lower score is better. It has bare `?` placeholders. A query without terms is `None`: it
+/// filters nothing. The caller has checked the query with `validate::search_query`.
+pub fn hits_sql(query: &str) -> Option<(String, Vec<String>)> {
     let mut seen = HashSet::new();
     let (selects, patterns): (Vec<&str>, Vec<String>) = query
         // SQLite ends a text at NUL, so it cannot be part of a term.
@@ -61,20 +61,140 @@ pub(crate) fn rank_parts(tx: &Tx<'_>, query: &str) -> Result<Vec<PartId>> {
         .filter(|term| !term.is_empty() && seen.insert(name_key(term)))
         .map(term_query)
         .unzip();
-    if selects.is_empty() {
-        return Ok(Vec::new());
-    }
-    let sql = format!(
-        "SELECT parts.id FROM ({}) hits JOIN parts ON parts.seq = hits.seq
-         GROUP BY parts.seq ORDER BY count(*) DESC, sum(hits.score), parts.seq",
-        selects.join(" UNION ALL ")
-    );
+    (!selects.is_empty()).then(|| (selects.join(" UNION ALL "), patterns))
+}
+
+/// What a part must have besides the text; the default leaves out archived parts only.
+///
+/// The keys are computed with `normalize`.
+#[derive(Debug, Default)]
+pub(crate) struct PartFilter {
+    pub(crate) category: Option<String>,
+    /// The part has all of them, compared by `name_key`.
+    pub(crate) tags: Vec<String>,
+    pub(crate) in_stock: Option<bool>,
+    /// By canonical key.
+    pub(crate) params: Vec<(String, ParamMatch)>,
+    pub(crate) mpn_key: Option<String>,
+    /// One offer that is not retired has all three.
+    pub(crate) supplier_key: Option<String>,
+    pub(crate) sku_key: Option<String>,
+    pub(crate) url_key: Option<String>,
+    pub(crate) include_archived: bool,
+}
+
+/// All parts that match any term of `query` and the whole filter, best first; without a term by
+/// name, then oldest first.
+pub(crate) fn find_parts(tx: &Tx<'_>, query: &str, filter: &PartFilter) -> Result<Vec<PartId>> {
+    // The placeholders are bound in the order of the text: first the hits, then the conditions.
+    let (from, order, mut values) = match hits_sql(query) {
+        Some((hits, patterns)) => (
+            format!(
+                "(SELECT seq, count(*) AS terms, sum(score) AS score
+                  FROM ({hits}) GROUP BY seq) h JOIN parts ON parts.seq = h.seq"
+            ),
+            "h.terms DESC, h.score, parts.seq",
+            patterns.into_iter().map(Value::from).collect(),
+        ),
+        None => ("parts".to_owned(), "parts.name_key, parts.seq", Vec::new()),
+    };
+    let conditions = conditions(tx, filter, &mut values)?;
+    let sql = format!("SELECT parts.id FROM {from} WHERE {conditions} ORDER BY {order}");
     let parts = tx
         .conn()
         .prepare(&sql)?
-        .query_map(params_from_iter(patterns), |row| row.get(0))?
+        .query_map(params_from_iter(values), |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(parts)
+}
+
+/// The filter as SQL over `parts`; its values go to the end of `values`.
+fn conditions(tx: &Tx<'_>, filter: &PartFilter, values: &mut Vec<Value>) -> Result<String> {
+    let mut all = vec!["TRUE".to_owned()];
+    if !filter.include_archived {
+        all.push("parts.archived_at IS NULL".to_owned());
+    }
+    if let Some(in_stock) = filter.in_stock {
+        let comparison = if in_stock { ">" } else { "=" };
+        all.push(format!("parts.on_hand {comparison} 0"));
+    }
+    for (column, value) in [("category", &filter.category), ("mpn_key", &filter.mpn_key)] {
+        if let Some(value) = value {
+            all.push(format!("parts.{column} = ?"));
+            values.push(value.clone().into());
+        }
+    }
+    for tag in &filter.tags {
+        let tags = "SELECT DISTINCT tag.value FROM parts, json_each(parts.tags) tag";
+        values.push(spellings(tx, tags, [], tag)?);
+        all.push(
+            "EXISTS (SELECT 1 FROM json_each(parts.tags) tag
+                     WHERE tag.value IN (SELECT value FROM json_each(?)))"
+                .to_owned(),
+        );
+    }
+    for (key, wanted) in &filter.params {
+        values.push(key.clone().into());
+        // Not a correlated EXISTS: the planner answers a range by walking all parts in it, once
+        // for every part.
+        let mut condition = "parts.id IN (SELECT part_id FROM part_params WHERE key = ?".to_owned();
+        match wanted {
+            ParamMatch::Text(text) => {
+                let texts = "SELECT DISTINCT text FROM part_params WHERE key = ?";
+                values.push(spellings(tx, texts, [key], text)?);
+                condition.push_str(" AND text IN (SELECT value FROM json_each(?))");
+            }
+            ParamMatch::Number { min, max } => {
+                for (comparison, end) in [(">=", min), ("<=", max)] {
+                    if let Some(end) = end {
+                        condition.push_str(&format!(" AND num {comparison} ?"));
+                        values.push((*end).into());
+                    }
+                }
+            }
+        }
+        all.push(condition + ")");
+    }
+    let mut offer = String::new();
+    for (column, key) in [
+        ("s.name_key", &filter.supplier_key),
+        ("o.sku_key", &filter.sku_key),
+        ("o.url_key", &filter.url_key),
+    ] {
+        if let Some(key) = key {
+            offer.push_str(&format!(" AND {column} = ?"));
+            values.push(key.clone().into());
+        }
+    }
+    if !offer.is_empty() {
+        all.push(format!(
+            "EXISTS (SELECT 1 FROM offers o JOIN suppliers s ON s.id = o.supplier_id
+                     WHERE o.part_id = parts.id AND o.retired_at IS NULL{offer})"
+        ));
+    }
+    Ok(all.join(" AND "))
+}
+
+/// The stored texts that have the same `name_key` as `wanted`, as a JSON list.
+///
+/// They are compared here because SQLite folds the case of ASCII letters only.
+fn spellings(
+    tx: &Tx<'_>,
+    stored: &str,
+    params: impl rusqlite::Params,
+    wanted: &str,
+) -> Result<Value> {
+    let wanted = name_key(wanted);
+    let mut statement = tx.conn().prepare_cached(stored)?;
+    let mut rows = statement.query(params)?;
+    let mut same = Vec::new();
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(0)?;
+        if name_key(&text) == wanted {
+            same.push(text);
+        }
+    }
+    Ok(serde_json::Value::from(same).to_string().into())
 }
 
 /// The subquery that finds one term, and its parameter.
@@ -106,6 +226,10 @@ mod tests {
         TestHome, add_offer, add_param, add_part, assert_store_consistent, with_tx,
     };
 
+    fn find(tx: &Tx<'_>, query: &str) -> Vec<PartId> {
+        find_parts(tx, query, &PartFilter::default()).unwrap()
+    }
+
     /// Runs a query on parts with these names and gives the names it finds.
     fn search(names: &[&str], queries: &[(&str, &[&str])]) {
         let home = TestHome::new();
@@ -114,8 +238,7 @@ mod tests {
                 add_part(tx, name);
             }
             for (query, expected) in queries {
-                let found: Vec<String> = rank_parts(tx, query)
-                    .unwrap()
+                let found: Vec<String> = find(tx, query)
                     .into_iter()
                     .map(|id| load_part(tx, id).unwrap().name)
                     .collect();
@@ -175,10 +298,10 @@ mod tests {
             tx.conn()
                 .execute("UPDATE parts SET name = 'buzzer'", [])
                 .unwrap();
-            assert_eq!(rank_parts(tx, "relay").unwrap(), [id]);
+            assert_eq!(find(tx, "relay"), [id]);
             reindex_part(tx, id).unwrap();
-            assert_eq!(rank_parts(tx, "relay").unwrap(), []);
-            assert_eq!(rank_parts(tx, "buzzer").unwrap(), [id]);
+            assert_eq!(find(tx, "relay"), []);
+            assert_eq!(find(tx, "buzzer"), [id]);
             let rows: i64 = tx
                 .conn()
                 .query_row("SELECT count(*) FROM parts_fts", [], |row| row.get(0))
@@ -263,14 +386,23 @@ mod tests {
     }
 
     #[test]
-    fn repeated_and_blank_terms_do_not_count() {
+    fn a_query_without_terms_is_no_query() {
+        for query in ["", " ", " \t\n\0 "] {
+            assert_eq!(hits_sql(query), None, "{query:?}");
+        }
+        let (sql, patterns) = hits_sql("5V relay\0RELAY 5v").unwrap();
+        assert_eq!(sql.matches("SELECT").count(), 2);
+        assert_eq!(patterns, ["%5V%", "\"relay\""]);
+        search(&["b", "a"], &[(" \0", &["a", "b"])]);
+    }
+
+    #[test]
+    fn repeated_terms_do_not_count() {
         search(
             &["relay socket", "relay"],
             &[
                 // Counted twice, `relay` would tie with `relay socket` and rank first.
                 ("relay RELAY socket", &["relay socket", "relay"]),
-                ("", &[]),
-                (" \t\n\0 ", &[]),
             ],
         );
     }

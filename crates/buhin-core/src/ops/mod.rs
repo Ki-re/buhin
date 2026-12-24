@@ -14,6 +14,7 @@ pub mod store;
 static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
     Registry::new(vec![
         Operation::of::<catalog::CatalogDescribe>(),
+        Operation::of::<parts::PartSearch>(),
         Operation::of::<parts::PartGet>(),
         Operation::of::<parts::PartCreate>(),
         Operation::of::<parts::PartUpdate>(),
