@@ -1,0 +1,154 @@
+:root {
+  color-scheme: light dark;
+
+  /* Backgrounds */
+  --color-bg: #F6F6F7;
+  --color-surface: #FFFFFF;
+  --color-subtle: #ECEDF0;
+  --color-pressed: #DEE0E5;
+  --color-selected: #FBE8C8;
+
+  /* Text and links */
+  --color-text: #15171C;
+  --color-text-muted: #4F5460;
+  --color-link: #1D57B0;
+  --color-link-hover: #143F82;
+
+  /* Lines */
+  --color-divider: #D5D7DD;
+  --color-control-border: #737884;
+
+  /* Accent: a fill under dark text, never a text colour */
+  --color-accent: #F2A63B;
+  --color-accent-hover: #E39525;
+  --color-accent-active: #D08414;
+  --color-accent-text: #15171C;
+  --color-accent-border: #8A5609;
+
+  /* Status */
+  --color-danger: #A8201A;
+  --color-danger-bg: #FCEBE9;
+  --color-danger-fill: #B3261E;
+  --color-danger-fill-hover: #961C15;
+  --color-danger-fill-active: #7D150F;
+  --color-danger-fill-text: #FFFFFF;
+  --color-warning: #6E4E00;
+  --color-warning-bg: #FFF3D1;
+  --color-success: #1B6338;
+  --color-success-bg: #E5F4EA;
+  --color-info: #1D57B0;
+  --color-info-bg: #E8F0FC;
+
+  /* Focus, selection */
+  --color-focus: #1D57B0;
+  --color-selection: #FFD591;
+
+  /* Typography: weight, size / line height, family */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  --text-title: 600 1.375rem/1.75rem var(--font-sans);
+  --text-heading: 600 1rem/1.5rem var(--font-sans);
+  --text-body: 400 0.875rem/1.25rem var(--font-sans);
+  --text-strong: 600 0.875rem/1.25rem var(--font-sans);
+  --text-small: 400 0.8125rem/1.25rem var(--font-sans);
+  --text-code: 400 0.8125rem/1.25rem var(--font-mono);
+  --text-stat: 600 1.5rem/2rem var(--font-sans);
+
+  /* Spacing */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+
+  /* Sizes */
+  --size-control: 2rem;
+  --size-control-small: 1.5rem;
+  --size-target-min: 1.5rem;
+  --size-check: 1.125rem;
+  --size-page: 80rem;
+  --size-prose: 44rem;
+  --size-aside: 22rem;
+  --size-field-short: 10rem;
+  --size-textarea: 6rem;
+  --size-term: 12rem;
+  --size-stat: 10rem;
+  --size-cell: 24rem;
+  --size-cell-min: 6rem;
+  --size-preview: 10rem;
+  --size-logo: 1.75rem;
+  --size-hidden: 1px;
+
+  /* Borders, radii */
+  --border-width: 1px;
+  --border-width-strong: 3px;
+  --radius-control: 0.25rem;
+  --radius-panel: 0.375rem;
+
+  /* Focus ring */
+  --focus-width: 2px;
+  --focus-offset: 2px;
+
+  /* Layers */
+  --layer-skip-link: 1;
+
+  /* Motion */
+  --duration-state: 120ms;
+  --duration-loading-delay: 300ms;
+  --easing-state: ease-out;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: #15171C;
+    --color-surface: #1E2128;
+    --color-subtle: #2A2E37;
+    --color-pressed: #373C47;
+    --color-selected: #46371F;
+    --color-text: #F4EFE6;
+    --color-text-muted: #B9BBC2;
+    --color-link: #9CC2FA;
+    --color-link-hover: #C6DCFD;
+    --color-divider: #3A3F4B;
+    --color-control-border: #8A909D;
+    --color-accent: #F2A63B;
+    --color-accent-hover: #F6B95F;
+    --color-accent-active: #D9902A;
+    --color-accent-text: #15171C;
+    --color-accent-border: #F2A63B;
+    --color-danger: #FFB0A8;
+    --color-danger-bg: #44201D;
+    --color-danger-fill: #F28B82;
+    --color-danger-fill-hover: #F6A8A1;
+    --color-danger-fill-active: #DD766D;
+    --color-danger-fill-text: #15171C;
+    --color-warning: #F5D37A;
+    --color-warning-bg: #3D3214;
+    --color-success: #93D9AC;
+    --color-success-bg: #1B3826;
+    --color-info: #9CC2FA;
+    --color-info-bg: #1D3050;
+    --color-focus: #9CC2FA;
+    --color-selection: #6B4A14;
+  }
+}
+
+@media (width < 48rem) {
+  :root {
+    --text-body: 400 1rem/1.5rem var(--font-sans);
+    --text-strong: 600 1rem/1.5rem var(--font-sans);
+    --text-small: 400 0.875rem/1.25rem var(--font-sans);
+    --text-code: 400 1rem/1.5rem var(--font-mono);
+    --size-control: 2.75rem;
+    --size-control-small: 2.75rem;
+    --size-check: 1.5rem;
+    --size-target-min: 2.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-state: 0ms;
+  }
+}
