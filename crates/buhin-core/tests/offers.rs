@@ -670,7 +670,7 @@ fn suppliers_are_created_by_their_first_use() {
     let home = TestHome::new();
     let buhin = home.open();
     let list = || call(&buhin, "supplier_list", json!({})).unwrap();
-    assert_eq!(list(), json!({"total": 0}));
+    assert_eq!(list(), json!({"items": [], "total": 0}));
     let (a, b) = (add_part(&buhin, "a", 0), add_part(&buhin, "b", 0));
     let first = add(&buhin, &a, json!({"supplier": "Mouser  Inc"}));
     let second = add(&buhin, &b, json!({"supplier": " mouser inc "}));
@@ -721,7 +721,7 @@ fn suppliers_are_listed_by_name_in_pages() {
         (json!({"query": "gamma"}), 0, &[]),
     ] {
         let output = call(&buhin, "supplier_list", input.clone()).unwrap();
-        let items = output["items"].as_array().into_iter().flatten();
+        let items = output["items"].as_array().unwrap().iter();
         let found: Vec<&str> = items.map(|item| item["name"].as_str().unwrap()).collect();
         assert_eq!(found, names, "{input}");
         assert_eq!(output["total"], total, "{input}");

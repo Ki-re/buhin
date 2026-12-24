@@ -12,7 +12,7 @@ use crate::model::Offer;
 use crate::money::{Currency, Money};
 use crate::normalize;
 use crate::op::{Idempotency, Op, OpKind, Paths, Tx};
-use crate::store::ledger::writable_stock;
+use crate::store::ledger::{check_offer, writable_stock};
 use crate::store::offers::{NewOffer, NewPrice, offer_part, remove_offer, set_offer};
 use crate::store::parts::load_part;
 use crate::store::search::reindex_part;
@@ -150,13 +150,8 @@ impl Op for OfferSet {
         let part_id = input.part_id;
         writable_stock(tx, part_id)?;
         let part = load_part(tx, part_id)?;
-        if let Some(offer_id) = input.offer_id
-            && offer_part(tx, offer_id)? != part_id
-        {
-            return Err(
-                Error::invalid_input("offer_id", "this offer is for another part")
-                    .with_hint("part_get lists the offers of a part."),
-            );
+        if let Some(offer_id) = input.offer_id {
+            check_offer(tx, offer_id, part_id)?;
         }
         let supplier = match &input.supplier {
             Some(supplier) => supplier.clone(),
@@ -344,7 +339,6 @@ fn default_limit() -> u32 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SupplierListOutput {
     /// The suppliers.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<SupplierItem>,
     /// How many match, on all pages.
     pub total: i64,

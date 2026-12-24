@@ -5,7 +5,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ConflictReason, Error, Result};
-use crate::id::PartId;
 use crate::model::{Project, ProjectStatus};
 use crate::money::Currency;
 use crate::normalize;
@@ -15,6 +14,8 @@ use crate::store::ledger;
 use crate::store::projects::{find_project, list_projects, resolve_project};
 use crate::text::text_enum;
 use crate::validate;
+
+pub use crate::store::ledger::ProjectAllocation;
 
 /// Creates a project.
 pub struct ProjectCreate;
@@ -209,19 +210,6 @@ pub struct ProjectGetOutput {
     pub allocations: Vec<ProjectAllocation>,
 }
 
-/// The stock of a part that the project has used and not returned.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ProjectAllocation {
-    /// The part.
-    pub part_id: PartId,
-    /// The name of the part.
-    pub name: String,
-    /// The number of stock units.
-    pub quantity: i64,
-    /// The unit the part is counted in.
-    pub stock_unit: String,
-}
-
 impl Op for ProjectGet {
     const NAME: &'static str = "project_get";
     const DESCRIPTION: &'static str = "Read a project by id or slug: its fields, the number of \
@@ -239,28 +227,10 @@ impl Op for ProjectGet {
             .conn()
             .prepare_cached("SELECT count(*) FROM bom_lines WHERE project_id = ?1")?
             .query_row([project.id], |row| row.get(0))?;
-        // The rule of `ledger::net_use`, for every part at once.
-        let allocations = tx
-            .conn()
-            .prepare_cached(
-                "SELECT p.id, p.name, -sum(m.delta) AS quantity, p.stock_unit
-                 FROM stock_movements m JOIN parts p ON p.id = m.part_id
-                 WHERE m.project_id = ?1 AND m.reason IN ('use', 'return')
-                 GROUP BY p.id HAVING quantity > 0 ORDER BY p.name_key, p.seq",
-            )?
-            .query_map([project.id], |row| {
-                Ok(ProjectAllocation {
-                    part_id: row.get(0)?,
-                    name: row.get(1)?,
-                    quantity: row.get(2)?,
-                    stock_unit: row.get(3)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
         Ok(ProjectGetOutput {
-            project,
             bom_lines,
-            allocations,
+            allocations: ledger::project_allocations(tx, project.id)?,
+            project,
         })
     }
 }
