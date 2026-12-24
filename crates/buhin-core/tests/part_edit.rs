@@ -469,6 +469,11 @@ fn a_stale_revision_changes_nothing() {
         assert_eq!(error.details()["actual"], 2);
         assert!(error.hint().is_some());
     }
+    // One that is not there yet is no better.
+    let ahead = input(3, json!({"name": "c"}));
+    let error = fails(&buhin, "part_update", ahead, "revision_conflict");
+    assert_eq!(error.details()["expected"], 3);
+    assert_eq!(error.details()["actual"], 2);
     assert_eq!(get(&buhin, &id)["name"], "b");
     call(&buhin, "part_update", input(2, json!({"name": "c"}))).unwrap();
     assert_eq!(get(&buhin, &id)["name"], "c");

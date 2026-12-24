@@ -390,8 +390,12 @@ fn an_archived_project_accepts_only_its_restoration() {
         let error = fails(&buhin, "project_update", input, "conflict");
         assert_eq!(error.details()["reason"], "archived");
     }
-    // What the caller read is stale, which is the first thing to know.
-    let input = json!({"project": "lamp", "expected_revision": 1, "patch": {"name": "a"}});
+    // A stale revision is reported only when the project accepts the change.
+    let stale = |patch: Value| json!({"project": "lamp", "expected_revision": 1, "patch": patch});
+    let input = stale(json!({"name": "a"}));
+    let error = fails(&buhin, "project_update", input, "conflict");
+    assert_eq!(error.details()["reason"], "archived");
+    let input = stale(json!({"status": "active"}));
     fails(&buhin, "project_update", input, "revision_conflict");
     assert_eq!(get(&buhin, "lamp")["project"], archived);
 
@@ -454,6 +458,11 @@ fn a_stale_revision_changes_nothing() {
         assert_eq!(error.details()["expected"], 1);
         assert_eq!(error.details()["actual"], 2);
     }
+    // One that is not there yet is no better.
+    let input = input(3, json!({"name": "a"}));
+    let error = fails(&buhin, "project_update", input, "revision_conflict");
+    assert_eq!(error.details()["expected"], 3);
+    assert_eq!(error.details()["actual"], 2);
     assert_eq!(get(&buhin, "lamp")["project"], *project);
     assert_store_consistent(home.home());
 }

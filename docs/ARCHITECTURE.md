@@ -288,10 +288,9 @@ Notes:
   import that replaces the part bump `parts.revision` and set `updated_at`
   (`project_update` does the same for a project). A call that changes nothing,
   such as a patch with the stored values or archiving an archived part, succeeds
-  and writes nothing: both keep their values. `project_update` reports a stale
-  `expected_revision` before it reports that the project is archived. Changes to
-  a part's stock, offers and attachments touch neither, and so do changes to a
-  project's BOM and allocations.
+  and writes nothing: both keep their values. Changes to a part's stock, offers
+  and attachments touch neither, and so do changes to a project's BOM and
+  allocations.
 - Ledger order is `seq`, never `id` or `created_at`.
 - The composite foreign keys guarantee that an offer named by a BOM line or a
   movement belongs to the same part, and they block the deletion of a referenced
@@ -494,9 +493,10 @@ Idempotency rows are kept forever in version 1.
   whole, and a `null` that `part_create` stored stays until its key is patched. In
   `params`, keys are removed before others are set, so
   `{"resistance": null, "ohms": "10k"}` sets the resistance. Limits apply to the
-  merged result. `part_update` checks, in this order: the part exists, it is not
-  archived, `expected_revision`, the values, whether anything changes, unique
-  keys. `*_set` operations replace the
+  merged result. Once the input has been read (step 3), `part_update` checks, in
+  this order: the part exists, it is not archived, `expected_revision`, the
+  values, whether anything changes, unique keys; `project_update` checks the
+  values first and then follows the same order. `*_set` operations replace the
   record they address; `*_update` operations patch. The registry test asserts
   that no direct property of a `patch` object is `required` or has a `default`.
 

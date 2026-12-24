@@ -353,13 +353,13 @@ impl Op for ProjectUpdate {
         }
 
         let stored = resolve_project(tx, &input.project)?;
+        if stored.status == ProjectStatus::Archived && patch.status != Some(ProjectStatus::Active) {
+            return Err(ledger::archived("project", &stored.name));
+        }
         if let Some(expected) = input.expected_revision
             && expected != stored.revision
         {
             return Err(Error::revision_conflict(expected, stored.revision));
-        }
-        if stored.status == ProjectStatus::Archived && patch.status != Some(ProjectStatus::Active) {
-            return Err(ledger::archived("project", &stored.name));
         }
         if let Some(slug) = &patch.slug
             && let Some(existing) = find_project(tx, slug)?
