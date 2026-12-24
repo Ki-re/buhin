@@ -11,6 +11,7 @@ use crate::money::Currency;
 use crate::normalize;
 use crate::op::{Idempotency, Op, OpKind, Paths, Tx};
 use crate::patch::{Patch, non_null};
+use crate::store::ledger;
 use crate::store::projects::{find_project, list_projects, resolve_project};
 use crate::text::text_enum;
 use crate::validate;
@@ -131,7 +132,7 @@ pub struct ProjectListInput {
     pub query: Option<String>,
     /// The largest number of projects to return.
     #[serde(default = "super::default_limit")]
-    #[schemars(range(min = 1, max = 500))]
+    #[schemars(range(min = 1, max = validate::MAX_LIMIT))]
     pub limit: u32,
     /// The number of projects to skip.
     #[serde(default)]
@@ -161,6 +162,7 @@ impl Op for ProjectList {
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
         let query = input.query.as_deref().unwrap_or_default();
         validate::line("query", query)?;
+        validate::limit("limit", input.limit)?;
         let status = match input.status {
             ProjectStatusFilter::Active => Some(ProjectStatus::Active),
             ProjectStatusFilter::Archived => Some(ProjectStatus::Archived),
@@ -327,9 +329,9 @@ impl Op for ProjectUpdate {
     const NAME: &'static str = "project_update";
     const DESCRIPTION: &'static str = "Change a project: only the fields in `patch` change, and \
         `null` clears `description` or `currency`. Archive a finished project with `status: \
-        \"archived\"`; `status: \"active\"` restores it, alone or together with other changes. \
-        Send the `revision` you read as `expected_revision` so that \
-        you do not overwrite the change of someone else.";
+        \"archived\"`; it then refuses every change until `status: \"active\"` \
+        restores it, alone or together with other changes. Send the `revision` you read as \
+        `expected_revision` so that you do not overwrite the change of someone else.";
     const KIND: OpKind = OpKind::Write {
         idempotency: Idempotency::Optional,
     };
@@ -355,6 +357,9 @@ impl Op for ProjectUpdate {
             && expected != stored.revision
         {
             return Err(Error::revision_conflict(expected, stored.revision));
+        }
+        if stored.status == ProjectStatus::Archived && patch.status != Some(ProjectStatus::Active) {
+            return Err(ledger::archived("project", &stored.name));
         }
         if let Some(slug) = &patch.slug
             && let Some(existing) = find_project(tx, slug)?

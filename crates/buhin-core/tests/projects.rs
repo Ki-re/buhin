@@ -179,6 +179,8 @@ fn the_list_rejects_bad_filters() {
     let home = TestHome::new();
     let buhin = home.open();
     for (field, input) in [
+        ("limit", json!({"limit": 0})),
+        ("limit", json!({"limit": 501})),
         ("offset", json!({"offset": -1})),
         ("status", json!({"status": "done"})),
         ("query", json!({"query": "a".repeat(201)})),
@@ -352,7 +354,11 @@ fn an_update_cannot_take_the_slug_of_another_project() {
     let lamp = add_project(&buhin, "lamp");
     add_project(&buhin, "robot");
     for status in ["active", "archived"] {
-        let robot = update(&buhin, "robot", json!({"status": status}));
+        sql(
+            &home,
+            &format!("UPDATE projects SET status = '{status}' WHERE slug = 'robot'"),
+        );
+        let robot = get(&buhin, "robot")["project"].take();
         let input = json!({"project": "lamp", "patch": {"slug": "robot", "name": "a"}});
         let error = fails(&buhin, "project_update", input, "conflict");
         assert_eq!(error.details()["reason"], "unique_key");
@@ -363,6 +369,47 @@ fn an_update_cannot_take_the_slug_of_another_project() {
     assert_eq!(
         (&kept["slug"], &kept["name"]),
         (&json!("lamp"), &json!("Lamp"))
+    );
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn an_archived_project_accepts_only_its_restoration() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    add_project(&buhin, "lamp");
+    let archived = update(&buhin, "lamp", json!({"status": "archived"}));
+    for patch in [
+        json!({"name": "a"}),
+        json!({"description": null}),
+        json!({"status": "archived"}),
+        json!({"status": "archived", "name": "a"}),
+        json!({}),
+    ] {
+        let input = json!({"project": "lamp", "patch": patch});
+        let error = fails(&buhin, "project_update", input, "conflict");
+        assert_eq!(error.details()["reason"], "archived");
+    }
+    // What the caller read is stale, which is the first thing to know.
+    let input = json!({"project": "lamp", "expected_revision": 1, "patch": {"name": "a"}});
+    fails(&buhin, "project_update", input, "revision_conflict");
+    assert_eq!(get(&buhin, "lamp")["project"], archived);
+
+    let restored = update(&buhin, "lamp", json!({"status": "active"}));
+    assert_eq!(
+        (&restored["status"], &restored["revision"]),
+        (&json!("active"), &json!(3))
+    );
+    update(&buhin, "lamp", json!({"status": "archived"}));
+    let patch = json!({"status": "active", "name": "Lamp 2", "slug": "lamp-2"});
+    let edited = update(&buhin, "lamp", patch);
+    assert_eq!(
+        (&edited["status"], &edited["revision"]),
+        (&json!("active"), &json!(5))
+    );
+    assert_eq!(
+        (&edited["name"], &edited["slug"]),
+        (&json!("Lamp 2"), &json!("lamp-2"))
     );
     assert_store_consistent(home.home());
 }

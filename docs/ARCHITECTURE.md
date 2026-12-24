@@ -287,8 +287,9 @@ Notes:
 - `revision` guards descriptive edits: `part_update`, `part_archive` and an
   import that replaces the part bump `parts.revision` and set `updated_at`
   (`project_update` does the same for a project). A patch that changes nothing
-  writes nothing: both keep their values. Changes to a part's stock, offers and
-  attachments touch neither.
+  writes nothing: both keep their values. `project_update` reports a stale
+  `expected_revision` before it reports that the project is archived. Changes to
+  a part's stock, offers and attachments touch neither.
 - Ledger order is `seq`, never `id` or `created_at`.
 - The composite foreign keys guarantee that an offer named by a BOM line or a
   movement belongs to the same part, and they block the deletion of a referenced
