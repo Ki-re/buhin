@@ -15,8 +15,10 @@ pub struct FilterForm<'a> {
     pub hidden: &'a [(&'a str, &'a str)],
     /// The description list of the values that cannot be edited.
     pub values: Option<Html>,
-    /// Fields and at most one disclosure.
+    /// The fields that are always visible.
     pub fields: &'a [Html],
+    /// The disclosure with the rarely used fields. It follows the action row.
+    pub disclosure: Option<Html>,
     /// Whether it has a search field.
     pub search: bool,
     /// The address without a filter, when one is active.
@@ -44,6 +46,7 @@ pub fn filter_form(form: &FilterForm<'_>) -> Html {
                 @if let Some(href) = form.clear { (link(href, html! { "Clear filters" })) }
                 @if form.htmx { (loading()) }
             }
+            @if let Some(disclosure) = &form.disclosure { (disclosure) }
         }
     }
 }
@@ -53,6 +56,7 @@ mod tests {
     use super::*;
     use crate::ui::controls::{Choice, Control};
     use crate::ui::description_list::description_list;
+    use crate::ui::disclosure::disclosure;
     use crate::ui::form::{Field, field};
     use crate::ui::testing::{HOSTILE, assert_escaped, assert_same, elements, example, text};
     use crate::ui::{join, recorded_text};
@@ -62,6 +66,7 @@ mod tests {
         hidden: &[],
         values: None,
         fields: &[],
+        disclosure: None,
         search: false,
         clear: None,
         htmx: false,
@@ -127,6 +132,17 @@ mod tests {
             ..BARE
         });
         assert_same(&form, &example("3.7", 1));
+    }
+
+    #[test]
+    fn the_disclosure_follows_the_action_row() {
+        let form = filter_form(&FilterForm {
+            fields: &[html! { div class="field" {} }],
+            disclosure: Some(disclosure("More filters (none active)", false, &[])),
+            ..BARE
+        });
+        let order = ".filter-form > .field + .actions + .disclosure:last-child";
+        assert_eq!(elements(&form, order), 1);
     }
 
     #[test]
