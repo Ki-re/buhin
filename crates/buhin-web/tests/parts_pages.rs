@@ -123,6 +123,16 @@ fn the_page_shows_everything_that_is_known() {
     }
     assert_eq!(page.texts("caption"), ["Stock movements, newest first"]);
     assert_eq!(page.texts(".button-primary"), ["Record change"]);
+    for (end, text) in [("edit", "Edit part"), ("archive", "Archive part")] {
+        let link = format!(".page-header a[href='{url}/{end}']");
+        assert_eq!(page.texts(&link), [text]);
+    }
+    for to_form in [
+        ".panel a[href='#change-stock-title']",
+        "#change-stock-title",
+    ] {
+        assert_eq!(page.texts(to_form), ["Change stock"]);
+    }
     let log = page.attribute(
         "#stock-movements-title ~ a, .panel-header a[href^='/stock']",
         "href",
@@ -181,6 +191,20 @@ fn the_forms_say_what_they_need() {
             "Needed when the part was used in or came back from a project."
         ]
     );
+    for (value, text) in [
+        ("", "Choose what happened"),
+        ("purchase", "Bought"),
+        ("return", "Came back from a project"),
+        ("use", "Used in a project"),
+        ("broken", "Broken"),
+        ("lost", "Lost"),
+        ("count", "Counted"),
+    ] {
+        let option = format!("#stock-change option[value='{value}']");
+        assert_eq!(page.texts(&option), [text]);
+    }
+    let first = page.texts("#file-kind option:first-child[value='']");
+    assert_eq!(first, ["Other"]);
     let labels = ["Kind", "Notes", "File (required)"];
     assert_eq!(page.texts("#file-form label"), labels);
     let hint = "Any type, at most 256 MiB.";
@@ -802,8 +826,8 @@ fn a_form_that_is_sent_twice_counts_once() {
     site.assert_consistent();
 }
 
-/// A key belongs to one operation (SPEC R33), and three of them are behind this form. DESIGN 5.3
-/// wants 409 for every other choice. Until #51 is decided, that of another operation is recorded.
+/// A key belongs to one operation (SPEC R33), and three of them are behind this form. An option
+/// of another operation is a change of its own (DESIGN 5.2).
 #[test]
 fn one_key_covers_the_options_of_one_operation() {
     let stock = Stock::new();
@@ -963,8 +987,10 @@ fn an_old_form_comes_back_with_its_values() {
     assert_eq!(again.texts(".breadcrumbs li")[2], "Archive part");
     assert_eq!(site.stored(&stock.part)["archived"], false);
     let archived = format!("{}?notice=archived", stock.url());
-    site.submit(&again.form("main form"))
-        .assert_leads_to(&archived);
+    let key = form.get("idempotency_key");
+    let form = again.form("main form");
+    assert_eq!(form.get("idempotency_key"), key);
+    site.submit(&form).assert_leads_to(&archived);
 
     let page = site.get(&stock.url());
     let page = page.assert_page_with(200, crate::archived(&stock.url()));
@@ -973,8 +999,10 @@ fn an_old_form_comes_back_with_its_values() {
     let again = again.assert_page_with(403, crate::archived(&form.action));
     assert_eq!(site.stored(&stock.part)["archived"], true);
     let restored = format!("{}?notice=restored", stock.url());
-    site.submit(&again.form("main form"))
-        .assert_leads_to(&restored);
+    let key = form.get("idempotency_key");
+    let form = again.form("main form");
+    assert_eq!(form.get("idempotency_key"), key);
+    site.submit(&form).assert_leads_to(&restored);
     assert_eq!(site.stored(&stock.part)["attachments"], Value::Null);
     site.assert_consistent();
 }
@@ -1038,6 +1066,9 @@ fn a_part_is_archived_once() {
     let form = page.form("main form");
     let archived = format!("{url}?notice=archived");
     site.submit(&form).assert_leads_to(&archived);
+    let page = site.get(&archived);
+    let page = page.assert_page_with(200, crate::archived(&archived));
+    assert_eq!(page.alert(), "Archived.");
     let revision = site.stored(&part)["revision"].clone();
     site.submit(&form).assert_leads_to(&archived);
     assert_eq!(site.stored(&part)["revision"], revision);

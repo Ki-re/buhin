@@ -77,6 +77,8 @@ fn a_row_shows_what_is_known() {
             "Best price"
         ]
     );
+    // The others remain on a narrow screen.
+    assert_eq!(page.texts("thead .cell-optional"), header[3..]);
     let cells = |row: u8| page.texts(&format!("tbody tr:nth-child({row}) td"));
     let prices = site.stored(&full)["offers"].as_array().unwrap().len();
     assert_eq!(prices, 3);
@@ -116,6 +118,15 @@ fn every_filter_works_and_stays_in_its_control() {
     site.add_part(json!({"name": "other", "category": "diode"}));
     let archived = site.add_part(json!({"name": "old", "category": "diode"}));
     site.output("part_archive", &json!({"part_id": archived}));
+    let page = site.page("/parts");
+    for (value, text) in [
+        ("", "Any stock"),
+        ("true", "In stock"),
+        ("false", "Out of stock"),
+    ] {
+        let option = format!("#filter-in_stock option[value='{value}']");
+        assert_eq!(page.texts(&option), [text]);
+    }
     for (query, found, active) in [
         ("query=match", &["match"][..], 0),
         ("category=resistor", &["match"], 0),

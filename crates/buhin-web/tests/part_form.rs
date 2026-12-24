@@ -96,6 +96,7 @@ fn a_part_keeps_everything_that_was_entered() {
     let url = format!("/parts/{part}/edit");
     let page = site.page(&url);
     assert_eq!(page.texts("h1"), ["Edit part"]);
+    assert_eq!(page.texts(".breadcrumbs li"), ["Parts", "10k", "Edit part"]);
     assert_eq!(
         page.attribute(".form a.button", "href"),
         format!("/parts/{part}")

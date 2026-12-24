@@ -43,8 +43,12 @@ fn each_number_is_that_of_the_list_behind_it() {
     let archived = site.add_part(json!({}));
     site.output("part_archive", &json!({"part_id": archived}));
     site.add_project("Desk lamp");
+    let project = site.add_project("Clock");
+    let archive = json!({"project": project, "patch": {"status": "archived"}});
+    site.output("project_update", &archive);
     let page = site.page("/");
     assert_eq!(page.texts(".stats a"), ["3", "2", "1"]);
+    assert_eq!(page.texts("tbody a[href^='/projects/']"), ["Desk lamp"]);
     let href = |at| page.attribute(&format!(".stats > :nth-child({at}) a"), "href");
     let hrefs = [href(1), href(2), href(3)];
     assert_eq!(hrefs, ["/parts", "/parts?in_stock=false", "/projects"]);
