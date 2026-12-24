@@ -6,7 +6,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, System, ZipWriter};
 
 use super::blob::{CopyError, copy_verified, sha256_hex};
-use super::manifest::{self, Manifest};
+use super::manifest::{self, MAX_PARTS, Manifest};
 use super::{MANIFEST_ENTRY, MAX_ENTRIES, MAX_MANIFEST_BYTES, blob_entry};
 use crate::error::{Error, Result};
 
@@ -29,7 +29,9 @@ pub fn write_package<R: Read>(
         ));
     }
     // Reading it back is what guarantees that a reader accepts it.
-    let blobs = manifest::parse(&bytes).map_err(into_invalid_input)?.blobs;
+    let blobs = manifest::parse(&bytes, MAX_PARTS)
+        .map_err(into_invalid_input)?
+        .blobs;
     if blobs.len() >= MAX_ENTRIES {
         return Err(Error::invalid_input(
             "attachments",

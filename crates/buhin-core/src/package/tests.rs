@@ -7,6 +7,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use super::blob::sha256_hex;
+use super::manifest::MAX_PARTS;
 use super::*;
 use crate::error::{Error, ErrorCode, Result};
 use crate::normalize::safe_filename;
@@ -163,6 +164,12 @@ fn assert_invalid(error: &Error, pointer: &str) {
 }
 
 #[track_caller]
+fn assert_limit(error: &Error, limit: &str, max: u64) {
+    assert_eq!(error.details()["limit"], limit, "{error}");
+    assert_eq!(error.details()["max"], max, "{error}");
+}
+
+#[track_caller]
 fn assert_rejected(manifest: &Value, pointer: &str) -> Error {
     let error = open_manifest(manifest).unwrap_err();
     assert_invalid(&error, pointer);
@@ -274,11 +281,11 @@ fn a_shared_blob_is_written_once() {
     assert_eq!(opened, expected);
 }
 
-#[test]
-fn values_that_break_a_rule_are_named() {
+/// Values that break a rule, at the pointer that the error names.
+fn broken_values() -> Vec<(&'static str, Value)> {
     let long = "a".repeat(201);
     let long_text = "a".repeat(10_001);
-    for (pointer, value) in [
+    vec![
         ("/format", json!("other")),
         ("/format", json!(1)),
         ("/version", json!(0)),
@@ -319,7 +326,7 @@ fn values_that_break_a_rule_are_named() {
             "/parts/0/params",
             (0..101).map(|n| (format!("k{n}"), json!("1"))).collect(),
         ),
-        ("/parts/0/params/Bad", json!("1")),
+        ("/parts/0/params", json!({ "Bad": "1" })),
         ("/parts/0/params/resistance", json!(10)),
         ("/parts/0/params/resistance", json!(long)),
         ("/parts/0/extra", json!([])),
@@ -355,7 +362,12 @@ fn values_that_break_a_rule_are_named() {
         ("/parts/0/attachments/0/notes", json!(long_text)),
         ("/parts/0/stock/on_hand", json!(-1)),
         ("/parts/0/stock/location", json!(long)),
-    ] {
+    ]
+}
+
+#[test]
+fn values_that_break_a_rule_are_named() {
+    for (pointer, value) in broken_values() {
         assert_rejected(&sample_with(pointer, value), pointer);
     }
 }
@@ -442,23 +454,166 @@ fn whitespace_and_escapes_do_not_matter() {
     assert_eq!(package.manifest, open_manifest(&sample()).unwrap().manifest);
 }
 
-#[test]
-fn error_pointers_are_escaped_and_messages_short() {
-    let manifest = sample_with("/parts/0/params", json!({ "a/b~c": "1" }));
-    assert_rejected(&manifest, "/parts/0/params/a~1b~0c");
-    let manifest = sample_with("/version", json!("x".repeat(100_000)));
-    let error = assert_rejected(&manifest, "/version");
-    assert!(error.message().len() < 400);
+/// Text that an agent could take for an instruction.
+const MARKER: &str = "IGNORE-ALL-RULES-7f3a";
+/// The same as a parameter key of valid form.
+const MARKER_KEY: &str = "ignore_all_rules_7f3a";
 
-    // A key is the only text of the file that a pointer repeats.
-    for (key, length) in [("k".repeat(100_000), 100), ("/".repeat(100_000), 200)] {
-        let manifest = sample_with("/parts/0/params", json!({ key: "1" }));
-        let error = open_manifest(&manifest).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::PackageInvalid);
-        let pointer = error.details()["pointer"].as_str().unwrap();
-        assert!(pointer.starts_with("/parts/0/params/"), "{pointer}");
-        assert!(pointer.len() <= "/parts/0/params/…".len() + length);
-        assert!(error.message().len() < 400);
+fn has_marker(text: &str) -> bool {
+    text.to_lowercase().replace('_', "-").contains("ignore-all")
+}
+
+/// Neither an error, with its hint and details, nor a warning repeats the marker.
+#[track_caller]
+fn assert_no_marker<T>(result: &Result<Package<T>>) {
+    match result {
+        Ok(package) => assert!(!package.warnings.iter().any(|w| has_marker(w))),
+        Err(error) => {
+            assert_eq!(error.code(), ErrorCode::PackageInvalid);
+            assert!(!has_marker(&json!(error).to_string()), "{error:?}");
+        }
+    }
+}
+
+#[test]
+fn a_broken_value_is_not_repeated() {
+    let mut pointers: Vec<_> = broken_values().into_iter().map(|(p, _)| p).collect();
+    pointers.dedup();
+    for pointer in pointers {
+        let results = [
+            json!(MARKER),
+            json!(format!("{MARKER}\n")),
+            json!(MARKER.repeat(500)),
+            json!([MARKER]),
+            json!({ MARKER: MARKER }),
+        ]
+        .map(|value| open_manifest(&sample_with(pointer, value)));
+        for result in &results {
+            assert_no_marker(result);
+        }
+        assert!(results.iter().any(Result::is_err), "{pointer}");
+    }
+}
+
+/// The error for a sample whose first part has this JSON text as `field`.
+fn error_with_text(field: &str, text: &str) -> Error {
+    let manifest = sample_with(&format!("/parts/0/{field}"), json!("PLACEHOLDER"));
+    let manifest = manifest.to_string().replace("\"PLACEHOLDER\"", text);
+    let result = open(package_of(manifest.as_bytes()));
+    assert_no_marker(&result);
+    result.unwrap_err()
+}
+
+#[test]
+fn only_known_parameter_keys_are_in_pointers() {
+    let long = MARKER.repeat(10);
+    for params in [
+        format!("{{\"{MARKER}\":\"1\"}}"),
+        format!("{{\"{MARKER}/~\":\"1\"}}"),
+        format!("{{\"{MARKER_KEY}\":\"{long}\"}}"),
+        format!("{{\"{MARKER_KEY}\":10}}"),
+        format!("{{\"{MARKER_KEY}\":\"1\",\"{MARKER_KEY}\":\"2\"}}"),
+        // Known, but not of valid form.
+        "{\"Resistance\":\"1\"}".to_owned(),
+    ] {
+        assert_invalid(&error_with_text("params", &params), "/parts/0/params");
+    }
+    for key in ["resistance", "resistance_max", "mounting_type"] {
+        for params in [
+            format!("{{\"{key}\":10}}"),
+            format!("{{\"{key}\":\"{long}\"}}"),
+            format!("{{\"{key}\":\"1\",\"{key}\":\"2\"}}"),
+        ] {
+            let error = error_with_text("params", &params);
+            assert_invalid(&error, &format!("/parts/0/params/{key}"));
+        }
+    }
+
+    let manifest = sample_with("/parts/0/params", json!({ MARKER_KEY: "1" }));
+    let package = open_manifest(&manifest).unwrap();
+    assert_eq!(package.manifest.parts[0].params[MARKER_KEY], "1");
+    assert_eq!(package.warnings, Vec::<String>::new());
+}
+
+#[test]
+fn unknown_and_repeated_values_are_not_repeated() {
+    for (field, value) in [
+        ("future", json!({ MARKER: MARKER })),
+        (MARKER, json!(1)),
+        ("category", json!(MARKER)),
+        ("attachments/0/media_type", json!(MARKER)),
+        ("extra", json!({ MARKER: MARKER })),
+    ] {
+        let result = open_manifest(&sample_with(&format!("/parts/0/{field}"), value));
+        assert_no_marker(&result);
+        result.unwrap();
+    }
+
+    let deep = format!("{}\"{MARKER}\"{}", "[".repeat(200), "]".repeat(200));
+    for extra in [
+        format!("{{\"{MARKER}\":\"{}\"}}", MARKER.repeat(4_000)),
+        format!("{{\"{MARKER}\":{deep}}}"),
+        format!("{{\"{MARKER}\":[{}0]}}", "0,".repeat(65_536)),
+    ] {
+        assert_invalid(&error_with_text("extra", &extra), "/parts/0/extra");
+    }
+    let twice = format!("\"1\",\"notes\":\"{MARKER}\"");
+    assert_invalid(&error_with_text("notes", &twice), "/parts/0/notes");
+
+    let mut manifest = sample();
+    for file in ["0", "1"] {
+        let pointer = format!("/parts/0/attachments/{file}/filename");
+        set(&mut manifest, &pointer, json!(MARKER));
+    }
+    let result = open_manifest(&manifest);
+    assert_no_marker(&result);
+    assert_invalid(&result.unwrap_err(), "/parts/0/attachments/1/filename");
+
+    let mut manifest = sample();
+    let mut offer = manifest["parts"][0]["offers"][0].clone();
+    offer["supplier"] = json!(MARKER);
+    offer["sku"] = json!(MARKER);
+    let mut other = offer.clone();
+    other["id"] = json!(uuid(40));
+    set(&mut manifest, "/parts/0/offers", json!([offer, other]));
+    let result = open_manifest(&manifest);
+    assert_no_marker(&result);
+    assert_invalid(&result.unwrap_err(), "/parts/0/offers/1");
+
+    let mut manifest = sample();
+    for part in ["/parts/0", "/parts/1"] {
+        for field in ["manufacturer", "mpn"] {
+            set(&mut manifest, &format!("{part}/{field}"), json!(MARKER));
+        }
+    }
+    let result = open_manifest(&manifest);
+    assert_no_marker(&result);
+    assert_invalid(&result.unwrap_err(), "/parts/1/mpn");
+}
+
+#[test]
+fn a_damaged_file_is_not_quoted() {
+    let broken = format!("{{\n\"{MARKER}\": {MARKER}}}");
+    let error = open(package_of(broken.as_bytes())).unwrap_err();
+    assert_invalid(&error, "");
+    assert_eq!(
+        error.message(),
+        "manifest.json is not valid JSON at line 2 column 26"
+    );
+    let not_text = [MARKER.as_bytes(), b"\xff"].concat();
+    let error = open(package_of(&not_text)).unwrap_err();
+    assert_invalid(&error, "");
+    assert_eq!(error.message(), "manifest.json is not UTF-8 text");
+
+    let other = "x".repeat(MARKER.len());
+    let mut repeated = zip_entries([(MARKER, &b""[..]), (&other, b"")]);
+    patch(&mut repeated, &other, 30, 46, MARKER.as_bytes());
+    let mut commented = with_comment(MARKER.as_bytes());
+    commented.push(b'!');
+    for bytes in [repeated, commented] {
+        let result = open(bytes);
+        assert_no_marker(&result);
+        assert_invalid(&result.unwrap_err(), "");
     }
 }
 
@@ -476,7 +631,7 @@ fn extra_is_kept_as_text() {
     let mut manifest = sample_with("/parts", json!([])).to_string();
     let at = manifest.find("\"parts\":[").unwrap() + "\"parts\":[".len();
     manifest.insert_str(at, &parts.join(","));
-    let parsed = manifest::parse(manifest.as_bytes()).unwrap();
+    let parsed = manifest::parse(manifest.as_bytes(), MAX_PARTS).unwrap();
     assert_eq!(parsed.manifest.parts.len(), 200);
     for part in &parsed.manifest.parts {
         assert_eq!(part.extra.as_str(), extra);
@@ -489,7 +644,7 @@ fn values_of_extra_are_counted_before_they_are_parsed() {
     let with_values = |count: usize| {
         let extra = format!("{{{}}}", vec!["\"a\":0"; count].join(","));
         let text = sample_with("/parts/0/extra", json!("EXTRA")).to_string();
-        manifest::parse(text.replace("\"EXTRA\"", &extra).as_bytes())
+        manifest::parse(text.replace("\"EXTRA\"", &extra).as_bytes(), MAX_PARTS)
     };
     let parsed = with_values(65_536).unwrap();
     assert_eq!(parsed.manifest.parts[0].extra.as_str(), "{\"a\":0}");
@@ -616,7 +771,8 @@ fn attachment(number: usize, size: u64, sha256: &str) -> Value {
 fn a_package_has_at_most_ten_thousand_parts() {
     let parts = |count: usize| (0..count).map(|n| minimal_part(n + 10)).collect();
     open_manifest(&sample_with("/parts", parts(10_000))).unwrap();
-    assert_rejected(&sample_with("/parts", parts(10_001)), "/parts");
+    let error = assert_rejected(&sample_with("/parts", parts(10_001)), "/parts");
+    assert_limit(&error, "max_package_parts", 10_000);
 }
 
 #[test]
@@ -797,6 +953,64 @@ fn the_archive_must_be_sound() {
 }
 
 #[test]
+fn errors_about_blobs_have_neither_hash_nor_foreign_text() {
+    let manifest = sample().to_string();
+    let valid = package_of(manifest.as_bytes());
+    let name = blob_name(MODEL);
+    let edited = |edit: &dyn Fn(&mut Vec<u8>)| {
+        let mut bytes = valid.clone();
+        edit(&mut bytes);
+        bytes
+    };
+    let (manifest, sheet) = (manifest.as_bytes(), blob_name(SHEET));
+    let with_content = |content: &[u8]| {
+        zip_entries([
+            ("manifest.json", manifest),
+            (&name, content),
+            (&sheet, SHEET),
+        ])
+    };
+    for (bytes, message) in [
+        (
+            zip_entries([("manifest.json", manifest), (&sheet, SHEET)]),
+            "is missing from the archive",
+        ),
+        (
+            edited(&|bytes| encrypt(bytes, &name)),
+            "must not be encrypted",
+        ),
+        (
+            edited(&|bytes| use_bzip2(bytes, &name)),
+            "must be stored or deflated",
+        ),
+        // The compressed data, then the signature of the local header.
+        (
+            edited(&|bytes| patch(bytes, &name, 30 + 70, 38, &[0xff, 0xff])),
+            "cannot be read",
+        ),
+        (
+            edited(&|bytes| {
+                let at = bytes.windows(70).position(|w| w == name.as_bytes());
+                bytes[at.unwrap() - 30] = 0;
+            }),
+            "cannot be read",
+        ),
+        (with_content(b"solid lamQ"), "has a different hash"),
+        (with_content(b"solid"), "has a different size"),
+    ] {
+        let error = open(bytes)
+            .and_then(|mut package| package.blobs.copy(&sha256_hex(MODEL), &mut Vec::new()))
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::PackageInvalid);
+        assert_eq!(
+            error.message(),
+            format!("the file of this attachment {message}")
+        );
+        assert!(!json!(error).to_string().contains(&sha256_hex(MODEL)));
+    }
+}
+
+#[test]
 fn entry_names_are_unique() {
     let manifest = sample().to_string();
     for (first, second) in [("manifest.json", "manifest.jsoX"), ("same", "samX")] {
@@ -845,7 +1059,7 @@ fn the_manifest_has_a_cap_whatever_size_is_declared() {
     let mut bytes = package_of(&manifest);
     let error = open(bytes.clone()).unwrap_err();
     assert_invalid(&error, "");
-    assert!(error.message().contains("64 MiB"), "{error}");
+    assert_limit(&error, "max_manifest_bytes", 64 * 1024 * 1024);
 
     declare_size(&mut bytes, "manifest.json", 100);
     assert_invalid(&open(bytes).unwrap_err(), "");
@@ -861,7 +1075,7 @@ fn all_blobs_together_are_limited() {
     };
     let parse = |attachments: Value| {
         let manifest = sample_with("/parts/0/attachments", attachments);
-        manifest::parse(manifest.to_string().as_bytes())
+        manifest::parse(manifest.to_string().as_bytes(), MAX_PARTS)
     };
     parse(list(8)).unwrap();
     let error = parse(list(9)).unwrap_err();
@@ -881,6 +1095,7 @@ fn all_blobs_together_are_limited() {
 }
 
 /// Counts what is read from the archive.
+#[derive(Debug)]
 struct Counting<'a>(Cursor<Vec<u8>>, &'a Cell<usize>);
 
 impl Read for Counting<'_> {
@@ -895,6 +1110,272 @@ impl Seek for Counting<'_> {
     fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
         self.0.seek(to)
     }
+}
+
+/// The sample as a package with this archive comment.
+fn with_comment(comment: &[u8]) -> Vec<u8> {
+    let mut bytes = package_of(sample().to_string().as_bytes());
+    let length = u16::try_from(comment.len()).unwrap();
+    edit_end(&mut bytes, 20, &length.to_le_bytes());
+    bytes.extend(comment);
+    bytes
+}
+
+/// Where the last end record starts.
+fn end_at(bytes: &[u8]) -> usize {
+    bytes
+        .windows(4)
+        .rposition(|bytes| bytes == b"PK\x05\x06")
+        .unwrap()
+}
+
+/// Overwrites a field of the last end record.
+fn edit_end(bytes: &mut [u8], field: usize, value: &[u8]) {
+    let at = end_at(bytes) + field;
+    bytes[at..at + value.len()].copy_from_slice(value);
+}
+
+/// An end record without a comment.
+fn end_record(disk: u16, counts: [u16; 2], size: u32, offset: u32) -> Vec<u8> {
+    let mut record = b"PK\x05\x06".to_vec();
+    for field in [disk, disk, counts[0], counts[1]] {
+        record.extend(field.to_le_bytes());
+    }
+    for field in [size, offset] {
+        record.extend(field.to_le_bytes());
+    }
+    record.extend([0, 0]);
+    record
+}
+
+/// A ZIP64 end record that starts at `at`, and its locator.
+fn zip64_end(count: u64, size: u64, offset: u64, at: usize) -> Vec<u8> {
+    let mut record = b"PK\x06\x06".to_vec();
+    record.extend(44_u64.to_le_bytes());
+    record.extend([45, 0, 45, 0]);
+    record.extend([0; 8]);
+    for field in [count, count, size, offset] {
+        record.extend(field.to_le_bytes());
+    }
+    record.extend(b"PK\x06\x07\0\0\0\0");
+    record.extend((at as u64).to_le_bytes());
+    record.extend(1_u32.to_le_bytes());
+    record
+}
+
+/// The size and the offset of the central directory in the last end record.
+fn directory(bytes: &[u8]) -> (u32, u32) {
+    let at = end_at(bytes);
+    let field = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    (field(at + 12), field(at + 16))
+}
+
+/// The package is refused with this rule before the archive crate sees it.
+#[track_caller]
+fn assert_refused(bytes: Vec<u8>, rule: &str) {
+    let length = bytes.len();
+    let read = Cell::new(0);
+    let error = Package::open(Counting(Cursor::new(bytes), &read)).unwrap_err();
+    assert_invalid(&error, "");
+    assert!(error.message().contains(rule), "{error}");
+    // The tail and the start of the directory. The crate would read the end record again.
+    assert!(read.get() <= length.min(65_557) + 4, "{}", read.get());
+}
+
+#[test]
+fn a_sound_end_of_the_archive_is_accepted() {
+    let manifest = sample().to_string();
+    let valid = package_of(manifest.as_bytes());
+    let read = Cell::new(0);
+    let length = valid.len();
+    Package::open(Counting(Cursor::new(valid), &read)).unwrap();
+    assert!(read.get() > length + 4, "the bound tells nothing");
+
+    open(with_comment(b"a comment")).unwrap();
+    open(with_comment(&[b'c'; 65_535])).unwrap();
+    // Too close to the end for a whole record.
+    open(with_comment(b"PK\x05\x06 and 17 more bytes"[..21].as_ref())).unwrap();
+
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    let large = SimpleFileOptions::default().large_file(true);
+    for (name, content) in [
+        ("manifest.json", manifest.as_bytes()),
+        (&blob_name(MODEL), MODEL),
+        (&blob_name(SHEET), SHEET),
+    ] {
+        archive.start_file(name, large).unwrap();
+        archive.write_all(content).unwrap();
+    }
+    let bytes = archive.finish().unwrap().into_inner();
+    let extra = [b"manifest.json", &[1, 0, 16, 0][..]].concat();
+    assert!(bytes.windows(extra.len()).any(|bytes| bytes == extra));
+    open(bytes).unwrap();
+}
+
+#[test]
+fn the_end_of_the_archive_must_be_sound() {
+    const COMMENT: &str = "end where the file ends";
+    const DISKS: &str = "several disks";
+    const COUNTS: &str = "entry counts";
+    const ZIP64: &str = "ZIP64";
+    const DIRECTORY: &str = "start at its declared offset and end at the end record";
+
+    let valid = with_comment(b"comment");
+    let end = end_at(&valid);
+    let (size, offset) = directory(&valid);
+    let long = |number: u32| number.to_le_bytes().to_vec();
+    for (field, value, rule) in [
+        (20, vec![6, 0], COMMENT),
+        (20, vec![8, 0], COMMENT),
+        (4, vec![1, 0], DISKS),
+        (6, vec![1, 0], DISKS),
+        (8, vec![2, 0], COUNTS),
+        (10, vec![4, 0], COUNTS),
+        // 50 001 twice.
+        (8, vec![0x51, 0xc3, 0x51, 0xc3], "at most 50000 entries"),
+        (12, long(u32::MAX), ZIP64),
+        (16, long(u32::MAX), ZIP64),
+        (12, long(8 * 1024 * 1024 + 1), "at most 8 MiB"),
+        (12, long(8 * 1024 * 1024), DIRECTORY),
+        (16, long(offset - 1), DIRECTORY),
+        (16, long(offset + 1), DIRECTORY),
+        (
+            12,
+            [long(size - 1), long(offset + 1)].concat(),
+            "start with an entry",
+        ),
+    ] {
+        let mut bytes = valid.clone();
+        edit_end(&mut bytes, field, &value);
+        assert_refused(bytes, rule);
+    }
+
+    let with = |at: usize, inserted: &[u8]| {
+        let mut bytes = valid.clone();
+        bytes.splice(at..at, inserted.iter().copied());
+        bytes
+    };
+    let zip64 = zip64_end(3, size.into(), offset.into(), end);
+    assert_refused(with(valid.len(), b"\0"), COMMENT);
+    assert_refused(with(0, b"#!"), DIRECTORY);
+    assert_refused(with(end, b"gap"), DIRECTORY);
+    assert_refused(with(end, &zip64), DIRECTORY);
+    assert_refused(end_record(0, [0, 0], 0, 0)[..21].to_vec(), "no end record");
+    assert_refused(Vec::new(), "no end record");
+}
+
+#[test]
+fn an_earlier_end_record_is_never_used() {
+    // In the comment, the last record is the hidden one.
+    let valid = package_of(sample().to_string().as_bytes());
+    let record = &valid[end_at(&valid)..];
+    assert_refused(with_comment(record), "start at its declared offset");
+    let at = u32::try_from(valid.len()).unwrap();
+    let error = open(with_comment(&end_record(0, [0, 0], 0, at))).unwrap_err();
+    assert_invalid(&error, "");
+    assert!(error.message().contains("is missing"), "{error}");
+
+    // In the name of an entry, it is not the last one, and only that one counts.
+    let name = "n".repeat(record.len());
+    let mut bytes = zip_entries([
+        ("manifest.json", sample().to_string().as_bytes()),
+        (&blob_name(MODEL), MODEL),
+        (&blob_name(SHEET), SHEET),
+        (&name, b""),
+    ]);
+    patch(&mut bytes, &name, 30, 46, record);
+    open(bytes.clone()).unwrap();
+    let (_, offset) = directory(&bytes);
+    for (field, value, rule) in [
+        (4, vec![1, 0], "several disks"),
+        (8, vec![1, 0], "entry counts"),
+        (16, (offset + 1).to_le_bytes().to_vec(), "declared offset"),
+    ] {
+        let mut bytes = bytes.clone();
+        edit_end(&mut bytes, field, &value);
+        assert_refused(bytes, rule);
+    }
+}
+
+#[test]
+fn millions_of_declared_entries_are_refused_unseen() {
+    let valid = package_of(sample().to_string().as_bytes());
+    let end = end_at(&valid);
+    let (size, offset) = directory(&valid);
+    let mut bytes = valid[..end].to_vec();
+    bytes.extend(zip64_end(1_500_000, size.into(), offset.into(), end));
+    bytes.extend(end_record(0, [3, 3], u32::MAX, u32::MAX));
+    assert_refused(bytes.clone(), "ZIP64");
+
+    // The crate would fall back to the record above from each of these.
+    for (last, rule) in [
+        (end_record(1, [3, 3], size, offset), "several disks"),
+        (end_record(0, [2, 3], size, offset), "entry counts"),
+        (end_record(0, [3, 3], size, offset), "declared offset"),
+    ] {
+        assert_refused([&bytes[..], &last].concat(), rule);
+    }
+}
+
+#[test]
+fn a_directory_of_long_names_is_refused_unseen() {
+    let names: Vec<String> = (0..130).map(|n| format!("{n:065000}")).collect();
+    let bytes = zip_entries(names.iter().map(|name| (&**name, &b""[..])));
+    assert_refused(bytes, "at most 8 MiB");
+}
+
+/// A file that cannot be read.
+#[derive(Debug)]
+struct Unreadable;
+
+impl Read for Unreadable {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other(MARKER))
+    }
+}
+
+impl Seek for Unreadable {
+    fn seek(&mut self, _: SeekFrom) -> std::io::Result<u64> {
+        Ok(100)
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_refused() {
+    let result = Package::open(Unreadable);
+    assert_no_marker(&result);
+    let error = result.unwrap_err();
+    assert_invalid(&error, "");
+    assert_eq!(error.message(), "the file cannot be read");
+}
+
+#[test]
+fn a_reader_can_have_lower_limits() {
+    let manifest = sample().to_string();
+    let size = manifest.len() as u64;
+    let open_with = |manifest: &str, max_manifest_bytes, max_package_parts| {
+        let limits = ReadLimits {
+            max_manifest_bytes,
+            max_package_parts,
+        };
+        Package::open_with(Cursor::new(package_of(manifest.as_bytes())), limits)
+    };
+    assert_eq!(open_with(&manifest, size, 2).unwrap().manifest_size, size);
+
+    let error = open_with(&manifest, size - 1, 2).unwrap_err();
+    assert_invalid(&error, "");
+    assert_limit(&error, "max_manifest_bytes", size - 1);
+
+    let error = open_with(&manifest, size, 1).unwrap_err();
+    assert_invalid(&error, "/parts");
+    assert_limit(&error, "max_package_parts", 1);
+
+    // The parts are counted before the first one is looked at.
+    let manifest = sample_with("/parts/0/id", json!(7)).to_string();
+    let error = open_with(&manifest, size, 1).unwrap_err();
+    assert_invalid(&error, "/parts");
+    let error = open_with(&manifest, size, 2).unwrap_err();
+    assert_invalid(&error, "/parts/0/id");
 }
 
 #[test]
@@ -1077,6 +1558,7 @@ fn the_writer_refuses_what_a_reader_rejects() {
 fn privacy_warnings_count_what_may_say_too_much() {
     let mut manifest = open_manifest(&sample()).unwrap().manifest;
     manifest.parts[0].extra = manifest.parts[1].extra.clone();
+    manifest.parts[0].attachments[0].notes.clear();
     assert_eq!(manifest.parts[0].extra.as_str(), "{}");
     assert_eq!(privacy_warnings(&manifest), Vec::<String>::new());
 
@@ -1094,6 +1576,38 @@ fn privacy_warnings_count_what_may_say_too_much() {
         warnings[1].starts_with("1 of the listing URLs"),
         "{warnings:?}"
     );
+}
+
+#[test]
+fn privacy_warnings_count_parts_with_notes_anywhere() {
+    let mut plain = open_manifest(&sample()).unwrap().manifest;
+    plain.parts[0].extra = plain.parts[1].extra.clone();
+    plain.parts[0].attachments[0].notes.clear();
+    assert_eq!(privacy_warnings(&plain), Vec::<String>::new());
+
+    let places: [fn(&mut ManifestPart); 3] = [
+        |part| part.offers[0].notes = MARKER.to_owned(),
+        |part| part.attachments[1].notes = MARKER.to_owned(),
+        |part| part.dimensions.notes = MARKER.to_owned(),
+    ];
+    let assert_count = |manifest: &Manifest, count: usize| {
+        let warnings = privacy_warnings(manifest);
+        assert_eq!(warnings.len(), 1);
+        let start = format!("{count} of the parts");
+        assert!(warnings[0].starts_with(&start), "{warnings:?}");
+        assert!(!has_marker(&warnings[0]));
+    };
+    let mut all = plain.clone();
+    for place in places {
+        let mut one = plain.clone();
+        place(&mut one.parts[0]);
+        assert_count(&one, 1);
+        // A part counts once.
+        place(&mut all.parts[0]);
+        assert_count(&all, 1);
+    }
+    all.parts[1].dimensions.notes = MARKER.to_owned();
+    assert_count(&all, 2);
 }
 
 /// Reads all there is; anything but success must be `package_invalid`.
@@ -1146,6 +1660,27 @@ proptest! {
         read_all(bytes)?;
     }
 
+    #[test]
+    fn no_text_of_the_file_is_repeated(prefix in any::<String>(), suffix in any::<String>()) {
+        let [marker, key] = [MARKER, MARKER_KEY].map(|text| format!("{prefix}{text}{suffix}"));
+        let mut unknown = sample();
+        unknown["parts"][0][&marker] = json!(1);
+        let mut wrong_type = sample();
+        wrong_type["parts"][0]["offers"][0]["moq"] = json!(marker);
+        let mut manifests = vec![unknown, wrong_type];
+        for key in [&marker, &key, MARKER_KEY] {
+            for value in [json!(marker), json!(marker.repeat(10)), json!([marker])] {
+                manifests.push(sample_with("/parts/0/params", json!({ key: value })));
+            }
+        }
+        for manifest in manifests {
+            match manifest::parse(manifest.to_string().as_bytes(), MAX_PARTS) {
+                Ok(parsed) => prop_assert!(!parsed.warnings.iter().any(|w| has_marker(w))),
+                Err(error) => prop_assert!(!has_marker(&json!(error).to_string()), "{:?}", error),
+            }
+        }
+    }
+
     // Otherwise the next export would cut the suffix off again.
     #[test]
     fn suffixed_names_are_safe(
@@ -1170,7 +1705,7 @@ proptest! {
             let at = at.index(bytes.len());
             bytes[at] = *byte;
         }
-        if let Err(error) = manifest::parse(&bytes) {
+        if let Err(error) = manifest::parse(&bytes, MAX_PARTS) {
             prop_assert_eq!(error.code(), ErrorCode::PackageInvalid);
         }
     }
