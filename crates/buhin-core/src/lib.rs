@@ -1,5 +1,6 @@
 //! Domain model of Buhin, an electronic component inventory shared by AI agents.
 
+pub mod bom;
 pub mod catalog;
 pub mod error;
 pub mod home;
