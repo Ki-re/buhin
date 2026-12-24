@@ -1,6 +1,8 @@
 //! Parts.
 
-use schemars::JsonSchema;
+use std::collections::BTreeMap;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -9,9 +11,11 @@ use crate::error::{ConflictReason, Error, Result};
 use crate::id::PartId;
 use crate::model::{Dimensions, MovementReason, Part};
 use crate::op::{Idempotency, Op, OpKind, Paths, Tx};
+use crate::params::resolve_all;
 use crate::store::ledger::{self, Movement};
 use crate::store::parts::{
-    MatchedKey, NewPart, find_duplicates, insert_part, load_part, load_summary,
+    DuplicateKeys, MatchedKey, NewPart, find_duplicates, identity_value, insert_part, load_part,
+    load_summary, write_params,
 };
 use crate::store::search::reindex_part;
 use crate::validate;
@@ -54,6 +58,17 @@ impl Op for PartGet {
     }
 }
 
+/// A part as it was saved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PartSavedOutput {
+    /// The part.
+    pub part: Part,
+    /// What to look at although the part was saved, such as a parameter key that is not in the
+    /// dictionary.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
 /// Creates a part.
 pub struct PartCreate;
 
@@ -89,6 +104,11 @@ pub struct PartCreateInput {
     /// Its size.
     #[serde(default)]
     pub dimensions: Dimensions,
+    /// Its electrical and other values by key, such as `{"resistance": "4k7"}`. The keys are in
+    /// catalog_describe; a range is given as `<key>_min` and `<key>_max`.
+    #[serde(default)]
+    #[schemars(schema_with = "params_schema")]
+    pub params: BTreeMap<String, Value>,
     /// Free-form data that fits no other field.
     #[serde(default)]
     pub extra: Map<String, Value>,
@@ -108,22 +128,30 @@ fn default_stock_unit() -> String {
     "pcs".to_owned()
 }
 
+fn params_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": "object",
+        "additionalProperties": {"type": ["string", "number", "boolean"]},
+    })
+}
+
 impl Op for PartCreate {
     const NAME: &'static str = "part_create";
     const DESCRIPTION: &'static str = "Save a new component in the inventory, optionally with \
-        the stock already owned. When a similar part exists the call fails and returns it: use \
-        that part's id, or repeat the call with `allow_duplicate: true` if this is a different \
-        component.";
+        the stock already owned. Give electrical values as `params`, with the keys of \
+        catalog_describe; an unknown key is stored and named in `warnings`. \
+        `possible_duplicate`: similar parts exist and are listed. Use the id of one of them, or \
+        repeat the call with `allow_duplicate: true` if this is a different component. \
+        `conflict`: the part with this manufacturer and MPN exists and is returned. Use its id.";
     const KIND: OpKind = OpKind::Write {
         idempotency: Idempotency::Required,
     };
     const PATHS: Paths = Paths::None;
     type Input = PartCreateInput;
-    type Output = PartOutput;
+    type Output = PartSavedOutput;
     type Prepared = ();
 
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
-        check_fields(input)?;
         let part = NewPart {
             name: input.name.clone(),
             category: input.category.clone(),
@@ -138,10 +166,18 @@ impl Op for PartCreate {
             extra: input.extra.clone(),
             notes: input.notes.clone(),
         };
-        check_duplicates(tx, &part, input.allow_duplicate)?;
+        check_fields("", &part)?;
+        validate::quantity_or_zero("initial_stock", input.initial_stock)?;
+        let params = resolve_all("params", &input.params)?;
+        let keys = DuplicateKeys {
+            identity: identity_value(&part.category, &params.values),
+            ..part.keys()
+        };
+        check_duplicates(tx, &keys, input.allow_duplicate)?;
 
         let id = tx.new_id();
         insert_part(tx, id, &part)?;
+        write_params(tx, id, &params.values)?;
         if input.initial_stock > 0 {
             ledger::post(
                 tx,
@@ -158,57 +194,75 @@ impl Op for PartCreate {
             )?;
         }
         reindex_part(tx, id)?;
-        let part = load_part(tx, id)?;
-        Ok(PartOutput { part })
+        Ok(PartSavedOutput {
+            part: load_part(tx, id)?,
+            warnings: params.warnings,
+        })
     }
 }
 
-fn check_fields(input: &PartCreateInput) -> Result<()> {
-    validate::name("name", &input.name)?;
-    if find_category(&input.category).is_none() {
+/// Checks the descriptive fields. `prefix` is the path of the object that holds them.
+fn check_fields(prefix: &str, part: &NewPart) -> Result<()> {
+    let path = |field: &str| format!("{prefix}{field}");
+    validate::name(&path("name"), &part.name)?;
+    if find_category(&part.category).is_none() {
         let allowed: Vec<_> = CATEGORIES.iter().map(|category| category.id).collect();
-        return Err(not_in_catalog("category", &input.category, &allowed));
+        return Err(not_in_catalog(
+            &path("category"),
+            "category",
+            &part.category,
+            &allowed,
+        ));
     }
-    if !is_stock_unit(&input.stock_unit) {
-        return Err(not_in_catalog("stock_unit", &input.stock_unit, STOCK_UNITS));
+    if !is_stock_unit(&part.stock_unit) {
+        return Err(not_in_catalog(
+            &path("stock_unit"),
+            "stock unit",
+            &part.stock_unit,
+            STOCK_UNITS,
+        ));
     }
     for (field, text) in [
-        ("manufacturer", &input.manufacturer),
-        ("mpn", &input.mpn),
-        ("package", &input.package),
-        ("location", &input.location),
+        ("manufacturer", &part.manufacturer),
+        ("mpn", &part.mpn),
+        ("package", &part.package),
+        ("location", &part.location),
     ] {
         if let Some(text) = text {
-            validate::line(field, text)?;
+            validate::line(&path(field), text)?;
         }
     }
-    validate::long_text("description", &input.description)?;
-    validate::long_text("notes", &input.notes)?;
-    validate::long_text("dimensions.notes", &input.dimensions.notes)?;
+    validate::long_text(&path("description"), &part.description)?;
+    validate::long_text(&path("notes"), &part.notes)?;
+    validate::long_text(&path("dimensions.notes"), &part.dimensions.notes)?;
     validate::mounting_hole_count(
-        "dimensions.mounting_holes",
-        input.dimensions.mounting_holes.len(),
+        &path("dimensions.mounting_holes"),
+        part.dimensions.mounting_holes.len(),
     )?;
-    validate::tags("tags", &input.tags)?;
-    validate::extra("extra", &input.extra)?;
-    validate::quantity_or_zero("initial_stock", input.initial_stock)
+    validate::tags(&path("tags"), &part.tags)?;
+    validate::extra(&path("extra"), &part.extra)
 }
 
-fn not_in_catalog(field: &str, value: &str, allowed: &[&str]) -> Error {
-    Error::invalid_input(field, format!("there is no {field} `{value}`"))
+fn not_in_catalog(field: &str, kind: &str, value: &str, allowed: &[&str]) -> Error {
+    Error::invalid_input(field, format!("there is no {kind} `{value}`"))
         .with_hint(format!("Send one of: {}.", allowed.join(", ")))
         .with_detail("allowed", allowed)
 }
 
-fn check_duplicates(tx: &Tx<'_>, part: &NewPart, allow_duplicate: bool) -> Result<()> {
-    let duplicates = find_duplicates(tx, &part.keys())?;
+/// The unique key of `existing` was given for another part.
+fn hard_key_conflict(tx: &Tx<'_>, existing: PartId) -> Result<Error> {
+    Ok(Error::conflict(
+        ConflictReason::UniqueKey,
+        "the inventory already has a part with this manufacturer and MPN",
+    )
+    .with_hint("Use the id of the existing part, or correct the manufacturer or the MPN.")
+    .with_detail("existing", load_summary(tx, existing)?))
+}
+
+fn check_duplicates(tx: &Tx<'_>, keys: &DuplicateKeys, allow_duplicate: bool) -> Result<()> {
+    let duplicates = find_duplicates(tx, keys)?;
     if let Some((id, _)) = duplicates.iter().find(|(_, key)| *key == MatchedKey::Hard) {
-        return Err(Error::conflict(
-            ConflictReason::UniqueKey,
-            "the inventory already has a part with this manufacturer and MPN",
-        )
-        .with_hint("Use the id of the existing part, or correct the manufacturer or the MPN.")
-        .with_detail("existing", load_summary(tx, *id)?));
+        return Err(hard_key_conflict(tx, *id)?);
     }
     if allow_duplicate || duplicates.is_empty() {
         return Ok(());
