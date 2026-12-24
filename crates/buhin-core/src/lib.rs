@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod id;
+pub mod money;
 mod text;
 pub mod time;
 
