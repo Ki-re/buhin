@@ -33,7 +33,7 @@ pub struct BomSetLinesInput {
     /// Id or slug of the project.
     pub project: String,
     /// The lines, 1 to 500, each for another part.
-    #[schemars(length(min = 1, max = 500))]
+    #[schemars(length(min = 1, max = validate::MAX_BOM_LINES))]
     pub lines: Vec<BomLineInput>,
 }
 
@@ -149,6 +149,7 @@ impl Op for BomSetLines {
 
 /// The rules that need no database.
 fn check_lines(lines: &[BomLineInput]) -> Result<()> {
+    validate::bom_line_count("lines", lines.len())?;
     let mut seen = BTreeSet::new();
     for (index, line) in lines.iter().enumerate() {
         validate::quantity(&format!("lines[{index}].quantity"), line.quantity)?;
@@ -190,7 +191,7 @@ pub struct BomRemoveLinesInput {
     /// Id or slug of the project.
     pub project: String,
     /// The parts whose lines to remove, 1 to 500. A part without a line is ignored.
-    #[schemars(length(min = 1, max = 500))]
+    #[schemars(length(min = 1, max = validate::MAX_BOM_LINES))]
     pub part_ids: Vec<PartId>,
 }
 
@@ -221,6 +222,7 @@ impl Op for BomRemoveLines {
     type Prepared = ();
 
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
+        validate::bom_line_count("part_ids", input.part_ids.len())?;
         let project = writable_project(tx, &input.project)?;
         let mut delete = tx
             .conn()

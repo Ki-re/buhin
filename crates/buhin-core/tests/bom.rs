@@ -67,11 +67,8 @@ fn stock(buhin: &Buhin, op: &str, reason: &str, part: &str, quantity: i64) {
     call(buhin, op, of_lamp(input)).unwrap();
 }
 
-fn archive_part(home: &TestHome, part: &str) {
-    sql(
-        home,
-        &format!("UPDATE parts SET archived_at = '{PAST}' WHERE id = '{part}'"),
-    );
+fn archive_part(buhin: &Buhin, part: &str) {
+    call(buhin, "part_archive", json!({"part_id": part})).unwrap();
 }
 
 fn archive_lamp(buhin: &Buhin) {
@@ -251,6 +248,31 @@ fn bad_lines_are_invalid_input() {
 }
 
 #[test]
+fn a_call_has_1_to_500_lines() {
+    let (home, buhin) = lamp();
+    // Unknown parts, so that a list of a good length gets as far as the store.
+    let ids: Vec<String> = (0..501)
+        .map(|number| format!("0193f1c0-0000-7000-8000-{number:012}"))
+        .collect();
+    let input = |count: usize| {
+        let lines: Vec<_> = ids[..count]
+            .iter()
+            .map(|id| json!({"part_id": id, "quantity": 1}))
+            .collect();
+        of_lamp(json!({"lines": lines}))
+    };
+    let removal = |count: usize| of_lamp(json!({"part_ids": ids[..count]}));
+    for count in [0, 501] {
+        rejects(&buhin, "bom_set_lines", input(count), "lines");
+        rejects(&buhin, "bom_remove_lines", removal(count), "part_ids");
+    }
+    fails(&buhin, "bom_set_lines", input(500), "not_found");
+    let output = call(&buhin, "bom_remove_lines", removal(500)).unwrap();
+    assert_eq!(output["removed"], 0);
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn a_line_is_pinned_to_an_offer_of_its_part() {
     let (home, buhin) = lamp();
     let [a, b] = ["a", "b"].map(|name| add_part(&buhin, name, 0));
@@ -290,7 +312,7 @@ fn archived_records_refuse_lines() {
     let (home, buhin) = lamp();
     let [a, b] = ["a", "b"].map(|name| add_part(&buhin, name, 0));
     set(&buhin, json!([{"part_id": a, "quantity": 1}]));
-    archive_part(&home, &a);
+    archive_part(&buhin, &a);
     let line = |part: &str| json!({"lines": [{"part_id": part, "quantity": 2}]});
     is_archived(&buhin, "bom_set_lines", line(&a));
     // The way out when an archived part is in the way.
@@ -534,7 +556,7 @@ fn empty_and_archived_boms_can_be_read() {
     assert_eq!(get(&buhin, json!({}))["bom"], empty);
     let part = add_part(&buhin, "a", 0);
     set(&buhin, json!([{"part_id": part, "quantity": 1}]));
-    archive_part(&home, &part);
+    archive_part(&buhin, &part);
     archive_lamp(&buhin);
     let output = get(&buhin, json!({}));
     assert_eq!(output["project"]["status"], "archived");
@@ -779,7 +801,7 @@ fn archived_records_are_not_allocated() {
     let part = add_part(&buhin, "a", 3);
     set(&buhin, json!([{"part_id": part, "quantity": 3}]));
     allocate(&buhin, json!({}));
-    archive_part(&home, &part);
+    archive_part(&buhin, &part);
     // Nothing is needed of it.
     assert_eq!(allocate(&buhin, json!({}))["fully_allocated"], true);
     // Refused even when there is nothing to take.
