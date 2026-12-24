@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::header::SET_COOKIE;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
@@ -28,11 +28,15 @@ pub(crate) const COOKIE_NAME: &str = "buhin_session";
 /// Makes guessing slow. Other requests are answered in the meantime.
 const DELAY: Duration = Duration::from_secs(1);
 
+/// The form has two short fields, and everybody can send it.
+const MAX_LOGIN_BODY: usize = 16 * 1024;
+
 const TITLE: &str = "Log in";
 const LABEL: &str = "Access token";
 
 pub(crate) fn routes() -> Router<App> {
-    Router::new().route(PATH, get(show).post(submit))
+    let page = get(show).post(submit);
+    Router::new().route(PATH, page.layer(DefaultBodyLimit::max(MAX_LOGIN_BODY)))
 }
 
 /// What is wrong with a login.

@@ -1,14 +1,17 @@
 //! Requests against the router, without a socket.
 
+use std::io;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use buhin_core::home::Home;
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use buhin_web::{App, Config, protect, router};
 use http_body_util::BodyExt;
+use http_body_util::channel::Channel;
 use serde_json::Value;
 use tokio::runtime::Runtime;
 use tower::ServiceExt;
@@ -82,6 +85,21 @@ impl Site {
     #[track_caller]
     pub fn send(&self, request: Request<Body>) -> Answer {
         self.runtime.block_on(answer(self.router.clone(), request))
+    }
+
+    /// Sends a request whose body stops after `start` and never ends. Returns the answer and how
+    /// long it took on a clock that runs ahead whenever nothing else is left to do.
+    #[track_caller]
+    pub fn send_and_stall(&self, request: Request<Body>, start: Vec<u8>) -> (Answer, Duration) {
+        let (mut sender, body) = Channel::<Bytes, io::Error>::new(1);
+        let request = request.map(|_| Body::new(body));
+        self.runtime.block_on(async {
+            tokio::time::pause();
+            let before = tokio::time::Instant::now();
+            sender.send_data(start.into()).await.unwrap();
+            let answer = answer(self.router.clone(), request).await;
+            (answer, before.elapsed())
+        })
     }
 
     /// A request with the right host.

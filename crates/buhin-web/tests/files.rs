@@ -4,7 +4,7 @@
 mod support;
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -12,7 +12,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{Method, Request};
 use buhin_core::Error;
 use buhin_core::home::Home;
@@ -22,6 +22,7 @@ use buhin_web::temp::TempFile;
 use buhin_web::ui::form::Prefix;
 use buhin_web::upload::upload;
 use buhin_web::{App, Config, protect};
+use http_body_util::channel::Channel;
 use maud::html as markup;
 use support::http::{Answer, Site, set};
 
@@ -245,10 +246,68 @@ fn a_file_over_the_limit_is_refused_and_leaves_nothing() {
         let title = answer.texts(".alert-title").concat();
         assert!(title.ends_with("Choose the file again."), "{title}");
     }
-    let text = vec![b'x'; 8 * 1024 * 1024 + 1];
-    let answer = uploads.send(&[uploads.csrf(), ("notes", None, &text)]);
-    assert_eq!(answer.status, 413);
     assert_eq!(uploads.received(), 1);
+}
+
+#[test]
+fn the_texts_of_an_upload_have_a_limit() {
+    let uploads = Uploads::new();
+    let half = vec![b'x'; 4 * 1024 * 1024];
+    let long_name = "n".repeat(half.len());
+    let empty_fields = vec![("a", None, &b""[..]); 1001];
+    for parts in [
+        &[("a", None, &half[..]), ("b", None, &half), ("c", None, b"")][..],
+        &[
+            ("a", None, &half),
+            (&long_name, None, b""),
+            ("c", None, b""),
+        ],
+        &empty_fields,
+        &empty_fields
+            .iter()
+            .map(|_| ("a", Some(""), &b""[..]))
+            .collect::<Vec<_>>(),
+    ] {
+        assert_eq!(uploads.send(parts).status, 413);
+    }
+    // The token and the file are two of the thousand.
+    let mut parts = vec![uploads.csrf()];
+    parts.extend(&empty_fields[..998]);
+    parts.push(("file", Some("x"), b"x"));
+    assert_eq!(uploads.send(&parts).status, 303);
+    assert_eq!(uploads.received(), 1);
+}
+
+#[test]
+fn an_upload_without_an_end_is_refused_while_it_is_sent() {
+    let uploads = Uploads::new();
+    for start in ["", "--xx\r\nX-Endless: "] {
+        let (mut sender, body) = Channel::<Bytes, io::Error>::new(1);
+        let request = uploads.request(Vec::new()).map(|_| Body::new(body));
+        let answer = uploads.site.runtime.block_on(async {
+            tokio::spawn(async move {
+                let mut piece = Bytes::from(start);
+                while sender.send_data(piece).await.is_ok() {
+                    piece = Bytes::from(vec![b'x'; 1024 * 1024]);
+                }
+            });
+            support::http::answer(uploads.site.router.clone(), request).await
+        });
+        assert_eq!(answer.status, 413, "{start}");
+    }
+}
+
+#[test]
+fn an_upload_that_stalls_is_cut_off_and_leaves_nothing() {
+    let uploads = Uploads::new();
+    let body = multipart(&[uploads.csrf(), ("file", Some("x"), &[0; 200_000])]);
+    let request = uploads.request(Vec::new());
+    let half = body[..body.len() / 2].to_vec();
+    let (answer, time) = uploads.site.send_and_stall(request, half);
+    assert_eq!(answer.status, 408);
+    assert_eq!(time.as_secs(), 60);
+    assert_eq!(temp_files(uploads.site.home()), [] as [PathBuf; 0]);
+    assert_eq!(uploads.received(), 0);
 }
 
 #[test]

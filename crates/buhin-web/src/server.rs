@@ -77,7 +77,7 @@ mod tests {
     use std::net::{SocketAddr, TcpStream};
     use std::sync::mpsc;
     use std::thread;
-    use std::time::Instant;
+    use std::time::{Instant, SystemTime};
 
     use buhin_core::ErrorCode;
     use buhin_core::testkit::TestHome;
@@ -96,6 +96,12 @@ mod tests {
     #[test]
     fn answers_a_socket_and_stops_when_told() {
         let home = TestHome::new();
+        home.open();
+        let left_behind = home.home().tmp().join("upload-old");
+        let file = std::fs::File::create(&left_behind).unwrap();
+        let day_and_hour = Duration::from_secs(25 * 60 * 60);
+        file.set_modified(SystemTime::now() - day_and_hour).unwrap();
+        drop(file);
         let config = config(&home, "127.0.0.1:0".parse().unwrap());
         let (tell_address, address) = mpsc::channel();
         let (stop, stopped) = oneshot::channel::<()>();
@@ -104,6 +110,7 @@ mod tests {
             serve_until(&config, ready, async { stopped.await.unwrap() })
         });
         let address = address.recv().unwrap();
+        assert!(!left_behind.exists());
         let host = address.strip_prefix("http://").unwrap();
         let mut connection = TcpStream::connect(host).unwrap();
         let body = r#"{"name":"Lamp"}"#;

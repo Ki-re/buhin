@@ -6,9 +6,11 @@
 
 use std::fmt::Display;
 use std::str::FromStr;
+use std::time::Duration;
 
+use axum::body::Body;
 use axum::extract::rejection::RawPathParamsRejection;
-use axum::extract::{Form, FromRequest, RawPathParams, Request, State};
+use axum::extract::{Form, FromRequest, RawForm, RawPathParams, Request, State};
 use axum::http::header::{CONTENT_TYPE, LOCATION};
 use axum::http::{HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
@@ -17,6 +19,7 @@ use buhin_core::home::Home;
 use buhin_core::op::{CallMeta, Op, OpKind, Reply};
 use buhin_core::{Buhin, Error, Result, validate};
 use maud::Html;
+use tokio::time::timeout;
 
 use crate::app::{App, random_hex, same_secret};
 use crate::problem::{self, At};
@@ -25,6 +28,12 @@ use crate::ui::join;
 
 /// The actor of every write of a page.
 const ACTOR: &str = "web";
+
+/// Far more than any form of a page has. Each field costs memory, however short it is.
+pub(crate) const MAX_FIELDS: usize = 1000;
+
+/// How long a form may take to arrive, and how long an upload may send nothing.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Why a request did not do what it asked for.
 #[derive(Debug, Clone, PartialEq)]
@@ -263,8 +272,24 @@ pub(crate) fn has_csrf(values: &Values, token: &str) -> bool {
     same_secret(values.get("csrf"), token)
 }
 
+/// Stops waiting for a client that does not send.
+pub(crate) async fn in_time<T>(received: impl Future<Output = T>) -> Result<T, StatusCode> {
+    let late = |_| StatusCode::REQUEST_TIMEOUT;
+    timeout(PATIENCE, received).await.map_err(late)
+}
+
 /// Reads a URL-encoded body, or says why it is refused.
 pub(crate) async fn read_form(request: Request) -> Result<Values, StatusCode> {
+    let (parts, body) = request.into_parts();
+    let raw = Request::from_parts(parts.clone(), body);
+    let RawForm(raw) = in_time(RawForm::from_request(raw, &()))
+        .await?
+        .map_err(|rejection| rejection.status())?;
+    // Counted before they are parsed, which makes two texts of each.
+    if raw.split(|byte| *byte == b'&').count() > MAX_FIELDS {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let request = Request::from_parts(parts, Body::from(raw));
     Form::<Vec<(String, String)>>::from_request(request, &())
         .await
         .map(|Form(pairs)| pairs.into())

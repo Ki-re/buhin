@@ -106,6 +106,22 @@ fn guessing_a_token_keeps_nobody_waiting() {
 }
 
 #[test]
+fn a_login_is_short_and_arrives_soon() {
+    let site = Site::reached(Reach::Public);
+    let csrf = site.get("/login").hidden("csrf");
+    // Each character takes three bytes in the body.
+    for (length, status) in [(5_000, 401), (6_000, 413)] {
+        let token = "x".repeat(length);
+        let answer = site.post("/login", &[("csrf", &csrf), ("token", &token)]);
+        assert_eq!(answer.status, status, "{length}");
+    }
+    let request = site.form_request("/login", &[]);
+    let (answer, time) = site.send_and_stall(request, b"csrf=".to_vec());
+    assert_eq!(answer.status, 408);
+    assert_eq!(time.as_secs(), 60);
+}
+
+#[test]
 fn without_a_token_there_is_no_login() {
     let site = Site::new();
     assert_eq!(site.get("/login").status, 404);
@@ -337,6 +353,11 @@ fn a_form_is_read_up_to_the_limit() {
     let too_large = send(3 * 1024 * 1024);
     assert_eq!(too_large.status, 413);
     assert_eq!(too_large.texts("h1"), ["Request refused"]);
+    for (more, status) in [(999, 200), (1000, 413)] {
+        let mut fields = vec![("idempotency_key", "k")];
+        fields.resize(1 + more, ("a", ""));
+        assert_eq!(site.post("/parts", &fields).status, status, "{more}");
+    }
     let mut json = site.form_request("/parts", &[]);
     support::http::set(&mut json, "content-type", "application/json");
     assert_eq!(site.send(json).status, 415);

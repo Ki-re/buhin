@@ -6,6 +6,8 @@ mod support;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderValue, Method, Request, StatusCode};
+use buhin_core::id::PartId;
+use buhin_core::ops::projects::{ProjectCreate, ProjectCreateInput};
 use buhin_core::ops::stock::{StockSet, StockSetInput};
 use buhin_web::page::{Notice, get, html, post, redirect};
 use buhin_web::problem::{FormPlace, answer};
@@ -181,7 +183,14 @@ fn stock_pages() -> Router<buhin_web::App> {
         .route(
             "/parts/{id}/edit",
             get(move |request| {
-                count(request, 99)?;
+                request.id::<PartId>("id", "part")?;
+                // It needs no idempotency key, so nothing but the method can refuse it.
+                request.run::<ProjectCreate>(ProjectCreateInput {
+                    name: "written".to_owned(),
+                    slug: None,
+                    description: String::new(),
+                    currency: None,
+                })?;
                 Ok(html(StatusCode::OK, markup! { "done" }))
             }),
         )
@@ -295,12 +304,16 @@ fn a_get_request_never_writes() {
     for method in [Method::GET, Method::HEAD] {
         let answer = site.send(site.request(method, &format!("{page}/edit")));
         assert_eq!(answer.status, 500);
+        let buhin = buhin_core::Buhin::open(site.home()).unwrap();
+        let projects = buhin.call("project_list", json!({}), &Default::default());
+        assert_eq!(projects.unwrap()["total"], 0);
     }
     // The address of a form is not a page.
     let answer = site.get(&format!("{page}/stock?quantity=1"));
     assert_eq!(answer.status, 405);
     assert_eq!(answer.header("allow"), "POST");
     assert_eq!(stock(&site, &page), 5);
+    site.assert_consistent();
 }
 
 fn bearer(site: &Site, value: &str) -> Answer {
@@ -453,6 +466,7 @@ fn every_answer_has_the_headers() {
         let cors = |name: &&axum::http::HeaderName| name.as_str().starts_with("access-control");
         assert_eq!(answer.headers.keys().find(cors), None);
     }
+    stock.assert_consistent();
 }
 
 #[test]
@@ -486,4 +500,5 @@ fn hostile_requests_are_answered() {
         request.headers_mut().insert(name, bytes);
         assert!(site.send(request).status.as_u16() < 500, "{name}");
     }
+    stock.assert_consistent();
 }

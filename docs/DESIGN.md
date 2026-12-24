@@ -2011,7 +2011,7 @@ Because of the key, submitting twice has the effect of submitting once.
   | An upload is larger than the limit | 413 | The form again: error at the file field, "Error: the file is larger than 256 MiB. Choose a smaller file." |
   | A page is asked for without the cookie of a login | 303, for a request of htmx 401 | The login page (section 4.10) |
   | The access token is wrong | 401 | The login page (section 4.10) |
-  | The hidden field `idempotency_key` is missing, blank or not a key; the body is no form, or larger than 8 MiB | 400, 415 or 413 | Error page "Request refused" |
+  | The hidden field `idempotency_key` is missing, blank or not a key; the body is no form, larger than the limits of ARCHITECTURE section 7, or does not arrive in time | 400, 415, 413 or 408 | Error page "Request refused" |
   | No page has this address, or it takes another method | 404 or 405 | Error page "Page not found" |
 
   An operation's error is shown by its code:

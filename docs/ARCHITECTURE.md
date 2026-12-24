@@ -718,6 +718,8 @@ running requests 10 seconds and store work whose client is gone at most 10 more.
 - `post` requires the hidden `idempotency_key` and passes it to every write of the page.
 - `problem::answer` is the one place that turns a failure into a status, an error
   summary and the errors at the controls (DESIGN sections 3.7 and 5.3).
+- A form has at most 1,000 fields and 8 MiB, that of the login 16 KiB, and arrives within
+  60 seconds. Otherwise it is refused with 413 or 408.
 - `format` holds the display formats and reads form fields (DESIGN sections 6.1 and 6.2).
 - The files under `/static/` are part of the binary. They are sent with
   `Cache-Control: no-cache` and an `ETag` of their content, so an upgrade shows at once.
@@ -752,7 +754,9 @@ Rules:
    client's filename goes through `safe_filename`. Upload calls carry no
    idempotency key: `attachment_add` and `package_import` are repeatable by
    content. The CSRF token comes before the file, or nothing is written. A client that
-   sends nothing for 60 seconds is cut off. On start, `tmp/upload-*` files older than 24
+   sends nothing for 60 seconds is cut off. The names and texts of the form have at most
+   8 MiB, its parts are at most 1,000, and the whole body has at most twice the size of
+   the largest file and 8 MiB. On start, `tmp/upload-*` files older than 24
    hours are removed; the files that a download is made from have such names too.
 8. Downloads (attachments, packages and BOMs) carry `Content-Disposition:
    attachment` with the safe filename and, instead of the policy of rule 5,

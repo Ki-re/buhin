@@ -3,7 +3,6 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::time::Duration;
 
 use axum::extract::multipart::{Field, MultipartError};
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Request, State};
@@ -13,15 +12,11 @@ use axum::routing::MethodRouter;
 use buhin_core::home::Home;
 use buhin_core::{Error, normalize};
 use tokio::task::spawn_blocking;
-use tokio::time::timeout;
 
 use crate::app::{App, MAX_BODY};
-use crate::page::{Failure, Incoming, PageRequest, Values, has_csrf, respond};
+use crate::page::{Failure, Incoming, MAX_FIELDS, PageRequest, Values, has_csrf, in_time, respond};
 use crate::problem;
 use crate::temp::TempFile;
-
-/// How long a client may send nothing.
-const STALL: Duration = Duration::from_secs(60);
 
 /// A file that a form sent. It is removed on drop.
 #[derive(Debug)]
@@ -50,6 +45,12 @@ enum Stop {
     Failed(Failure),
 }
 
+impl From<StatusCode> for Stop {
+    fn from(status: StatusCode) -> Self {
+        Self::Refused(status)
+    }
+}
+
 impl From<MultipartError> for Stop {
     fn from(error: MultipartError) -> Self {
         Self::Refused(error.status())
@@ -72,6 +73,10 @@ where
         + Sync
         + 'static,
 {
+    // Room for the texts, the file, and as much again of a file that is too large.
+    let max_body = usize::try_from(max_bytes.saturating_mul(2))
+        .unwrap_or(usize::MAX)
+        .saturating_add(MAX_BODY);
     axum::routing::post(
         move |State(app), params: Result<_, _>, request: Request| async move {
             let Some(incoming) = Incoming::new(app, &params, &request) else {
@@ -95,8 +100,7 @@ where
             .await
         },
     )
-    // The limits below take the place of the one for other bodies.
-    .layer(DefaultBodyLimit::disable())
+    .layer(DefaultBodyLimit::max(max_body))
 }
 
 /// Reads the whole form. What arrived before an error is in `values`.
@@ -108,8 +112,14 @@ async fn receive(
 ) -> Result<Upload, Stop> {
     let mut upload = None;
     let mut text_left = MAX_BODY;
+    let mut fields = 0;
     while let Some(field) = in_time(body.next_field()).await?? {
+        fields += 1;
+        if fields > MAX_FIELDS {
+            return Err(Stop::Refused(StatusCode::PAYLOAD_TOO_LARGE));
+        }
         let name = field.name().unwrap_or_default().to_owned();
+        spend(&mut text_left, name.len())?;
         match field.file_name() {
             None => {
                 let text = read_text(field, &mut text_left).await?;
@@ -135,17 +145,18 @@ async fn receive(
     })
 }
 
-async fn in_time<T>(future: impl Future<Output = T>) -> Result<T, Stop> {
-    let stalled = |_| Stop::Refused(StatusCode::REQUEST_TIMEOUT);
-    timeout(STALL, future).await.map_err(stalled)
+/// Counts the names and texts of a form against their limit.
+fn spend(left: &mut usize, bytes: usize) -> Result<(), Stop> {
+    *left = left
+        .checked_sub(bytes)
+        .ok_or(Stop::Refused(StatusCode::PAYLOAD_TOO_LARGE))?;
+    Ok(())
 }
 
 async fn read_text(mut field: Field<'_>, left: &mut usize) -> Result<String, Stop> {
     let mut text = Vec::new();
     while let Some(chunk) = in_time(field.chunk()).await?? {
-        *left = left
-            .checked_sub(chunk.len())
-            .ok_or(Stop::Refused(StatusCode::PAYLOAD_TOO_LARGE))?;
+        spend(left, chunk.len())?;
         text.extend_from_slice(&chunk);
     }
     Ok(String::from_utf8_lossy(&text).into_owned())
@@ -169,7 +180,7 @@ async fn save(home: &Home, mut field: Field<'_>, max_bytes: u64) -> Result<TempF
         size = size.saturating_add(chunk.len() as u64);
         if size > max_bytes {
             drop(open);
-            discard(field, max_bytes).await?;
+            discard(field).await?;
             return Err(Stop::Failed(Failure::TooLarge(max_bytes)));
         }
         open = blocking(move || {
@@ -187,14 +198,10 @@ struct OpenFile {
     temp: TempFile,
 }
 
-/// A browser shows the answer only after it has sent the form, so the rest is read for a while.
-async fn discard(mut field: Field<'_>, mut left: u64) -> Result<(), Stop> {
-    while let Some(chunk) = in_time(field.chunk()).await?? {
-        left = match left.checked_sub(chunk.len() as u64) {
-            Some(left) => left,
-            None => break,
-        };
-    }
+/// A browser shows the answer only after it has sent the form, so the rest is read until the
+/// limit of the body.
+async fn discard(mut field: Field<'_>) -> Result<(), Stop> {
+    while let Ok(Some(_)) = in_time(field.chunk()).await? {}
     Ok(())
 }
 
