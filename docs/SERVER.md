@@ -128,7 +128,7 @@ the other documents. Nothing else in the contract changes.
 | `store/search.rs`: the term queries as a public function `hits_sql(query: &str) -> Option<(String, Vec<String>)>`: the `UNION ALL` text and its parameters, over a table named `parts_fts`; `None` for a query without terms. In `part_search` and on the server a query without terms (`""`, `" "`) is the same as no query: it filters nothing | ARCHITECTURE 4 | SPEC R5 would otherwise be implemented twice |
 | The parameter filter of `part_search` is public, in the form given below this table. It holds no SQL, because `part_params` is keyed by `part_id` in the store and by `part_seq` on the server; each side writes its own `EXISTS` | `params.rs` | Same reason |
 | `package::listing(part: &ManifestPart, pointer) → Listing { summary, params, text }`: the `PartSummary`, the resolved parameters and the text for the index of a part in a package. It uses the parameter code of `package_import`, the summary code of `load_summary` and the body of `reindex_part` | `package/` | The server must index what an import would store |
-| `Package::open_with(source, ReadLimits { max_manifest_bytes, max_package_parts })`, which `Package::open` calls with the limits of FORMAT.md, and the field `Package::manifest_size`. Reading stops at the manifest limit; the parts are counted before they are validated. The error is `package_invalid`, pointer `""` or `/parts`, with `details.limit` (the field's name) and `details.max` | `package/reader.rs`, `package/manifest.rs` | `open` reads and validates up to 64 MiB before a server could refuse, and does not tell the size |
+| `Package::open_with(source, ReadLimits { max_manifest_bytes, max_package_parts })`, which `Package::open` calls with the limits of FORMAT.md, both after the check of the end of the archive (two rows below), and the field `Package::manifest_size`. Reading stops at the manifest limit; the parts are counted before they are validated. The error is `package_invalid`, pointer `""` or `/parts`, with `details.limit` (the field's name) and `details.max` | `package/reader.rs`, `package/manifest.rs` | `open` reads and validates up to 64 MiB before a server could refuse, and does not tell the size |
 | No error and no warning about a package has text from the package, in the form given below this table | `package/json.rs`, `package/manifest.rs`, the parameter step of `package_import`; FORMAT "Validation" | The errors quote values of the wrong type, unknown keys and parameter texts today. A rule in `registry_pull` alone would leave the same hole in `package_import`, `package_inspect` and the server |
 | `Package::open` and `open_with` check the end of the archive before the archive crate sees the file, as given below this table | `package/reader.rs`, FORMAT "Container" and "Limits" | The crate reserves memory for the number of entries a file declares, and keeps all their names, before `open` can compare the number with the limit. `ReadLimits` cannot help: it is looked at later |
 | `privacy_warnings` also counts parts with a non-empty `notes` in an offer, an attachment or the dimensions | `package/manifest.rs`, FORMAT "What a package contains" | It looks at the part's own notes only |
@@ -182,19 +182,22 @@ the last 65 557 bytes and refuses the file with `package_invalid`, pointer `""`,
 all of this holds:
 
 - the record and its comment end exactly at the end of the file;
+- both of its disk numbers are 0 and both of its entry counts are equal;
 - it declares at most 50 000 entries, and neither its size nor its offset of the central
   directory is the ZIP64 placeholder (all bits set), so a ZIP64 end record is never used;
 - the central directory is at most 16 MiB, starts at the declared offset, counted from
   the first byte of the file, with the signature of an entry unless there is none, and
   ends where the record starts.
 
-The last rule is what makes the check hold: the crate falls back to an earlier end record
-when the last one does not fit its directory, and that one could be a ZIP64 record again.
+All of it is needed. The crate falls back to an earlier end record when the last one
+names another disk, has two different counts, or does not fit its directory, and the
+earlier one, which can be hidden in the name of an entry, can use a ZIP64 record again.
 A ZIP64 extra field of a single entry is allowed. No package within FORMAT.md needs more:
 50 000 entries of `write_package` take about 6 MiB of directory, and all files together
 are below 4 GiB. Measured with `zip` 9.10.1: a file of 128 MiB that declares 1.5 million
-entries makes `Package::open` use 250 MiB today, also behind a second end record; the
-check refuses both, and a directory of long names, after reading 64 KiB.
+entries makes `Package::open` use 250 MiB today, also when an ordinary end record with
+one of these three faults follows. A directory of 1900 long names uses as much memory as
+the file has bytes.
 
 `PartSummary` is reused as it is. For a part in a registry, `on_hand` is 0,
 `archived` is false and `location` is absent; these three say nothing about the
@@ -1266,7 +1269,8 @@ Cases of limits, start and hostile answers that must exist:
   text under that key the import succeeds, and the key is not in `warnings`. The same
   files through `package_import` and `POST /packages`;
 - a file that declares millions of entries in a ZIP64 end record, the same file with a
-  second, ordinary end record behind it, and one with a central directory over 16 MiB:
+  second, ordinary end record behind it that names disk 1, has two different counts, or
+  does not fit its directory, and one with a central directory over 16 MiB:
   `package_invalid` from `Package::open`, `POST /packages` and `registry_pull`. The test
   of `Package::open` counts the bytes read from its source: less than 128 KiB, which
   shows that the archive crate never saw the file. A package with 50 000
