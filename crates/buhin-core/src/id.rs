@@ -3,7 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use uuid::{NoContext, Uuid};
+use uuid::{ContextV7, Uuid};
 
 use crate::error::{Error, Result};
 use crate::text::string_serde;
@@ -11,15 +11,16 @@ use crate::time::Timestamp;
 
 /// Any of the typed ids, for code that creates one without naming which.
 pub trait Id: Sized {
-    /// A new id with this time.
-    fn generate(at: Timestamp) -> Self;
+    /// A new id with this time, greater than every id that `ids` made for it before.
+    fn generate(at: Timestamp, ids: &ContextV7) -> Self;
 }
 
-fn new_uuid(at: Timestamp) -> Uuid {
-    // A clock set before 1970 must not stop a write: the random bits keep the id unique.
-    let millis = u64::try_from(at.unix_millis()).unwrap_or(0);
+fn new_uuid(at: Timestamp, ids: &ContextV7) -> Uuid {
+    // A clock set before 1970 must not stop a write. The time is then 1 ms, because at 0 the
+    // context counts from 0 instead of a random number.
+    let millis = u64::try_from(at.unix_millis()).unwrap_or(0).max(1);
     let nanos = u32::try_from(millis % 1000 * 1_000_000).unwrap_or(0);
-    Uuid::new_v7(uuid::Timestamp::from_unix(NoContext, millis / 1000, nanos))
+    Uuid::new_v7(uuid::Timestamp::from_unix(ids, millis / 1000, nanos))
 }
 
 fn parse_uuid(field: &str, text: &str) -> Result<Uuid> {
@@ -41,16 +42,9 @@ macro_rules! ids {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name(Uuid);
 
-        impl $name {
-            /// A new id. Inside an operation the time comes from the transaction.
-            pub fn new(at: Timestamp) -> Self {
-                Self(new_uuid(at))
-            }
-        }
-
         impl Id for $name {
-            fn generate(at: Timestamp) -> Self {
-                Self::new(at)
+            fn generate(at: Timestamp, ids: &ContextV7) -> Self {
+                Self(new_uuid(at, ids))
             }
         }
 
@@ -97,22 +91,23 @@ mod tests {
     const TEXT: &str = "0193f1c0-0000-7000-8000-000000000001";
 
     #[test]
-    fn new_ids_are_version_7_with_the_given_time() {
-        let at: Timestamp = "2026-12-24T10:00:00.123Z".parse().unwrap();
-        let id = PartId::new(at);
-        assert_eq!(id.0.get_version_num(), 7);
-        let (secs, nanos) = id.0.get_timestamp().unwrap().to_unix();
-        assert_eq!(
-            secs * 1000 + u64::from(nanos / 1_000_000),
-            u64::try_from(at.unix_millis()).unwrap()
-        );
-        assert_ne!(id, PartId::new(at));
-    }
-
-    #[test]
-    fn a_time_before_1970_still_gives_an_id() {
-        let at = "1960-01-01T00:00:00Z".parse().unwrap();
-        assert_ne!(PartId::new(at), PartId::new(at));
+    fn new_ids_are_version_7_with_the_given_time_and_rise() {
+        for (at, millis) in [
+            ("2026-12-24T10:00:00.123Z", 1_798_106_400_123),
+            // The earliest time an id is given.
+            ("1970-01-01T00:00:00Z", 1),
+            ("1960-01-01T00:00:00Z", 1),
+        ] {
+            let at = at.parse().unwrap();
+            let context = ContextV7::new();
+            let ids: Vec<_> = (0..1_000).map(|_| PartId::generate(at, &context)).collect();
+            assert!(ids.is_sorted_by(|a, b| a < b && a.to_string() < b.to_string()));
+            for id in ids {
+                assert_eq!(id.0.get_version_num(), 7);
+                let (secs, nanos) = id.0.get_timestamp().unwrap().to_unix();
+                assert_eq!(secs * 1000 + u64::from(nanos / 1_000_000), millis);
+            }
+        }
     }
 
     #[test]

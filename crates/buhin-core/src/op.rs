@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use uuid::ContextV7;
 
 use crate::buhin::Buhin;
 use crate::error::{Error, Result};
@@ -114,6 +115,7 @@ pub struct Tx<'a> {
     env: &'a Env,
     actor: &'a str,
     now: Timestamp,
+    ids: ContextV7,
 }
 
 impl<'a> Tx<'a> {
@@ -124,6 +126,7 @@ impl<'a> Tx<'a> {
             env,
             actor,
             now: Timestamp::now(),
+            ids: ContextV7::new(),
         }
     }
 
@@ -141,9 +144,10 @@ impl<'a> Tx<'a> {
         self.actor
     }
 
-    /// A new id with the time of the transaction.
+    /// A new id with the time of the transaction. The ids of one transaction rise in the order
+    /// they are made.
     pub fn new_id<T: Id>(&self) -> T {
-        T::generate(self.now)
+        T::generate(self.now, &self.ids)
     }
 
     /// The files of the store.
@@ -433,11 +437,13 @@ pub(crate) fn to_json(value: &impl Serialize) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::collections::HashSet;
 
     use serde::Deserialize;
 
     use super::*;
     use crate::error::ErrorCode;
+    use crate::id::PartId;
     use crate::store::projects::find_project;
     use crate::testkit::{TestHome, add_project, assert_store_consistent, with_tx};
 
@@ -494,6 +500,32 @@ mod tests {
         };
         let slug = slug.to_owned();
         buhin.run::<Toy>(ToyInput { slug }, &meta)
+    }
+
+    #[test]
+    fn ids_rise_within_a_transaction_and_differ_between_two() {
+        let home = TestHome::new();
+        let buhin = home.open();
+        for now in ["2026-12-24T10:00:00.123Z", "1960-01-01T00:00:00Z"] {
+            let ids_of_one = || {
+                let mut ids = Vec::new();
+                with_tx(&buhin, |tx| {
+                    let tx = Tx {
+                        now: now.parse().unwrap(),
+                        ..Tx::new(tx.conn, tx.env, tx.actor)
+                    };
+                    ids.extend((0..10_000).map(|_| tx.new_id::<PartId>()));
+                });
+                ids
+            };
+            let (first, second) = (ids_of_one(), ids_of_one());
+            assert!(first.is_sorted_by(|a, b| a < b));
+            // Each transaction counts from its own random number, which is before the last 32 bits.
+            let count = |id: PartId| id.to_string()[..28].to_owned();
+            assert_ne!(count(first[0]), count(second[0]), "{now}");
+            let distinct: HashSet<_> = first.iter().chain(&second).collect();
+            assert_eq!(distinct.len(), 20_000);
+        }
     }
 
     #[test]

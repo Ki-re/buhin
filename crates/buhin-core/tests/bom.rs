@@ -774,6 +774,26 @@ fn a_bom_is_allocated_once() {
 }
 
 #[test]
+fn the_movements_of_one_allocation_have_rising_ids() {
+    let (home, buhin) = lamp();
+    // Given in another order than that of the lines, which is by name.
+    let input: Vec<_> = (0..20)
+        .map(|i| add_part(&buhin, &format!("part {:02}", i * 7 % 20), 1))
+        .map(|part| json!({"part_id": part, "quantity": 1}))
+        .collect();
+    set(&buhin, json!(input));
+    let lines = lines(&buhin);
+    let mut movements = allocate(&buhin, json!({}))["movements"].take();
+    let movements = movements.as_array_mut().unwrap();
+    movements.sort_by_key(|movement| movement["id"].as_str().unwrap().to_owned());
+    let parts = |items: &[Value]| -> Vec<Value> {
+        items.iter().map(|item| item["part_id"].clone()).collect()
+    };
+    assert_eq!(parts(movements), parts(lines.as_array().unwrap()));
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn a_short_bom_moves_nothing_or_what_is_there() {
     let (home, buhin) = lamp();
     let [enough, none] =

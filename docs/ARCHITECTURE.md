@@ -306,7 +306,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Primitive | File | Contract |
 |---|---|---|
 | `Error`, `ErrorCode`, `Result` | `error.rs` | Stable codes (section 6); `message`, `hint`, `details`, `retryable` |
-| Typed ids | `id.rs` | `PartId`, `OfferId`, `SupplierId`, `ProjectId`, `AttachmentId`, `MovementId`; UUIDv7; a malformed id is `invalid_input` |
+| Typed ids | `id.rs` | `PartId`, `OfferId`, `SupplierId`, `ProjectId`, `AttachmentId`, `MovementId`; UUIDv7; the ids of one transaction (`Tx::new_id`) rise in the order they were made; a malformed id is `invalid_input` |
 | `Timestamp` | `time.rs` | RFC 3339 UTC, millisecond precision; supplied by the transaction, never read from the clock inside an operation |
 | `Money`, `Currency` | `money.rs` | `i64` micro-units; decimal string in JSON; a JSON number is accepted through its shortest decimal text; more than six fractional digits or overflow is `invalid_input`; checked arithmetic; half-up rounding helper for derived values; every amount, given or computed, stays within the amount limit: arithmetic whose result exceeds it is an error, so any amount that was written can be read back |
 | `Quantity` | `units.rs` | Parse and format electronics notation to SI. The SI value is built from one decimal conversion of mantissa digits and exponent (never by multiplying floats), so equal quantities are equal numbers; the canonical text re-parses to the same number; total, never panics |

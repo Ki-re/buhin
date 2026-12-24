@@ -149,8 +149,8 @@ Each requirement is verified by an automated test unless marked (manual).
   with one identity in the input of `part_create` are `invalid_input`.
   `part_create` takes `offers` with the fields of `offer_set` except the ids,
   and writes them together with the part or not at all. A part's offers are
-  listed by creation time, then id; those of one `part_create` have the same
-  creation time, so they do not keep the order of the input.
+  listed by creation time, then id; those of one `part_create` come back in the
+  order of the input.
 - R14. Listing URLs must be `http` or `https` without user information.
 
 ### Stock

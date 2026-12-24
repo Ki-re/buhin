@@ -641,6 +641,34 @@ fn the_best_price_per_currency_follows_the_offers() {
 }
 
 #[test]
+fn offers_given_with_a_part_keep_their_order() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let suppliers: Vec<_> = (0..20).map(|i| format!("Shop {}", i * 7 % 20)).collect();
+    let offers: Vec<_> = suppliers
+        .iter()
+        .map(|supplier| json!({"supplier": supplier, "currency": "USD"}))
+        .collect();
+    let input = json!({"name": "a", "category": "other", "offers": offers});
+    let first = buhin
+        .call("part_create", input.clone(), &keyed("k"))
+        .unwrap();
+    let again = buhin.call("part_create", input, &keyed("k")).unwrap();
+    assert_eq!(again["replayed"], true);
+    let stored = part_of(&buhin, first["part"]["id"].as_str().unwrap());
+    for part in [&first["part"], &again["part"], &stored] {
+        let listed: Vec<_> = part["offers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|offer| offer["supplier"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, suppliers);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn a_key_repeats_the_first_answer() {
     let home = TestHome::new();
     let buhin = home.open();
