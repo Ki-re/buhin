@@ -3,4 +3,6 @@
 
 pub mod check;
 #[cfg(test)]
+pub mod forms;
+#[cfg(test)]
 pub mod http;
