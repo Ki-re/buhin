@@ -348,7 +348,13 @@ mod tests {
         let limit = Duration::from_millis(200);
         let sqlite_waits =
             || -> i64 { waiter.conn.pragma_query_one(None, "busy_timeout").unwrap() };
+        // Counted from the first attempt, so never before the deadline of `retry_busy`.
+        let mut end = None;
+        let mut is_last = false;
         let error = retry_busy(&waiter.conn, limit, || {
+            assert!(!is_last, "retried after the limit");
+            let now = Instant::now();
+            is_last = now >= *end.get_or_insert(now + limit);
             assert!(u128::try_from(sqlite_waits()).unwrap() <= limit.as_millis());
             Ok(Transaction::new_unchecked(
                 &waiter.conn,
