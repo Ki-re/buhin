@@ -371,7 +371,7 @@ fn tool(operation: &Operation) -> Value {
             "readOnlyHint": is_read_only,
             "destructiveHint": !(is_read_only || only_adds),
             "idempotentHint": true,
-            "openWorldHint": false,
+            "openWorldHint": operation.network,
         },
     })
 }
@@ -388,6 +388,18 @@ mod tests {
                 Line::TooLong => lines.push(None),
                 Line::End => return lines,
             }
+        }
+    }
+
+    #[test]
+    fn a_tool_that_uses_the_network_is_open_world() {
+        let mut operation = Buhin::registry().get("part_get").unwrap().clone();
+        for network in [false, true] {
+            operation.network = network;
+            assert_eq!(
+                tool(&operation)["annotations"]["openWorldHint"],
+                json!(network)
+            );
         }
     }
 

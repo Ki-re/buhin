@@ -38,6 +38,10 @@ impl Buhin {
     }
 
     /// Calls the operation `O` with a typed input. The same rules apply as in `call`.
+    ///
+    /// A number that is not finite has no JSON form and reaches the operation as null: an optional
+    /// measure is then absent, and a patch clears it. Check numbers before the call, as the web
+    /// form reader does.
     pub fn run<O: Op>(&self, input: O::Input, meta: &CallMeta) -> Result<Reply<O::Output>> {
         invoke::<O>(self, to_json(&input)?, meta)
     }

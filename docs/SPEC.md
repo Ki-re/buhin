@@ -39,10 +39,11 @@ memory: one local inventory that any agent can search, extend and draw stock fro
 ## 4. Interfaces
 
 All interfaces expose the **same operations** (section 6) with the same names,
-inputs, outputs and errors. One exception: operations that take a filesystem path
+inputs, outputs and errors. Two exceptions. Operations that take a filesystem path
 (marked *paths* in section 6) exist only where the caller shares the machine's
 filesystem, that is the CLI and the MCP stdio server. Over HTTP the web view
-offers upload and download for the same purpose.
+offers upload and download for the same purpose. Operations that reach another machine,
+or manage which ones are reached, are not offered over HTTP either.
 
 | Interface | Use |
 |---|---|
@@ -187,7 +188,8 @@ Each requirement is verified by an automated test unless marked (manual).
   alternative offers; and totals per currency. The costing rule is section 7.
   The pin is reported as stored (`pinned_offer_id`), apart from the selected offer
   and also when it is retired. Lines are ordered by part name in any letter case,
-  then by part id.
+  then by part id. A BOM is always readable with `builds` = 1: an amount that is
+  out of range is left out with a warning.
 - R24. BOM export formats: JSON, CSV, Markdown, returned as text. CSV cells that
   start with `=`, `+`, `-`, `@`, tab or carriage return are prefixed with `'`;
   Markdown cells escape `|`, `\` and `<`, and line breaks become a space.
@@ -347,9 +349,15 @@ one that is not retired and has at least one price break.
    The price break is the one with the greatest `min_qty ≤ order_qty`.
    `cost(n) = (order_qty / pack_qty) × pack_price`, exact.
    `unit_price = pack_price / pack_qty`, derived.
+   An offer whose amounts for a line (step 5) are out of range counts as an offer
+   without a price for that line: it is neither selected nor listed as an
+   alternative, and the line gets a warning that names its supplier. It still
+   counts in step 1. A `required` that does not fit is `invalid_input` for
+   `builds`.
 4. Selected offer. A pinned offer that is priced is used. A pinned offer that is
    retired is ignored with a warning. A pinned offer without a price makes the
-   line `unpriced`. Otherwise, among priced offers in C, the lowest
+   line `unpriced`; when it is without one because it is out of range, the line
+   has no selected offer. Otherwise, among priced offers in C, the lowest
    `cost(required)`; ties by lowest unit price, then earliest `created_at`, then
    smallest offer id. If the part
    has no priced offer in C, the same rule within the alphabetically first
@@ -364,7 +372,8 @@ one that is not retired and has at least one price break.
    when it is retired.
 6. Totals: `material_cost` (the sum of the line costs) and `buy_cost` as maps
    `currency → amount`, plus `unpriced_lines` and `short_lines`. Amounts in different currencies are never
-   added or compared.
+   added or compared. A total that is out of range is left out of its map, with a
+   warning that names the currency.
 
 Example: pack of 10 for 1.20, `moq` 12, one break at `min_qty` 10. For `n = 1`:
 `order_qty = ceil(max(1, 12, 10) / 10) × 10 = 20`, cost `2 × 1.20 = 2.40`,

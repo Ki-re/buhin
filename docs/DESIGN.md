@@ -2069,7 +2069,7 @@ to one operation: when "Change stock" is sent again with an option of another op
 | `not_found`, for any other record | 404 | Error page (section 4.10). The record is one that the address names |
 | `package_invalid` | 422 | The form again: error at "File" |
 | `busy` | 503 | The form again: "Error: the inventory is busy and nothing was saved. Submit the form again." |
-| `io`, `store`, `internal`, `unknown_op`, `idempotency_key_required` | 500 | Error page |
+| `io`, `store`, `internal`, `unknown_op`, `idempotency_key_required`, `unavailable`, `unauthorized` | 500 | Error page |
 
 ### 5.4 Destructive actions
 

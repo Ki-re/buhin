@@ -14,7 +14,7 @@ use crate::model::{Dimensions, MountingHole, MovementReason, ParamValue, Part, P
 use crate::normalize::{self, offer_key};
 use crate::op::{Idempotency, Op, OpKind, Paths, Tx};
 use crate::ops::offers::{OfferInput, new_offer};
-use crate::params::{ParamFilter, resolve_all, resolve_filter};
+use crate::params::{ParamFilter, resolve_all, resolve_filters};
 use crate::patch::{Patch, non_null};
 use crate::store::ledger::{self, Movement};
 use crate::store::offers::{NewOffer, set_offer};
@@ -137,12 +137,7 @@ fn part_filter(input: &PartSearchInput) -> Result<PartFilter> {
         check_category("category", category)?;
     }
     validate::tags("tags", &input.tags)?;
-    validate::param_count("params", input.params.len())?;
-    let params = input
-        .params
-        .iter()
-        .map(|(key, filter)| resolve_filter(&format!("params.{key}"), key, filter))
-        .collect::<Result<_>>()?;
+    let params = resolve_filters("params", &input.params)?;
     if let Some(supplier) = &input.supplier {
         validate::name("supplier", supplier)?;
     }
@@ -162,9 +157,9 @@ fn part_filter(input: &PartSearchInput) -> Result<PartFilter> {
     })
 }
 
-/// The key of an MPN or SKU to search for. One that stands for "unknown" finds nothing, which
+/// The key of a manufacturer, MPN or SKU to search for. One that stands for "unknown" finds nothing, which
 /// is not what the caller means.
-fn code_key(
+pub(crate) fn code_key(
     field: &str,
     code: &Option<String>,
     key: fn(&str) -> Option<String>,
@@ -803,7 +798,7 @@ fn check_fields(prefix: &str, part: &NewPart) -> Result<()> {
     validate::extra(&path("extra"), &part.extra)
 }
 
-fn check_category(field: &str, id: &str) -> Result<()> {
+pub(crate) fn check_category(field: &str, id: &str) -> Result<()> {
     if find_category(id).is_some() {
         return Ok(());
     }

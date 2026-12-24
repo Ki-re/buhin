@@ -9,6 +9,9 @@ publish.workspace = true
 [features]
 # Temporary stores and the consistency assertion, for tests of this and other crates.
 testkit = ["dep:tempfile"]
+# The client of a registry: its HTTP client and operations. No code uses it yet; the types that
+# client and server share are always compiled.
+registry = []
 
 [dependencies]
 rusqlite.workspace = true

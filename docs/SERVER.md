@@ -187,7 +187,8 @@ all of this holds:
   directory is the ZIP64 placeholder (all bits set), so a ZIP64 end record is never used;
 - the central directory is at most 8 MiB, starts at the declared offset, counted from
   the first byte of the file, with the signature of an entry unless there is none, and
-  ends where the record starts.
+  ends where the record starts;
+- the central directory holds exactly the declared number of entries and nothing after them.
 
 All of it is needed. The crate falls back to an earlier end record when the last one
 names another disk, has two different counts, or does not fit its directory, and the

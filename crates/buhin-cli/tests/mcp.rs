@@ -252,7 +252,7 @@ fn the_list_has_every_operation_as_a_tool() {
             "readOnlyHint": reads,
             "destructiveHint": !reads && !adds,
             "idempotentHint": true,
-            "openWorldHint": false,
+            "openWorldHint": operation.network,
         });
         assert_eq!(tool["annotations"], annotations, "{name}");
     }

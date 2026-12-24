@@ -1,12 +1,11 @@
 //! The store itself.
 
 use std::collections::BTreeMap;
-use std::path::{Path, absolute};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::op::{Op, OpKind, Paths, Tx};
 use crate::store::check::check;
 
@@ -66,18 +65,12 @@ impl Op for StoreInfo {
         }
         let home = tx.env().home();
         Ok(StoreInfoOutput {
-            home: absolute_text(home.root())?,
-            database: absolute_text(&home.database())?,
+            home: home.root().display().to_string(),
+            database: home.database().display().to_string(),
             schema_version: tx.conn().pragma_query_one(None, "user_version")?,
             counts,
         })
     }
-}
-
-fn absolute_text(path: &Path) -> Result<String> {
-    absolute(path)
-        .map(|path| path.display().to_string())
-        .map_err(|error| Error::io(format!("cannot resolve `{}`: {error}", path.display())))
 }
 
 /// Verifies the store.

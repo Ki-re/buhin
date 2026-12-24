@@ -119,6 +119,29 @@ fn terms_match_inside_words_and_short_ones_too() {
 }
 
 #[test]
+fn short_terms_are_told_apart_as_they_are_matched() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    add(&buhin, "ω", json!({}));
+    finds(
+        &buhin,
+        &[
+            (json!({"query": "Ω ω"}), &["ω"]),
+            (json!({"query": "ω Ω"}), &["ω"]),
+            (json!({"query": "Ω"}), &[]),
+        ],
+    );
+
+    let mut terms: Vec<String> = (1..=19).map(|number| format!("a{number}")).collect();
+    terms.push("ab AB".to_owned());
+    search(&buhin, json!({"query": terms.join(" ")}));
+    terms.push("ac".to_owned());
+    let input = json!({"query": terms.join(" ")});
+    rejects(&buhin, "part_search", input, "query");
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn a_nul_hides_nothing_after_it() {
     let home = TestHome::new();
     let buhin = home.open();

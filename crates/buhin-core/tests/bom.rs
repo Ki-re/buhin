@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use buhin_core::Buhin;
 use buhin_core::op::CallMeta;
+use buhin_core::ops::bom::BomGetOutput;
 use buhin_core::testkit::{TestHome, assert_store_consistent};
+use proptest::prelude::*;
 use serde_json::{Value, json};
 
 use common::{add_part, add_project, call, fails, keyed, number, on_hand, rejects, sql};
@@ -658,13 +660,11 @@ fn empty_and_archived_boms_can_be_read() {
 fn bad_requests_for_a_bom_are_refused() {
     let (home, buhin) = lamp();
     let part = add_part(&buhin, "a", 0);
-    add_offer(&buhin, &part, "LCSC", "USD", "1000000000");
     set(&buhin, json!([{"part_id": part, "quantity": 1}]));
     for (field, more) in [
         ("builds", json!({"builds": 0})),
         ("builds", json!({"builds": 1_000_000_001})),
         ("currency", json!({"currency": "dollars"})),
-        ("lines[0].line_cost", json!({"builds": 2})),
     ] {
         rejects(&buhin, "bom_get", of_lamp(more.clone()), field);
         let mut input = of_lamp(more);
@@ -731,6 +731,142 @@ fn the_bom_is_exported_as_text() {
     let json: Value = serde_json::from_str(&export(&buhin, "json", more.clone())).unwrap();
     assert_eq!(json, get(&buhin, more)["bom"]);
     assert_store_consistent(home.home());
+}
+
+#[test]
+fn a_bom_with_costs_out_of_range_is_read_and_exported() {
+    let (home, buhin) = lamp();
+    let [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map(|name| add_part(&buhin, name, 0));
+    // One more than fits; the other offer of `b` is in range.
+    add_offer(&buhin, &a, "LCSC", "USD", "500000001");
+    add_offer(&buhin, &b, "LCSC", "USD", "500000001");
+    let other = add_offer(&buhin, &b, "Mouser", "EUR", "1.5");
+    // Each fits, but not their sum.
+    add_offer(&buhin, &c, "LCSC", "USD", "400000000");
+    add_offer(&buhin, &d, "LCSC", "USD", "400000000");
+    let input = [&a, &b, &c, &d, &e].map(|part| json!({"part_id": part, "quantity": 2}));
+    set(&buhin, json!(input));
+
+    let bom = get(&buhin, json!({}))["bom"].take();
+    let lines = &bom["lines"];
+    assert_eq!(lines[0]["unpriced"], true);
+    assert_eq!(lines[1]["offer_id"], *other);
+    for index in [0, 1] {
+        assert_eq!(lines[index].get("alternatives"), None);
+        let warnings = lines[index]["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].as_str().unwrap().contains("offer of LCSC"));
+    }
+    assert_eq!(lines[2]["line_cost"], "800000000");
+    for total in ["material_cost", "buy_cost"] {
+        assert_eq!(bom[total], json!({"EUR": "3"}));
+    }
+    assert_eq!(bom["unpriced_lines"], 2);
+    let warnings = bom["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 4, "{warnings:?}");
+    assert!(warnings[0].as_str().unwrap().starts_with("a: "));
+    assert!(warnings[1].as_str().unwrap().starts_with("b: "));
+
+    let csv = export(&buhin, "csv", json!({}));
+    assert!(csv.contains("\r\n,a,,,,2,2,0,0,2,,,,,,,2,,\r\n"), "{csv}");
+    let markdown = export(&buhin, "markdown", json!({}));
+    assert!(markdown.contains("- Material cost: 3 EUR\n- Buy cost: 3 EUR\n"));
+    let json: Value = serde_json::from_str(&export(&buhin, "json", json!({}))).unwrap();
+    assert_eq!(json, bom);
+
+    // The largest number of builds still has a required quantity that fits.
+    set(&buhin, json!([{"part_id": e, "quantity": 1_000_000_000}]));
+    let output = get(&buhin, json!({"builds": 1_000_000_000}));
+    assert_eq!(
+        output["bom"]["lines"][4]["required"],
+        1_000_000_000_000_000_000_i64
+    );
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn a_cost_out_of_range_does_not_change_an_allocation() {
+    let (home, buhin) = lamp();
+    let part = add_part(&buhin, "a", 5);
+    let offer = add_offer(&buhin, &part, "LCSC", "USD", "1000000000");
+    set(
+        &buhin,
+        json!([{"part_id": part, "quantity": 2, "offer_id": offer}]),
+    );
+    let line = lines(&buhin)[0].take();
+    assert_eq!(
+        (&line["unpriced"], line.get("offer_id")),
+        (&json!(true), None)
+    );
+    assert_eq!(line["pinned_offer_id"], *offer);
+    let output = allocate(&buhin, json!({}));
+    assert_eq!(output["fully_allocated"], true);
+    assert_eq!(output["movements"][0]["quantity"], -2);
+    assert_eq!(output["movements"][0]["offer_id"], *offer);
+    assert_eq!(on_hand(&buhin, &part), 3);
+    assert_store_consistent(home.home());
+}
+
+/// From 1 to `most`, often small and often the most.
+fn up_to(most: i64) -> impl Strategy<Value = i64> {
+    prop_oneof![1..=10_i64, 1..=most, Just(most)]
+}
+
+/// The fields of an offer, without its supplier.
+fn any_offer() -> impl Strategy<Value = Value> {
+    let limit = || up_to(1_000_000_000);
+    (
+        prop::sample::select(vec!["EUR", "USD"]),
+        limit(),
+        limit(),
+        prop::collection::btree_map(limit(), limit(), 0..3),
+    )
+        .prop_map(|(currency, pack_qty, moq, prices)| {
+            let prices: Vec<_> = prices
+                .iter()
+                .map(|(min_qty, price)| json!({"min_qty": min_qty, "pack_price": price}))
+                .collect();
+            json!({"currency": currency, "pack_qty": pack_qty, "moq": moq, "prices": prices})
+        })
+}
+
+proptest! {
+    // Each case has a store of its own.
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(32) })]
+
+    #[test]
+    fn every_bom_that_can_be_saved_can_be_read(
+        parts in prop::collection::vec(
+            (
+                up_to(1_000_000_000),
+                0..20_i64,
+                prop::option::of(0..4_usize),
+                prop::collection::vec(any_offer(), 0..4),
+            ),
+            1..6,
+        ),
+    ) {
+        let (home, buhin) = lamp();
+        let mut lines = Vec::new();
+        for (index, (quantity, stock, pin, offers)) in parts.into_iter().enumerate() {
+            let part = add_part(&buhin, &format!("part {index}"), stock);
+            let mut ids = Vec::new();
+            for (number, mut offer) in offers.into_iter().enumerate() {
+                offer["part_id"] = json!(part);
+                offer["supplier"] = json!(format!("Shop {number}"));
+                let output = call(&buhin, "offer_set", offer).unwrap();
+                ids.push(output["offer"]["id"].clone());
+            }
+            let pin = pin.and_then(|pin| ids.get(pin));
+            lines.push(json!({"part_id": part, "quantity": quantity, "offer_id": pin}));
+        }
+        let count = lines.len();
+        set(&buhin, json!(lines));
+        // Reading it back checks that every amount is one that is accepted.
+        let output: BomGetOutput = serde_json::from_value(get(&buhin, json!({}))).unwrap();
+        prop_assert_eq!(output.bom.lines.len(), count);
+        assert_store_consistent(home.home());
+    }
 }
 
 #[test]

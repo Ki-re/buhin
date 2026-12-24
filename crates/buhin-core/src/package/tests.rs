@@ -616,11 +616,10 @@ fn a_damaged_file_is_not_quoted() {
     assert_eq!(error.message(), "manifest.json is not UTF-8 text");
 
     // What the archive crate says about a damaged directory and a damaged manifest.
-    let valid = package_of(sample().to_string().as_bytes());
-    let mut directory = valid.clone();
-    let second = directory.windows(4).rposition(|w| w == b"PK\x01\x02");
-    directory[second.unwrap()] = 0;
-    let mut compressed = valid;
+    let mut directory = large_package();
+    // The ZIP64 extra field of the manifest is too short for the sizes it has to give.
+    patch(&mut directory, "manifest.json", 30 + 15, 46 + 15, &[8, 0]);
+    let mut compressed = package_of(sample().to_string().as_bytes());
     patch(&mut compressed, "manifest.json", 30 + 13, 38, &[0xff, 0xff]);
     for (bytes, message) in [
         (directory, "the file is not a readable ZIP archive"),
@@ -1164,6 +1163,21 @@ fn with_comment(comment: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// The sample as a package with ZIP64 extra fields.
+fn large_package() -> Vec<u8> {
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    let large = SimpleFileOptions::default().large_file(true);
+    for (name, content) in [
+        ("manifest.json", sample().to_string().as_bytes()),
+        (&blob_name(MODEL), MODEL),
+        (&blob_name(SHEET), SHEET),
+    ] {
+        archive.start_file(name, large).unwrap();
+        archive.write_all(content).unwrap();
+    }
+    archive.finish().unwrap().into_inner()
+}
+
 /// Where the last end record starts.
 fn end_at(bytes: &[u8]) -> usize {
     bytes
@@ -1213,43 +1227,38 @@ fn directory(bytes: &[u8]) -> (u32, u32) {
     (field(at + 12), field(at + 16))
 }
 
+/// The rule that needs the whole directory.
+const ENTRIES: &str = "exactly the declared number of entries";
+
 /// The package is refused with this rule before the archive crate sees it.
 #[track_caller]
 fn assert_refused(bytes: Vec<u8>, rule: &str) {
-    let length = bytes.len();
+    let mut most = bytes.len().min(65_557);
+    if rule == ENTRIES {
+        most += directory(&bytes).0 as usize;
+    }
     let read = Cell::new(0);
     let error = Package::open(Counting(Cursor::new(bytes), &read)).unwrap_err();
     assert_invalid(&error, "");
     assert!(error.message().contains(rule), "{error}");
-    // The tail and the start of the directory. The crate would read the end record again.
-    assert!(read.get() <= length.min(65_557) + 4, "{}", read.get());
+    // The tail, and the directory for its rule. The crate would read the end record again.
+    assert!(read.get() <= most, "{}", read.get());
 }
 
 #[test]
 fn a_sound_end_of_the_archive_is_accepted() {
-    let manifest = sample().to_string();
-    let valid = package_of(manifest.as_bytes());
+    let valid = package_of(sample().to_string().as_bytes());
     let read = Cell::new(0);
-    let length = valid.len();
+    let most = valid.len() + directory(&valid).0 as usize;
     Package::open(Counting(Cursor::new(valid), &read)).unwrap();
-    assert!(read.get() > length + 4, "the bound tells nothing");
+    assert!(read.get() > most, "the bound tells nothing");
 
     open(with_comment(b"a comment")).unwrap();
     open(with_comment(&[b'c'; 65_535])).unwrap();
     // Too close to the end for a whole record.
     open(with_comment(b"PK\x05\x06 and 17 more bytes"[..21].as_ref())).unwrap();
 
-    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
-    let large = SimpleFileOptions::default().large_file(true);
-    for (name, content) in [
-        ("manifest.json", manifest.as_bytes()),
-        (&blob_name(MODEL), MODEL),
-        (&blob_name(SHEET), SHEET),
-    ] {
-        archive.start_file(name, large).unwrap();
-        archive.write_all(content).unwrap();
-    }
-    let bytes = archive.finish().unwrap().into_inner();
+    let bytes = large_package();
     let extra = [b"manifest.json", &[1, 0, 16, 0][..]].concat();
     assert!(bytes.windows(extra.len()).any(|bytes| bytes == extra));
     open(bytes).unwrap();
@@ -1282,11 +1291,11 @@ fn the_end_of_the_archive_must_be_sound() {
         (12, long(8 * 1024 * 1024), DIRECTORY),
         (16, long(offset - 1), DIRECTORY),
         (16, long(offset + 1), DIRECTORY),
-        (
-            12,
-            [long(size - 1), long(offset + 1)].concat(),
-            "start with an entry",
-        ),
+        // The directory does not start with an entry.
+        (12, [long(size - 1), long(offset + 1)].concat(), ENTRIES),
+        (8, vec![0; 4], ENTRIES),
+        (8, vec![2, 0, 2, 0], ENTRIES),
+        (8, vec![4, 0, 4, 0], ENTRIES),
     ] {
         let mut bytes = valid.clone();
         edit_end(&mut bytes, field, &value);
@@ -1305,6 +1314,51 @@ fn the_end_of_the_archive_must_be_sound() {
     assert_refused(with(end, &zip64), DIRECTORY);
     assert_refused(end_record(0, [0, 0], 0, 0)[..21].to_vec(), "no end record");
     assert_refused(Vec::new(), "no end record");
+}
+
+#[test]
+fn an_entry_behind_the_declared_ones_is_refused() {
+    let manifest = sample().to_string();
+    for last in ["manifest.json", "manifest.jsoX"] {
+        let mut bytes = zip_entries([
+            ("manifest.json", manifest.as_bytes()),
+            (&blob_name(MODEL), MODEL),
+            (&blob_name(SHEET), SHEET),
+            ("manifest.jsoY", b"{}"),
+        ]);
+        patch(&mut bytes, "manifest.jsoY", 30, 46, last.as_bytes());
+        edit_end(&mut bytes, 8, &[3, 0, 3, 0]);
+        assert_refused(bytes, ENTRIES);
+    }
+}
+
+#[test]
+fn a_directory_holds_whole_entries_and_nothing_else() {
+    let valid = package_of(sample().to_string().as_bytes());
+    let end = end_at(&valid);
+    let (size, offset) = directory(&valid);
+    // Replaces what is between two places and declares the directory with its new size.
+    let with = |from: usize, to: usize, bytes: &[u8]| {
+        let mut changed = valid.clone();
+        changed.splice(from..to, bytes.iter().copied());
+        let size = u32::try_from(end_at(&changed)).unwrap() - offset;
+        edit_end(&mut changed, 12, &size.to_le_bytes());
+        changed
+    };
+    open(with(end, end, b"")).unwrap();
+
+    // The last entry is cut in its name, in the lengths and in the signature.
+    let last = valid
+        .windows(4)
+        .rposition(|bytes| bytes == b"PK\x01\x02")
+        .unwrap();
+    for from in [end - 1, last + 46, last + 45, last + 29, last + 3, last] {
+        assert_refused(with(from, end, b""), ENTRIES);
+    }
+
+    let zip64 = zip64_end(3, size.into(), offset.into(), end);
+    assert_refused(with(end, end, &zip64), ENTRIES);
+    assert_refused(with(end, end, b"\0"), ENTRIES);
 }
 
 #[test]

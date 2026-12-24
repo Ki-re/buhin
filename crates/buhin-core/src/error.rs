@@ -33,6 +33,10 @@ text_enum! {
         InsufficientStock = "insufficient_stock",
         /// The store was locked for too long.
         Busy = "busy",
+        /// A registry cannot be reached, gives no usable answer or limits requests.
+        Unavailable = "unavailable",
+        /// A registry needs a token, or refuses this one.
+        Unauthorized = "unauthorized",
         /// The `.buhin` file is malformed or oversized.
         PackageInvalid = "package_invalid",
         /// A path given by the caller, or a file of the store, could not be read or written.
@@ -55,14 +59,11 @@ impl ErrorCode {
             | Self::RevisionConflict
             | Self::IdempotencyConflict
             | Self::InsufficientStock => 4,
-            Self::Busy => 5,
-            Self::PackageInvalid | Self::Io | Self::Store | Self::Internal => 1,
+            Self::Busy | Self::Unavailable => 5,
+            Self::Unauthorized | Self::PackageInvalid | Self::Io | Self::Store | Self::Internal => {
+                1
+            }
         }
-    }
-
-    /// Whether the same call can succeed later without any change.
-    pub fn retryable(self) -> bool {
-        self == Self::Busy
     }
 }
 
@@ -77,6 +78,36 @@ text_enum! {
         ReturnExceedsUse = "return_exceeds_use",
         /// The destination file exists.
         FileExists = "file_exists",
+        /// The account at the registry is full.
+        Quota = "quota",
+    }
+}
+
+text_enum! {
+    /// Why a registry refuses a request (`details.reason`).
+    UnauthorizedReason {
+        /// There is no token where one is needed, or it is not valid.
+        Token = "token",
+        /// The token does not allow to publish.
+        Scope = "scope",
+        /// The package belongs to another account.
+        Owner = "owner",
+    }
+}
+
+text_enum! {
+    /// Why a registry is of no use now (`details.reason`).
+    UnavailableReason {
+        /// It cannot be reached.
+        Network = "network",
+        /// Its answer is not one of a registry. Asking again does not help.
+        Response = "response",
+        /// It took too long.
+        Timeout = "timeout",
+        /// It got too many requests.
+        Rate = "rate",
+        /// It has no room for this request now.
+        Busy = "busy",
     }
 }
 
@@ -196,6 +227,17 @@ impl Error {
             .with_hint("Send the same call again.")
     }
 
+    /// A registry cannot be reached, gives no usable answer or limits requests. Add
+    /// `retry_after_s` when it is known.
+    pub fn unavailable(reason: UnavailableReason, message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Unavailable, message).with_detail("reason", reason)
+    }
+
+    /// A registry needs a token, or refuses this one.
+    pub fn unauthorized(reason: UnauthorizedReason, message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Unauthorized, message).with_detail("reason", reason)
+    }
+
     /// The value at the JSON pointer `pointer` makes a package unusable.
     pub fn package_invalid(pointer: &str, message: impl Into<String>) -> Self {
         Self::new(ErrorCode::PackageInvalid, message).with_detail("pointer", pointer)
@@ -253,7 +295,14 @@ impl Error {
 
     /// Whether the same call can succeed later without any change.
     pub fn retryable(&self) -> bool {
-        self.code.retryable()
+        match self.code {
+            ErrorCode::Busy => true,
+            ErrorCode::Unavailable => self
+                .details
+                .get("reason")
+                .is_none_or(|reason| *reason != UnavailableReason::Response.as_str()),
+            _ => false,
+        }
     }
 }
 
@@ -299,6 +348,8 @@ mod tests {
             ("idempotency_conflict", 4),
             ("insufficient_stock", 4),
             ("busy", 5),
+            ("unavailable", 5),
+            ("unauthorized", 1),
             ("package_invalid", 1),
             ("io", 1),
             ("store", 1),
@@ -320,9 +371,14 @@ mod tests {
                 "unique_key",
                 "archived",
                 "return_exceeds_use",
-                "file_exists"
+                "file_exists",
+                "quota"
             ]
         );
+        let names: Vec<_> = UnauthorizedReason::ALL.iter().map(|r| r.as_str()).collect();
+        assert_eq!(names, ["token", "scope", "owner"]);
+        let names: Vec<_> = UnavailableReason::ALL.iter().map(|r| r.as_str()).collect();
+        assert_eq!(names, ["network", "response", "timeout", "rate", "busy"]);
         let names: Vec<_> = StoreReason::ALL.iter().map(|r| r.as_str()).collect();
         assert_eq!(
             names,
@@ -340,9 +396,19 @@ mod tests {
     }
 
     #[test]
-    fn only_busy_is_retryable() {
+    fn only_what_can_pass_by_itself_is_retryable() {
+        for reason in UnavailableReason::ALL {
+            let error = Error::unavailable(*reason, "m");
+            let expected = *reason != UnavailableReason::Response;
+            assert_eq!(error.retryable(), expected, "{reason:?}");
+        }
         for code in ErrorCode::ALL {
-            assert_eq!(code.retryable(), *code == ErrorCode::Busy);
+            // The reason counts for `unavailable` only.
+            let error = Error::new(*code, "m").with_detail("reason", "response");
+            assert_eq!(error.retryable(), *code == ErrorCode::Busy, "{code:?}");
+            let error = Error::new(*code, "m").with_detail("reason", "network");
+            let expected = matches!(code, ErrorCode::Busy | ErrorCode::Unavailable);
+            assert_eq!(error.retryable(), expected, "{code:?}");
         }
     }
 
@@ -392,6 +458,16 @@ mod tests {
             ),
             (Error::busy(), "busy", json!({})),
             (
+                Error::unavailable(UnavailableReason::Timeout, "m"),
+                "unavailable",
+                json!({"reason": "timeout"}),
+            ),
+            (
+                Error::unauthorized(UnauthorizedReason::Owner, "m"),
+                "unauthorized",
+                json!({"reason": "owner"}),
+            ),
+            (
                 Error::package_invalid("/parts/0", "m"),
                 "package_invalid",
                 json!({"pointer": "/parts/0"}),
@@ -428,6 +504,30 @@ mod tests {
             })
         );
         assert_eq!(json!(Error::busy())["retryable"], json!(true));
+        assert_eq!(
+            json!(
+                Error::unavailable(UnavailableReason::Rate, "too many requests")
+                    .with_detail("retry_after_s", 3)
+            ),
+            json!({
+                "code": "unavailable",
+                "message": "too many requests",
+                "details": {"reason": "rate", "retry_after_s": 3},
+                "retryable": true,
+            })
+        );
+        assert_eq!(
+            json!(Error::unauthorized(
+                UnauthorizedReason::Scope,
+                "the token cannot publish"
+            )),
+            json!({
+                "code": "unauthorized",
+                "message": "the token cannot publish",
+                "details": {"reason": "scope"},
+                "retryable": false,
+            })
+        );
     }
 
     #[test]
