@@ -354,8 +354,9 @@ pub(super) fn take(request: &PageRequest, values: &Values) -> Page {
         builds,
         partial,
     };
-    let taken = request.run::<BomAllocate>(input)?.output;
+    // Before the write: a failure after it would say that nothing was taken.
     let project = load(request)?.project;
+    let taken = request.run::<BomAllocate>(input)?.output;
     if taken.shortages.is_empty() {
         return Ok(redirect(address(&project), Notice::Allocated)?);
     }

@@ -6,7 +6,7 @@ mod support;
 
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::Method;
 use buhin_core::op::{CallMeta, Idempotency, Op, OpKind, Paths, Tx};
@@ -692,6 +692,21 @@ fn a_form_can_be_sent_again_when_the_store_is_busy() {
     }
     assert_eq!(lamp.stored("old")["status"], "archived");
     assert_eq!(lamp.movements(), 2);
+}
+
+/// If that read failed after the parts were taken, the page would say that nothing was.
+#[test]
+fn the_project_is_read_before_its_parts_are_taken() {
+    let lamp = Lamp::new();
+    let mut form = Sheet::of(&lamp.open("/projects/lamp", 200), "/projects/lamp/take");
+    form.action = "/projects/gone/take".to_owned();
+    // The write would wait 30 seconds for its turn.
+    let waited = while_busy(&lamp.site, || {
+        let start = Instant::now();
+        lamp.send(&form, 404);
+        start.elapsed()
+    });
+    assert!(waited < Duration::from_secs(20), "{waited:?}");
 }
 
 #[test]
