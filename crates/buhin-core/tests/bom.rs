@@ -91,11 +91,21 @@ fn needs_a_project(buhin: &Buhin, op: &str, mut input: Value) {
     assert_eq!(error.details()["kind"], "project");
 }
 
-/// A store with the project `lamp`.
+/// Creates a part that is counted in millimetres, and returns its id.
+fn add_part_in_mm(buhin: &Buhin, name: &str, stock: i64) -> String {
+    let input = json!({
+        "name": name, "category": "other", "stock_unit": "mm", "initial_stock": stock,
+    });
+    let output = call(buhin, "part_create", input).unwrap();
+    output["part"]["id"].as_str().unwrap().to_owned()
+}
+
+/// A store with the project `lamp`, whose name is not its slug.
 fn lamp() -> (TestHome, Buhin) {
     let home = TestHome::new();
     let buhin = home.open();
-    add_project(&buhin, "lamp");
+    let input = json!({"name": "Desk lamp", "slug": "lamp"});
+    call(&buhin, "project_create", input).unwrap();
     (home, buhin)
 }
 
@@ -331,29 +341,61 @@ fn archived_records_refuse_lines() {
 #[test]
 fn lines_are_removed() {
     let (home, buhin) = lamp();
-    let [a, b, c] = ["a", "b", "c"].map(|name| add_part(&buhin, name, 5));
-    set(
-        &buhin,
-        json!([{"part_id": a, "quantity": 1}, {"part_id": b, "quantity": 1}]),
-    );
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|name| add_part(&buhin, name, 5));
+    let input = [&a, &b, &d].map(|part| json!({"part_id": part, "quantity": 1}));
+    set(&buhin, json!(input));
     allocate(&buhin, json!({}));
     let movements = number(&home, MOVEMENTS);
     let input = of_lamp(json!({"part_ids": [a, c, a, UNKNOWN]}));
     let output = call(&buhin, "bom_remove_lines", input).unwrap();
     assert_eq!(
         (&output["removed"], &output["total"]),
-        (&json!(1), &json!(1))
+        (&json!(1), &json!(2))
     );
     assert_eq!(output["slug"], "lamp");
-    assert_eq!(lines(&buhin)[0]["part_id"], *b);
+    let left = lines(&buhin);
+    assert_eq!(
+        (&left[0]["part_id"], &left[1]["part_id"]),
+        (&json!(b), &json!(d))
+    );
     // The project keeps what it took.
     assert_eq!(number(&home, MOVEMENTS), movements);
     let project = call(&buhin, "project_get", json!({"project": "lamp"})).unwrap();
     assert_eq!(output["project_id"], project["project"]["id"]);
-    assert_eq!(project["allocations"].as_array().unwrap().len(), 2);
+    assert_eq!(project["allocations"].as_array().unwrap().len(), 3);
 
     let input = of_lamp(json!({"part_ids": ["a"]}));
     rejects(&buhin, "bom_remove_lines", input, "part_ids[0]");
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn a_change_stays_in_its_project() {
+    let (home, buhin) = lamp();
+    let part = add_part(&buhin, "a", 0);
+    add_project(&buhin, "robot");
+    let input = json!({
+        "project": "robot", "lines": [{"part_id": part, "quantity": 7, "refs": "R7"}],
+    });
+    call(&buhin, "bom_set_lines", input).unwrap();
+    let robot = || call(&buhin, "bom_get", json!({"project": "robot"})).unwrap();
+    let before = robot();
+    assert_eq!(before["bom"]["lines"][0]["quantity"], 7);
+
+    let output = set(&buhin, json!([{"part_id": part, "quantity": 1}]));
+    assert_eq!((&output["added"], &output["total"]), (&json!(1), &json!(1)));
+    let output = set(&buhin, json!([{"part_id": part, "quantity": 2}]));
+    assert_eq!(output["changed"], 1);
+    assert_eq!(lines(&buhin)[0]["quantity"], 2);
+    assert_eq!(robot(), before);
+
+    let input = of_lamp(json!({"part_ids": [part]}));
+    let output = call(&buhin, "bom_remove_lines", input).unwrap();
+    assert_eq!(
+        (&output["removed"], &output["total"]),
+        (&json!(1), &json!(0))
+    );
+    assert_eq!(robot(), before);
     assert_store_consistent(home.home());
 }
 
@@ -411,8 +453,8 @@ fn the_costed_bom_has_what_the_store_knows() {
     });
     let output = call(&buhin, "part_create", input).unwrap();
     let resistor = output["part"]["id"].as_str().unwrap();
-    let [wire, nut, led] =
-        [("Wire", 1), ("Nut", 100), ("LED", 0)].map(|(name, stock)| add_part(&buhin, name, stock));
+    let wire = add_part_in_mm(&buhin, "Wire", 1);
+    let [nut, led] = [("Nut", 100), ("LED", 0)].map(|(name, stock)| add_part(&buhin, name, stock));
     let input = json!({
         "part_id": resistor, "supplier": "LCSC", "sku": "C1", "url": "https://example.com/1",
         "currency": "USD", "pack_qty": 10, "moq": 12,
@@ -443,7 +485,7 @@ fn the_costed_bom_has_what_the_store_knows() {
     let id = &call(&buhin, "project_get", json!({"project": "lamp"})).unwrap()["project"]["id"];
     assert_eq!(
         output["project"],
-        json!({"id": id, "slug": "lamp", "name": "lamp", "status": "active"})
+        json!({"id": id, "slug": "lamp", "name": "Desk lamp", "status": "active"})
     );
     assert_eq!(
         output["bom"],
@@ -476,7 +518,7 @@ fn the_costed_bom_has_what_the_store_knows() {
                     "unit_price": "0.05", "line_cost": "0.15", "buy_qty": 0, "buy_cost": "0",
                 },
                 {
-                    "part_id": wire, "name": "Wire", "stock_unit": "pcs", "quantity": 2,
+                    "part_id": wire, "name": "Wire", "stock_unit": "mm", "quantity": 2,
                     "required": 6, "allocated": 0, "on_hand": 1, "shortage": 5, "buy_qty": 5,
                     "unpriced": true,
                 },
@@ -540,12 +582,14 @@ fn the_request_then_the_project_choose_the_currency() {
     assert!(warnings[0].as_str().unwrap().contains(&eur), "{warnings:?}");
 
     let eur = add_offer(&buhin, &part, "TME", "EUR", "3");
-    let input = of_lamp(json!({"patch": {"currency": "EUR"}}));
-    call(&buhin, "project_update", input).unwrap();
     set(&buhin, json!([{"part_id": part, "quantity": 1}]));
+    // One offer in each: the first of the alphabet, unless someone chooses.
     assert_eq!(lines(&buhin)[0]["offer_id"], *eur);
-    let bom = get(&buhin, json!({"currency": "USD"}))["bom"].take();
-    assert_eq!(bom["lines"][0]["offer_id"], *usd);
+    let input = of_lamp(json!({"patch": {"currency": "USD"}}));
+    call(&buhin, "project_update", input).unwrap();
+    assert_eq!(lines(&buhin)[0]["offer_id"], *usd);
+    let bom = get(&buhin, json!({"currency": "EUR"}))["bom"].take();
+    assert_eq!(bom["lines"][0]["offer_id"], *eur);
     assert_store_consistent(home.home());
 }
 
@@ -633,7 +677,10 @@ fn the_bom_is_exported_as_text() {
          \"D1, D2\",a|b,,,,2,6,0,0,6,LCSC,,,USD,0.5,3,6,3,\r\n"
     );
     let markdown = export(&buhin, "markdown", more.clone());
-    assert!(markdown.starts_with("# BOM: lamp (lamp)\n\n"), "{markdown}");
+    assert!(
+        markdown.starts_with("# BOM: Desk lamp (lamp)\n\n"),
+        "{markdown}"
+    );
     let row = "| D1, D2 | a\\|b |  | 2 | 6 | LCSC |  | 0.5 USD | 3 USD | 6 | 3 USD |\n";
     assert!(markdown.contains(row), "{markdown}");
     let json: Value = serde_json::from_str(&export(&buhin, "json", more.clone())).unwrap();
@@ -684,8 +731,9 @@ fn a_bom_is_allocated_once() {
 #[test]
 fn a_short_bom_moves_nothing_or_what_is_there() {
     let (home, buhin) = lamp();
-    let [enough, none, some] = [("enough", 10), ("none", 0), ("some", 2)]
-        .map(|(name, stock)| add_part(&buhin, name, stock));
+    let [enough, none] =
+        [("enough", 10), ("none", 0)].map(|(name, stock)| add_part(&buhin, name, stock));
+    let some = add_part_in_mm(&buhin, "some", 2);
     let lines = [&enough, &none, &some].map(|part| json!({"part_id": part, "quantity": 5}));
     set(&buhin, json!(lines));
     let movements = number(&home, MOVEMENTS);
@@ -695,7 +743,7 @@ fn a_short_bom_moves_nothing_or_what_is_there() {
             "shortage": 5,
         },
         {
-            "part_id": some, "name": "some", "stock_unit": "pcs", "requested": 5, "on_hand": 2,
+            "part_id": some, "name": "some", "stock_unit": "mm", "requested": 5, "on_hand": 2,
             "shortage": 3,
         },
     ]);
