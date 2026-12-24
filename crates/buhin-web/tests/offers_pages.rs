@@ -126,15 +126,55 @@ fn the_links_of_the_part_lead_to_these_pages() {
 }
 
 #[test]
+fn the_add_form_says_what_it_needs() {
+    let offers = Offers::new();
+    let page = offers.site.page(&offers.url("/offers/new"));
+    assert_eq!(page.texts("h1"), ["Add offer"]);
+    assert_eq!(
+        page.texts(".sentence"),
+        [
+            "A part has one offer per supplier and SKU, or per supplier and listing URL when \
+             there is no SKU. If this offer already exists, saving replaces it."
+        ]
+    );
+    assert_eq!(
+        page.texts("#offer-form label"),
+        [
+            "Supplier (required)",
+            "SKU",
+            "Listing URL",
+            "Currency (required)",
+            "Pack quantity",
+            "Minimum order",
+            "Price breaks",
+            "Notes",
+            "Last checked"
+        ]
+    );
+    assert_eq!(
+        page.texts("#offer-form .field-hint"),
+        [
+            "One per line: smallest quantity and price of a pack, for example “100: 0.21”.",
+            "For example 2026-12-24."
+        ]
+    );
+    assert_eq!(page.attribute("#offer-url", "type"), "url");
+    for name in ["pack_qty", "moq"] {
+        let control = format!("#offer-{name}");
+        assert_eq!(page.attribute(&control, "inputmode"), "numeric", "{name}");
+    }
+    assert_eq!(page.texts(".button-primary"), ["Save offer"]);
+    assert_eq!(page.texts("#offer-form a.button"), ["Cancel"]);
+    let cancel = page.attribute("#offer-form a.button", "href");
+    assert_eq!(cancel, offers.url(""));
+    assert!(!page.texts("main a").contains(&"Remove offer".to_owned()));
+    offers.site.assert_consistent();
+}
+
+#[test]
 fn an_offer_keeps_everything_that_was_entered() {
     let offers = Offers::new();
     let site = &offers.site;
-    let page = site.page(&offers.url("/offers/new"));
-    assert_eq!(page.texts("h1"), ["Add offer"]);
-    let about = page.texts(".sentence").concat();
-    assert!(about.starts_with("A part has one offer per supplier and SKU"));
-    assert!(!page.texts("main a").contains(&"Remove offer".to_owned()));
-
     let form = offers.new_form(&[
         ("sku", "C1"),
         ("url", "https://example.com/1"),
@@ -258,8 +298,16 @@ fn errors_come_back_with_the_form() {
         "checked_at",
     ];
     assert_eq!(page.invalid(), names.map(|name| format!("offer-{name}")));
+    assert_eq!(
+        page.texts(".alert-title"),
+        ["Error: the offer was not saved."]
+    );
+    assert_eq!(page.errors()[0].1, "Error: enter a supplier.");
     let lines = page.texts(".alert li");
-    for line in ["line 3: ", "line 4: ", "line 5: "] {
+    let no_colon = "Price breaks: line 3: write the smallest quantity, a colon and the price of a \
+                    pack, for example “100: 0.21”.";
+    assert!(lines.iter().any(|item| item == no_colon), "{lines:?}");
+    for line in ["line 4: ", "line 5: "] {
         let start = format!("Price breaks: {line}");
         assert!(
             lines.iter().any(|item| item.starts_with(&start)),
@@ -563,8 +611,8 @@ fn the_offers_of_an_archived_part_are_only_shown() {
     let site = &offers.site;
     let prices =
         json!([{"min_qty": 1, "pack_price": "0.5"}, {"min_qty": 20, "pack_price": "0.21"}]);
-    let more = json!({"sku": "C1", "pack_qty": 10, "prices": prices, "notes": "Reel.",
-        "checked_at": "2026-12-24T10:00:00.000Z"});
+    let more = json!({"sku": "C1", "url": "https://example.com/1", "pack_qty": 10,
+        "prices": prices, "notes": "Reel.", "checked_at": "2026-12-24T10:00:00.000Z"});
     let offer = offers.add(more);
     let add = offers.new_form(&[]);
     let edit = offers.edit_form(&offer, &[]);
@@ -592,6 +640,7 @@ fn the_offers_of_an_archived_part_are_only_shown() {
         [
             "Supplier",
             "SKU",
+            "Listing URL",
             "Currency",
             "Pack quantity",
             "Minimum order",
@@ -605,6 +654,7 @@ fn the_offers_of_an_archived_part_are_only_shown() {
         [
             "Example Parts",
             "C1",
+            "https://example.com/1",
             "USD",
             "10\u{a0}pcs",
             "1\u{a0}pcs",
