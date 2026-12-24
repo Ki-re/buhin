@@ -82,19 +82,23 @@ async fn call(State(app): State<App>, request: Request) -> Response {
         Ok(body) => body,
         Err(rejection) => return unreadable(rejection.status()),
     };
-    let input = match Json::from_bytes(&body) {
-        Ok(Json(input)) => input,
-        Err(rejection) => {
-            let error = Error::invalid_input("input", rejection.body_text())
-                .with_hint("Send a JSON object; `{}` when the operation needs no input.");
-            return failure(&error);
-        }
-    };
     let name = operation.name;
-    let result =
-        tokio::task::spawn_blocking(move || Buhin::open(app.home())?.call(name, input, &meta))
-            .await
-            .unwrap_or_else(|_| Err(Error::internal("the call stopped because of a bug")));
+    answer(move || {
+        // A large body takes long to parse, and all requests share the thread of the runtime.
+        let Json(input) = Json::from_bytes(&body).map_err(|rejection| {
+            Error::invalid_input("input", rejection.body_text())
+                .with_hint("Send a JSON object; `{}` when the operation needs no input.")
+        })?;
+        Buhin::open(app.home())?.call(name, input, &meta)
+    })
+    .await
+}
+
+/// Runs `work` where it may block and answers with its outcome.
+async fn answer(work: impl FnOnce() -> Result<Value> + Send + 'static) -> Response {
+    let result = tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|_| Err(Error::internal("the call stopped because of a bug")));
     match result {
         Ok(output) => respond(StatusCode::OK, output),
         Err(error) => failure(&error),
@@ -187,7 +191,52 @@ where
 
 #[cfg(test)]
 mod tests {
+    use axum::body::Body;
+    use buhin_core::testkit::{TestHome, assert_store_consistent};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
     use super::*;
+    use crate::app::{Config, protect};
+
+    #[test]
+    fn a_panic_in_an_operation_is_an_error_object_and_the_server_goes_on() {
+        let home = TestHome::new();
+        let config = Config {
+            home: home.home().clone(),
+            bind: Config::DEFAULT_BIND,
+            public_origin: None,
+            token: None,
+        };
+        let app = App::new(&config, config.bind).unwrap();
+        // No operation panics, so this one stands in for one that does.
+        let bug = post(|| answer(|| panic!("a bug")));
+        let router = protect(routes().route("/api/v1/ops/bug", bug), app);
+        let send = async |op: &str| {
+            let request = Request::post(format!("/api/v1/ops/{op}"))
+                .header("host", "127.0.0.1:7341")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            (status, serde_json::from_slice::<Value>(&body).unwrap())
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (status, error) = send("bug").await;
+            assert_eq!(status, 500);
+            assert_eq!(error["code"], "internal");
+            assert_eq!(error["message"], "the call stopped because of a bug");
+            let (status, info) = send("store_info").await;
+            assert_eq!(status, 200);
+            assert_eq!(info["counts"]["parts"], 0);
+        });
+        assert_store_consistent(home.home());
+    }
 
     #[test]
     fn every_code_has_its_status() {

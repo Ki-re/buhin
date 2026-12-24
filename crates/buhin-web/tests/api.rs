@@ -4,6 +4,7 @@
 mod support;
 
 use std::fs;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{HeaderValue, Method, Request};
@@ -67,11 +68,17 @@ fn lists_every_operation_without_a_path() {
 #[test]
 fn an_operation_with_a_path_does_not_exist_here() {
     let site = Site::new();
-    for operation in Buhin::registry().iter() {
-        if operation.paths != Paths::None {
-            let answer = site.call(operation.name, &json!({}));
-            answer.error(404, "unknown_op");
-        }
+    let list = site.get(LIST).json();
+    let listed = list["items"].as_array().unwrap();
+    let with_path: Vec<_> = Buhin::registry()
+        .iter()
+        .filter(|operation| operation.paths != Paths::None)
+        .map(|operation| operation.name)
+        .collect();
+    assert!(!with_path.is_empty());
+    for name in with_path {
+        assert!(listed.iter().all(|item| item["name"] != name), "{name}");
+        site.call(name, &json!({})).error(404, "unknown_op");
     }
 }
 
@@ -257,6 +264,31 @@ fn a_large_body_is_read_up_to_the_limit() {
     assert_eq!(send(3).status, 200);
     let error = send(8).error(413, "invalid_input");
     assert!(error["message"].as_str().unwrap().contains("8 MiB"));
+}
+
+#[test]
+fn a_body_is_parsed_away_from_the_thread_of_the_runtime() {
+    let site = Site::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        // The only thread for blocking work is taken, so a call that parses there has to wait.
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || released.recv());
+        let mut request = site.call_request("store_info", &json!({}));
+        *request.body_mut() = Body::from("{");
+        let mut call = std::pin::pin!(answer(site.router.clone(), request));
+        // It polls the call once.
+        let first_poll = tokio::time::timeout(Duration::ZERO, &mut call).await;
+        assert!(first_poll.is_err(), "parsed on the thread of the runtime");
+        let list = answer(site.router.clone(), site.request(Method::GET, LIST)).await;
+        assert_eq!(list.status, 200);
+        release.send(()).unwrap();
+        call.await.error(400, "invalid_input");
+    });
 }
 
 #[test]
