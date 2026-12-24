@@ -3,6 +3,7 @@
 pub mod catalog;
 pub mod error;
 pub mod id;
+pub mod model;
 pub mod money;
 pub mod normalize;
 pub mod patch;
