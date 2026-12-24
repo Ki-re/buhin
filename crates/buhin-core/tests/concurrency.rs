@@ -4,12 +4,14 @@
 
 mod common;
 
+use std::fs;
 use std::sync::Barrier;
 use std::thread;
 
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use buhin_core::{Buhin, Result};
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 use common::{add_part, call, keyed, number, on_hand};
 
@@ -206,5 +208,86 @@ fn readers_see_consistent_snapshots_while_others_write() {
     for part in &parts {
         assert_eq!(on_hand(&buhin, part), 2 * POSTS);
     }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn one_file_is_attached_once() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("a.step");
+    for round in 1..=ROUNDS {
+        fs::write(&source, format!("round {round}")).unwrap();
+        let part = add_part(&buhin, &format!("part {round}"), 0);
+        let results = race(&home, THREADS, |buhin, _| {
+            let input = json!({"part_id": part, "path": source});
+            call(buhin, "attachment_add", input).unwrap()
+        });
+        let added = results.iter().filter(|output| output["added"] == true);
+        assert_eq!(added.count(), 1);
+        let first = &results[0]["attachment"];
+        assert!(results.iter().all(|output| output["attachment"] == *first));
+        let count = i64::try_from(round).unwrap();
+        assert_eq!(number(&home, "SELECT count(*) FROM attachments"), count);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn files_are_attached_while_others_are_exported() {
+    const PAIRS: usize = 8;
+    let home = TestHome::new();
+    let buhin = home.open();
+    let dir = TempDir::new().unwrap();
+    let part = add_part(&buhin, "a", 0);
+    let source = dir.path().join("shared.step");
+    let content = "solid ".repeat(5_000);
+    fs::write(&source, &content).unwrap();
+    let input = json!({"part_id": part, "path": source});
+    let shared = call(&buhin, "attachment_add", input).unwrap()["attachment"]["id"].take();
+    race(&home, 2 * PAIRS, |buhin, index| {
+        for round in 0..ROUNDS {
+            let path = dir.path().join(format!("{index} {round}.step"));
+            if index < PAIRS {
+                fs::write(&path, format!("{index} {round}")).unwrap();
+                let input = json!({"part_id": part, "path": path});
+                assert_eq!(call(buhin, "attachment_add", input).unwrap()["added"], true);
+            } else {
+                let input = json!({"attachment_id": shared, "dest": path});
+                call(buhin, "attachment_export", input).unwrap();
+                assert!(fs::read_to_string(&path).unwrap() == content);
+            }
+        }
+    });
+    let count = i64::try_from(PAIRS * ROUNDS + 1).unwrap();
+    assert_eq!(number(&home, "SELECT count(*) FROM attachments"), count);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn one_of_many_exports_creates_the_file() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let dir = TempDir::new().unwrap();
+    let part = add_part(&buhin, "a", 0);
+    let source = dir.path().join("a.step");
+    fs::write(&source, "content").unwrap();
+    let input = json!({"part_id": part, "path": source});
+    let id = call(&buhin, "attachment_add", input).unwrap()["attachment"]["id"].take();
+    for round in 0..ROUNDS {
+        let dest = dir.path().join(format!("{round}.step"));
+        let results = race(&home, 8, |buhin, _| {
+            let input = json!({"attachment_id": id, "dest": dest});
+            call(buhin, "attachment_export", input)
+        });
+        assert_eq!(wins(&results, "conflict"), 1);
+        for error in results.iter().filter_map(|result| result.as_ref().err()) {
+            assert_eq!(error.details()["reason"], "file_exists");
+        }
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "content");
+    }
+    // No temporary file is left.
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), ROUNDS + 1);
     assert_store_consistent(home.home());
 }

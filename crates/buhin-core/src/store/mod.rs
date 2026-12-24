@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use crate::error::{Error, ErrorCode, Result, StoreReason};
 use crate::home::Home;
 
+pub(crate) mod attachments;
 pub(crate) mod blobs;
 pub(crate) mod check;
 pub(crate) mod idempotency;
