@@ -2,11 +2,13 @@
 //!
 //! `field` is the field name or JSON pointer that the error reports.
 
+use std::collections::BTreeSet;
+
 use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
 use crate::money::Money;
-use crate::normalize::{split_authority, strip_http};
+use crate::normalize::{name_key, split_authority, strip_http};
 
 const MAX_LINE: usize = 200;
 const MAX_LONG_TEXT: usize = 10_000;
@@ -17,6 +19,8 @@ const MAX_EXTRA_BYTES: usize = 64 * 1024;
 const MAX_URL: usize = 2_000;
 const MAX_QUANTITY: i64 = 1_000_000_000;
 const MAX_IDEMPOTENCY_KEY: usize = 128;
+const MAX_QUERY: usize = 500;
+const MAX_QUERY_TERMS: usize = 20;
 
 /// The largest attachment file in bytes.
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
@@ -188,6 +192,17 @@ pub fn idempotency_key(field: &str, key: &str) -> Result<()> {
         field,
         "must be 1 to 128 printable ASCII characters",
     ))
+}
+
+/// A search query: at most 500 characters and 20 distinct terms, in any letter case.
+pub fn search_query(field: &str, query: &str) -> Result<()> {
+    max_chars(field, query, MAX_QUERY)?;
+    let key = name_key(query);
+    let terms: BTreeSet<&str> = key.split_whitespace().collect();
+    if terms.len() <= MAX_QUERY_TERMS {
+        return Ok(());
+    }
+    Err(invalid(field, "must have at most 20 distinct terms"))
 }
 
 /// The size of an attachment file: at most 256 MiB.
@@ -418,6 +433,20 @@ mod tests {
         for key in ["", "a\n", "é", "\u{7f}", &"a".repeat(129)] {
             check(idempotency_key("f", key), false);
         }
+    }
+
+    #[test]
+    fn search_queries() {
+        check(search_query("f", ""), true);
+        check(search_query("f", &"é".repeat(500)), true);
+        check(search_query("f", &"a".repeat(501)), false);
+
+        let terms: Vec<String> = (1..=20).map(|n| format!("é{n}")).collect();
+        let query = terms.join(" \t");
+        check(search_query("f", &query), true);
+        // Another letter case is the same term.
+        check(search_query("f", &format!("{query}\nÉ1")), true);
+        check(search_query("f", &format!("{query} é21")), false);
     }
 
     #[test]
