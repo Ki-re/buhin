@@ -358,8 +358,12 @@ fn replay<O: Op>(tx: &Tx<'_>, request: &Request) -> Result<Option<Reply<O::Outpu
     let Some(response) = idempotency::lookup(tx, O::NAME, &request.key, &request.hash)? else {
         return Ok(None);
     };
-    let output = serde_json::from_value(response)
-        .map_err(|error| Error::internal(format!("cannot read a remembered response: {error}")))?;
+    let output = serde_json::from_value(response).map_err(|error| {
+        Error::internal(format!("cannot read a remembered response: {error}")).with_hint(
+            "The original call did take effect. Do not repeat it with a new idempotency_key; \
+             read the current state instead.",
+        )
+    })?;
     Ok(Some(Reply {
         output,
         replayed: true,
@@ -412,6 +416,9 @@ fn parse_input<T: DeserializeOwned>(fields: Map<String, Value>) -> Result<T> {
 }
 
 /// The same for every way to write the same request: defaults are filled in and keys sorted.
+///
+/// Because the hash covers the filled-in defaults, a retry across an upgrade that adds an input
+/// field is an `idempotency_conflict` by design.
 fn request_hash(input: &impl Serialize) -> Result<String> {
     // `Value` keeps the keys of its objects sorted.
     let canonical = to_json(input)?.to_string();
@@ -500,6 +507,22 @@ mod tests {
         assert!(second.replayed);
         assert_eq!(second.output, first.output);
         assert_eq!(PREPARED.get(), 1);
+        assert_store_consistent(home.home());
+    }
+
+    #[test]
+    fn an_unreadable_response_says_that_the_call_took_effect() {
+        let home = TestHome::new();
+        let buhin = home.open();
+        toy(&buhin, "a").unwrap();
+        with_tx(&buhin, |tx| {
+            tx.conn()
+                .execute("UPDATE idempotency SET response = '{}'", [])
+                .unwrap();
+        });
+        let error = toy(&buhin, "a").unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Internal);
+        assert!(error.hint().unwrap().contains("did take effect"));
         assert_store_consistent(home.home());
     }
 
