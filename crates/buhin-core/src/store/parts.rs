@@ -475,7 +475,7 @@ mod tests {
     fn set_offer(tx: &Tx<'_>, id: OfferId, assignments: &str) {
         let sql = format!("UPDATE offers SET {assignments} WHERE id = ?1");
         assert_eq!(tx.conn().execute(&sql, [id]).unwrap(), 1);
-        // The index lists the offers in the order of their creation.
+        // The index lists the offers by creation time, then id, with the retired ones last.
         let part = tx
             .conn()
             .query_row("SELECT part_id FROM offers WHERE id = ?1", [id], |row| {
