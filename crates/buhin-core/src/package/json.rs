@@ -10,6 +10,8 @@ use crate::error::{Error, Result};
 /// The text between two values. The syntax has been checked, so nothing else needs telling apart.
 const BETWEEN: [char; 6] = [' ', '\t', '\n', '\r', ',', ':'];
 const MAX_REASON: usize = 200;
+/// The characters of a name that a pointer repeats; every name a package can use is shorter.
+const MAX_NAME: usize = 100;
 
 /// The JSON text of one value; empty when the value is absent.
 pub(super) struct Json<'a> {
@@ -166,6 +168,11 @@ impl<'a> Json<'a> {
     }
 
     fn child(&self, name: &str) -> String {
+        // The name can come from the file, and every error repeats the pointer.
+        let name = match name.char_indices().nth(MAX_NAME) {
+            Some((end, _)) => format!("{}…", name.split_at(end).0),
+            None => name.to_owned(),
+        };
         let name = name.replace('~', "~0").replace('/', "~1");
         format!("{}/{name}", self.pointer)
     }

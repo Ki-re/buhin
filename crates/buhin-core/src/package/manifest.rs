@@ -1,9 +1,9 @@
 //! The manifest: its types and every rule that needs no archive.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use serde::Serialize;
-use serde_json::{Map, Value};
+use serde::{Serialize, Serializer};
+use serde_json::{Map, Value, json};
 
 use super::json::Json;
 use crate::catalog;
@@ -24,9 +24,6 @@ const MAX_PARTS: usize = 10_000;
 const MAX_BLOB_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// More values than this cannot fit the 64 KiB that `validate::extra` allows.
 const MAX_EXTRA_VALUES: usize = 64 * 1024;
-/// The limits of `safe_filename`, which a suffix must not break.
-const MAX_FILENAME_BYTES: usize = 120;
-const MAX_EXTENSION_BYTES: usize = 32;
 
 /// The contents of `manifest.json`. To read one, open the package.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -87,7 +84,7 @@ pub struct ManifestPart {
     /// Canonical text by parameter key.
     pub params: BTreeMap<String, String>,
     /// Free-form data.
-    pub extra: Map<String, Value>,
+    pub extra: Extra,
     /// Remarks.
     pub notes: String,
     /// What suppliers ask for it.
@@ -97,6 +94,38 @@ pub struct ManifestPart {
     /// Present only when the package was exported with stock.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stock: Option<ManifestStock>,
+}
+
+/// The free-form data of a part, kept as the text of a JSON object.
+///
+/// Parsed, a few bytes can take hundreds, and a package can have ten thousand parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Extra(String);
+
+impl Extra {
+    /// The compact JSON text of the object.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether the object has no entries.
+    pub fn is_empty(&self) -> bool {
+        self.0 == "{}"
+    }
+}
+
+impl From<Map<String, Value>> for Extra {
+    fn from(extra: Map<String, Value>) -> Self {
+        Self(Value::Object(extra).to_string())
+    }
+}
+
+impl Serialize for Extra {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serde_json::from_str::<Value>(&self.0)
+            .map_err(serde::ser::Error::custom)?
+            .serialize(serializer)
+    }
 }
 
 /// An offer in a package; it is never a retired one.
@@ -327,7 +356,7 @@ impl Parser {
             Ok(offer)
         })?;
 
-        let mut filenames = Vec::new();
+        let mut filenames = HashSet::new();
         let mut attachments = attachments.list(validate::attachment_count, |json| {
             self.attachment(json, &mut filenames)
         })?;
@@ -414,7 +443,7 @@ impl Parser {
     fn attachment(
         &mut self,
         json: &Json,
-        filenames: &mut Vec<String>,
+        filenames: &mut HashSet<String>,
     ) -> Result<ManifestAttachment> {
         let [id, kind, filename, media_type, size, sha256, notes] = json.fields([
             "id",
@@ -434,8 +463,8 @@ impl Parser {
         )?;
 
         let file: String = filename.parse()?;
-        unique(&filename, !has_name(filenames, &file), "filename")?;
-        filenames.push(file.clone());
+        let is_new = filenames.insert(filename_key(&file));
+        unique(&filename, is_new, "filename")?;
 
         let mut media = text(&media_type, validate::line)?;
         if !is_media_type(&media) {
@@ -573,10 +602,10 @@ fn optional_measure(json: &Json) -> Result<Option<f64>> {
 
 fn measure(json: &Json) -> Result<f64> {
     let value: f64 = json.parse()?;
-    if value >= 0.0 {
-        return Ok(value);
-    }
-    Err(json.invalid("must be zero or more"))
+    // The rule belongs to the model, which applies it when it reads a measure.
+    serde_json::from_value::<Dimensions>(json!({ "length_mm": value }))
+        .map_err(|error| json.invalid(&format!("cannot be read: {error}")))?;
+    Ok(value)
 }
 
 fn read_params(json: &Json) -> Result<BTreeMap<String, String>> {
@@ -591,14 +620,14 @@ fn read_params(json: &Json) -> Result<BTreeMap<String, String>> {
     Ok(params)
 }
 
-fn read_extra(json: &Json) -> Result<Map<String, Value>> {
+fn read_extra(json: &Json) -> Result<Extra> {
     // A few bytes of text can take hundreds in memory, so they are counted first.
     if count_values(json.text()) > MAX_EXTRA_VALUES {
         return Err(json.invalid("must be at most 64 KiB of JSON"));
     }
     let extra = json.parse_or_default()?;
     json.check(|pointer| validate::extra(pointer, &extra))?;
-    Ok(extra)
+    Ok(Extra::from(extra))
 }
 
 /// Counts what starts another value in JSON text, each of which takes at least one byte.
@@ -624,41 +653,57 @@ fn make_filenames_safe(attachments: &mut [ManifestAttachment]) {
         attachment.filename = safe_filename(&attachment.filename);
     }
     // A suffixed name must not take the name of a later file.
-    let mut taken: Vec<String> = attachments
+    let mut taken: HashSet<String> = attachments
         .iter()
-        .map(|attachment| attachment.filename.clone())
+        .map(|attachment| filename_key(&attachment.filename))
         .collect();
-    let mut used = Vec::new();
+    let mut used = HashSet::new();
+    // The last number tried for names that are shortened to the same start. Starting over at 2
+    // for each file would let a hostile list take cubic time.
+    let mut numbers = HashMap::new();
     for attachment in attachments {
-        if has_name(&used, &attachment.filename) {
-            let free = (2_u32..)
-                .map(|number| with_suffix(&attachment.filename, number))
-                .find(|name| !has_name(&taken, name));
-            if let Some(name) = free {
-                attachment.filename = name;
-                taken.push(attachment.filename.clone());
-            }
+        let name = &attachment.filename;
+        if used.insert(filename_key(name)) {
+            continue;
         }
-        used.push(attachment.filename.clone());
+        let number = numbers
+            .entry(filename_key(&with_suffix(name, 0)))
+            .or_insert(1_u32);
+        attachment.filename = loop {
+            *number += 1;
+            let suffixed = with_suffix(name, *number);
+            if taken.insert(filename_key(&suffixed)) {
+                break suffixed;
+            }
+        };
     }
 }
 
-/// Whether `name` is among `names`, compared as the store does: ASCII letter case is ignored.
-fn has_name(names: &[String], name: &str) -> bool {
-    names.iter().any(|other| other.eq_ignore_ascii_case(name))
+/// What the store compares filenames by: ASCII letter case is ignored.
+fn filename_key(name: &str) -> String {
+    name.to_ascii_lowercase()
 }
 
-/// `lamp.step` with the number 2 is `lamp-2.step`.
-fn with_suffix(name: &str, number: u32) -> String {
+/// `lamp.step` with the number 2 is `lamp-2.step`. The result is safe when `name` is.
+pub(super) fn with_suffix(name: &str, number: u32) -> String {
     let (stem, extension) = name
         .rfind('.')
         .and_then(|dot| name.split_at_checked(dot))
-        .filter(|(_, extension)| extension.len() <= MAX_EXTENSION_BYTES)
         .unwrap_or((name, ""));
-    let suffix = format!("-{number}{extension}");
-    let end = stem.floor_char_boundary(MAX_FILENAME_BYTES.saturating_sub(suffix.len()));
-    let stem = stem.get(..end).unwrap_or(stem);
-    format!("{stem}{suffix}")
+    let suffixed = shorten_stem(stem, &format!("-{number}{extension}"));
+    if safe_filename(&suffixed) == suffixed {
+        return suffixed;
+    }
+    // The extension alone is too long to be kept whole.
+    shorten_stem(name, &format!("-{number}"))
+}
+
+/// Joins both, without as much of the stem as `safe_filename` would cut from the end.
+fn shorten_stem(stem: &str, suffix: &str) -> String {
+    let whole = format!("{stem}{suffix}");
+    let excess = whole.len().saturating_sub(safe_filename(&whole).len());
+    let end = stem.floor_char_boundary(stem.len().saturating_sub(excess));
+    format!("{}{suffix}", stem.split_at(end).0)
 }
 
 /// Whether `text` is `type/subtype`, both tokens of RFC 9110.

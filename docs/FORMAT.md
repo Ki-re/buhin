@@ -119,7 +119,8 @@ in the manifest. Size and SHA-256 are verified before the blob is stored.
 
 Before any blob is written or the transaction begins, the reader checks the
 whole manifest. Any failure rejects the whole package with `package_invalid` and
-the JSON pointer of the offending value:
+the JSON pointer of the offending value, in which a key of more than 100
+characters is shortened:
 
 - Every value passes the same validation as operation input (field limits, URL
   rules, currency, money, quantities, attachment kind, `sha256` as 64 lowercase

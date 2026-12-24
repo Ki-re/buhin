@@ -12,7 +12,7 @@ mod writer;
 mod tests;
 
 pub use manifest::{
-    FORMAT, Manifest, ManifestAttachment, ManifestOffer, ManifestPart, ManifestPrice,
+    Extra, FORMAT, Manifest, ManifestAttachment, ManifestOffer, ManifestPart, ManifestPrice,
     ManifestStock, PackageInfo, VERSION, privacy_warnings,
 };
 pub use reader::{Blobs, Package};

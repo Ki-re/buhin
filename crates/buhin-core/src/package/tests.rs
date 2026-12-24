@@ -9,6 +9,7 @@ use zip::{CompressionMethod, ZipWriter};
 use super::blob::sha256_hex;
 use super::*;
 use crate::error::{Error, ErrorCode, Result};
+use crate::normalize::safe_filename;
 
 const MODEL: &[u8] = b"solid lamp";
 const SHEET: &[u8] = b"%PDF-1.7 datasheet";
@@ -448,6 +449,51 @@ fn error_pointers_are_escaped_and_messages_short() {
     let manifest = sample_with("/version", json!("x".repeat(100_000)));
     let error = assert_rejected(&manifest, "/version");
     assert!(error.message().len() < 400);
+
+    // A key is the only text of the file that a pointer repeats.
+    for (key, length) in [("k".repeat(100_000), 100), ("/".repeat(100_000), 200)] {
+        let manifest = sample_with("/parts/0/params", json!({ key: "1" }));
+        let error = open_manifest(&manifest).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::PackageInvalid);
+        let pointer = error.details()["pointer"].as_str().unwrap();
+        assert!(pointer.starts_with("/parts/0/params/"), "{pointer}");
+        assert!(pointer.len() <= "/parts/0/params/…".len() + length);
+        assert!(error.message().len() < 400);
+    }
+}
+
+#[test]
+fn extra_is_kept_as_text() {
+    // Each part is just within its own limit. Parsed, one takes about 100 times its text.
+    let extra = format!("{{\"a\":[{}]}}", vec!["{\"\":0}"; 9_350].join(","));
+    assert!((65_000..=65_536).contains(&extra.len()));
+    let parts: Vec<String> = (0..200)
+        .map(|n| {
+            let part = minimal_part(n + 10).to_string();
+            format!("{},\"extra\":{extra}}}", part.strip_suffix('}').unwrap())
+        })
+        .collect();
+    let mut manifest = sample_with("/parts", json!([])).to_string();
+    let at = manifest.find("\"parts\":[").unwrap() + "\"parts\":[".len();
+    manifest.insert_str(at, &parts.join(","));
+    let parsed = manifest::parse(manifest.as_bytes()).unwrap();
+    assert_eq!(parsed.manifest.parts.len(), 200);
+    for part in &parsed.manifest.parts {
+        assert_eq!(part.extra.as_str(), extra);
+    }
+}
+
+#[test]
+fn values_of_extra_are_counted_before_they_are_parsed() {
+    // The repeated key leaves one small value, so only the count can reject it.
+    let with_values = |count: usize| {
+        let extra = format!("{{{}}}", vec!["\"a\":0"; count].join(","));
+        let text = sample_with("/parts/0/extra", json!("EXTRA")).to_string();
+        manifest::parse(text.replace("\"EXTRA\"", &extra).as_bytes())
+    };
+    let parsed = with_values(65_536).unwrap();
+    assert_eq!(parsed.manifest.parts[0].extra.as_str(), "{\"a\":0}");
+    assert_invalid(&with_values(65_537).unwrap_err(), "/parts/0/extra");
 }
 
 #[test]
@@ -1006,11 +1052,12 @@ fn the_writer_refuses_what_a_reader_rejects() {
 #[test]
 fn privacy_warnings_count_what_may_say_too_much() {
     let mut manifest = open_manifest(&sample()).unwrap().manifest;
-    manifest.parts[0].extra.clear();
+    manifest.parts[0].extra = manifest.parts[1].extra.clone();
+    assert_eq!(manifest.parts[0].extra.as_str(), "{}");
     assert_eq!(privacy_warnings(&manifest), Vec::<String>::new());
 
     manifest.parts[0].notes = "bought for Q3".to_owned();
-    manifest.parts[1].extra.insert("a".to_owned(), json!(1));
+    manifest.parts[1].extra = Extra::from(serde_json::Map::from_iter([("a".to_owned(), json!(1))]));
     manifest.parts[0].offers[0].url = Some("https://example.com/#a?b".to_owned());
     let warnings = privacy_warnings(&manifest);
     assert_eq!(warnings.len(), 1);
@@ -1073,6 +1120,20 @@ proptest! {
             bytes[at] ^= flip;
         }
         read_all(bytes)?;
+    }
+
+    // Otherwise the next export would cut the suffix off again.
+    #[test]
+    fn suffixed_names_are_safe(
+        stem in "\\PC{0,130}",
+        extension in "(\\.[a-z0-9 é部]{0,130})?",
+        number in 2..=200_u32,
+    ) {
+        let name = safe_filename(&format!("{stem}{extension}"));
+        let suffixed = manifest::with_suffix(&name, number);
+        prop_assert_eq!(&safe_filename(&suffixed), &suffixed);
+        let suffix = format!("-{number}");
+        prop_assert!(suffixed.contains(&suffix), "{}", suffixed);
     }
 
     // Past the checksum of the archive, where a flip would end otherwise.
