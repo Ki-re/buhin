@@ -522,6 +522,14 @@ Idempotency rows are kept forever in version 1.
   safe filename appended. An existing file is not replaced unless
   `overwrite: true`. Output files are written to a temporary file beside the
   destination and renamed. The output returns the absolute path written.
+  A source that is not a regular file (a directory, a pipe, a device) is `io`. The
+  files of the store's own database (`buhin.db`, `buhin.db-wal`, `buhin.db-shm`) are
+  `invalid_input` as a source and are never opened, because on Unix closing them would
+  drop SQLite's locks. The directory of a destination must exist (`io` otherwise),
+  also when the path ends in a separator, and must not be inside the store
+  (`invalid_input`), whichever path leads there. On Windows a file name that contains
+  a colon or ends with a dot or a space is `invalid_input`. A destination that exists
+  and is neither a file nor a link is `io`, with `overwrite` too.
 - Non-fatal findings go in a `warnings: [string]` output field.
 - Outputs omit `null` and empty collections, except the `items` of a list.
 
