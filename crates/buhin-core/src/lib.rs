@@ -3,6 +3,7 @@
 pub mod error;
 pub mod id;
 pub mod money;
+pub mod patch;
 mod text;
 pub mod time;
 
