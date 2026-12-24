@@ -1975,7 +1975,9 @@ not listed for the page is ignored.
 | `idempotency_key` | Every POST form except file uploads and login. The server creates a new random one each time it renders an empty or freshly loaded form, and repeats the submitted one when it shows the form again after an error |
 | `expected_revision` | Part form and project form when editing |
 
-Because of the key, submitting twice has the effect of submitting once.
+Because of the key, submitting twice has the effect of submitting once. The key belongs
+to one operation: when "Change stock" is sent again with an option of another operation
+(section 4.3), both changes are recorded.
 
 ### 5.3 Feedback after a write
 
@@ -2061,7 +2063,7 @@ Because of the key, submitting twice has the effect of submitting once.
 | `conflict`, `return_exceeds_use` | 409 | The form again: error at "Quantity" |
 | `conflict`, `file_exists` | 500 | Error page; the web view never exports onto an existing file |
 | `revision_conflict` | 409 | The form again with the entered values, the current `expected_revision`, and "Now stored: …" at each field that differs (section 3.7). "Error: this record was changed while the form was open, and nothing was saved. Compare the fields below. Saving again replaces the stored values." |
-| `idempotency_conflict` | 409 | The form again with the entered values and the same key, so that submitting it again gives this answer again and saves nothing twice. The summary has one link. `POST /parts`: "Error: this form was already saved with other values. Look for the part in the list.", link "Parts" to `/parts`. `POST /projects`: the same with "project", link "Projects" to `/projects`. Every other form: "Error: this form was already saved with other values. Open the record to see it.", with the name of the part or project whose id or slug is in the form's address as the link to its page. When a project no longer has this slug, because the first submit changed it, the text and link are those of `POST /projects` |
+| `idempotency_conflict` | 409 | The form again with the entered values and the same key, so that submitting it again gives this answer again and saves nothing twice. The summary has one link. `POST /parts`: "Error: this form was already saved with other values. Look for the part in the list.", link "Parts" to `/parts`. `POST /projects`: the same with "project", link "Projects" to `/projects`. Every other form: "Error: this form was already saved with other values. Open the record to see it.", with the name of the part or project whose id or slug is in the form's address as the link to its page. When a project no longer has this slug, because the first submit changed it, the text and link are those of `POST /projects`. The key belongs to one operation: when "Change stock" is sent again with an option of another operation, this error does not occur and both changes are recorded |
 | `insufficient_stock` | 409 | The form again: error at "Quantity" with the stock on hand; for a BOM, one summary line per short part, with the name and unit from the BOM on the same page |
 | `not_found`, for a record chosen in a select | 422 | The form again with the entered values and the error of section 3.8 at that field. `details.kind` tells which select it is, because no form has a select for a kind of record that the path of its address names |
 | `not_found`, for any other record | 404 | Error page (section 4.10). The record is one that the address names |
