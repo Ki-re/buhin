@@ -31,9 +31,9 @@ every later session, finds it there.
   purchased, used in a project, returned, broken, lost, recounted.
 - **Projects and BOMs** with availability, shortages and costs per supplier,
   exported as CSV, Markdown or JSON.
-- **Attachments.** 3D models (STEP, STL, 3MF, OpenSCAD or CadQuery source),
+- **Attachments** (not built yet). 3D models (STEP, STL, 3MF, OpenSCAD or CadQuery source),
   datasheets, images, footprints, handed to tools as plain files.
-- **Sharing.** Export parts to a single `.buhin` file and import it on another
+- **Sharing** (not built yet). Export parts to a single `.buhin` file and import it on another
   machine.
 - **Safe with many agents at once.** Concurrent writers, retries and duplicate
   requests cannot corrupt the inventory or spend stock twice.
@@ -44,13 +44,13 @@ The same operations are available three ways:
 
 | Interface | Example |
 |---|---|
-| Command line | `buhin part_get part_id=<id>` |
+| Command line | `buhin part_search mpn=7805` |
 | MCP server | `buhin mcp` exposes one tool per operation |
 | HTTP (v0.2) | `POST /api/v1/ops/part_search` from `buhin serve` |
 
-Operations that read or write a local file (attachments, `.buhin` packages)
-exist on the command line and the MCP server only; the web view offers upload
-and download instead.
+Operations that read or write a local file (attachments and `.buhin` packages,
+both not built yet) will exist on the command line and the MCP server only; the
+web view will offer upload and download instead.
 
 `buhin ops` lists every operation and `buhin schema <op>` prints its input and
 output schema.
@@ -71,7 +71,15 @@ buhin ops
 buhin guide
 ```
 
-Save a component with the stock you have. `buhin catalog_describe` lists the
+Before you save a component, look whether it is there: by its part number first,
+then by a few words:
+
+```sh
+buhin part_search mpn=7805
+buhin part_search query="5 V regulator"
+```
+
+Nothing found, so save it with the stock you have. `buhin catalog_describe` lists the
 categories, and `buhin schema part_create` all fields:
 
 ```sh
@@ -85,6 +93,26 @@ buhin part_get part_id=<id> --pretty
 buhin stock_add part_id=<id> quantity=10 reason=purchase --idempotency-key order-1
 buhin stock_remove part_id=<id> quantity=1 reason=broken --idempotency-key broken-1
 ```
+
+Plan a project with its bill of materials, and see what is available and what it
+costs:
+
+```sh
+buhin project_create name="Desk lamp" slug=lamp
+buhin bom_set_lines project=lamp lines='[{"part_id": "<id>", "quantity": 2, "refs": "U1, U2"}]'
+buhin bom_get project=lamp --pretty
+```
+
+When you build it, take the parts from the stock. The bill of materials can be
+saved as a file:
+
+```sh
+buhin bom_allocate project=lamp --idempotency-key lamp-build-1
+buhin bom_export project=lamp format=csv --raw content --out lamp-bom.csv
+```
+
+PowerShell treats the quotes in a JSON value such as `lines` differently;
+`buhin guide` says what to write there.
 
 An idempotency key names one request. Repeating a call with the same key returns
 the first result and changes nothing, so a retry is always safe; a new request
@@ -112,9 +140,21 @@ In development. The plan and requirements are in [docs/SPEC.md](docs/SPEC.md).
 
 | Milestone | Scope | State |
 |---|---|---|
-| v0.1 | Local store, CLI, MCP server, `.buhin` sharing, BOM export | in progress: the store, the command line, `buhin batch` and the MCP server work; `buhin ops` lists the operations that exist so far |
+| v0.1 | Local store, CLI, MCP server, `.buhin` sharing, BOM export | in progress: the command line, `buhin batch` and the MCP server work with the operations below; attachments and `.buhin` packages are still to come |
 | v0.2 | Self-hosted web view and HTTP API | planned |
 | v0.3 | Server and marketplace for published components | planned |
+
+These operations exist today:
+
+| Group | Operations |
+|---|---|
+| Catalog | `catalog_describe` |
+| Parts | `part_search`, `part_get`, `part_create`, `part_update`, `part_archive` |
+| Suppliers and offers | `supplier_list`, `offer_set`, `offer_remove` |
+| Stock | `stock_add`, `stock_remove`, `stock_set`, `stock_log` |
+| Projects | `project_create`, `project_list`, `project_get`, `project_update` |
+| Bill of materials | `bom_set_lines`, `bom_remove_lines`, `bom_get`, `bom_export`, `bom_allocate` |
+| Store | `store_info`, `store_check` |
 
 ## Documentation
 

@@ -149,10 +149,12 @@ pub fn parse<T: FromArgMatches>(
     let text = error.render().to_string();
     let text = text.strip_prefix("error: ").unwrap_or(&text);
     let message = text.split("\n\nUsage:").next().unwrap_or(text).trim();
-    let command = command.get_bin_name().unwrap_or("buhin");
-    Err(
-        Error::invalid_input("arguments", message).with_hint(format!(
-            "Run `{command} --help` for the accepted arguments."
-        )),
-    )
+    // Any other unknown word is taken as an operation, so this comes from `buhin help <word>`.
+    let hint = if error.kind() == ErrorKind::InvalidSubcommand {
+        "Run `buhin <operation> --help` for one operation, `buhin ops` for the list.".to_owned()
+    } else {
+        let command = command.get_bin_name().unwrap_or("buhin");
+        format!("Run `{command} --help` for the accepted arguments.")
+    };
+    Err(Error::invalid_input("arguments", message).with_hint(hint))
 }

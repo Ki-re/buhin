@@ -9,7 +9,7 @@ use crate::text::hex;
 const BUFFER_BYTES: usize = 64 * 1024;
 
 /// Why content was not copied in full.
-pub(super) enum CopyError {
+pub(crate) enum CopyError {
     Read(io::Error),
     Write(io::Error),
     Size,
@@ -17,7 +17,7 @@ pub(super) enum CopyError {
 }
 
 /// Copies exactly `size` bytes with this hash. Stops reading as soon as there is more.
-pub(super) fn copy_verified(
+pub(crate) fn copy_verified(
     from: &mut impl Read,
     to: &mut impl Write,
     size: u64,

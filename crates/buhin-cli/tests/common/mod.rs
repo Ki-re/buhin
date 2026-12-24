@@ -1,11 +1,11 @@
 //! Runs the real binary. Each test file uses only some of the helpers.
 #![allow(dead_code, reason = "compiled once per test file")]
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{Receiver, channel};
-use std::thread;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use buhin_core::home::Home;
@@ -54,22 +54,64 @@ impl Outcome {
     }
 }
 
-/// Runs a command to its end.
-pub fn finish(command: &mut Command) -> Outcome {
-    let output = command.output().unwrap();
-    Outcome {
-        exit: output.status.code().unwrap(),
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8(output.stderr).unwrap(),
+/// Waits for the process. After `limit` it stops exactly this process and panics.
+#[track_caller]
+pub fn wait(child: &mut Child, limit: Duration) -> ExitStatus {
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if started.elapsed() >= limit {
+            // Killing fails only when the process has just ended.
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the process did not exit within {limit:?} and was stopped");
+        }
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
+/// Runs a started process to its end. An output that is not piped counts as empty.
+#[track_caller]
+pub fn collect(mut child: Child) -> Outcome {
+    // Read while the process runs: it would wait forever for room in a full pipe.
+    let stdout = child.stdout.take().map(read_all);
+    let stderr = child.stderr.take().map(read_all);
+    let status = wait(&mut child, DEADLINE);
+    let text = |reader: Option<JoinHandle<String>>| {
+        reader.map_or_else(String::new, |reader| reader.join().unwrap())
+    };
+    Outcome {
+        exit: status.code().unwrap(),
+        stdout: text(stdout),
+        stderr: text(stderr),
+    }
+}
+
+fn read_all(mut pipe: impl Read + Send + 'static) -> JoinHandle<String> {
+    thread::spawn(move || {
+        let mut text = String::new();
+        pipe.read_to_string(&mut text).unwrap();
+        text
+    })
+}
+
+/// Runs a command to its end.
+#[track_caller]
+pub fn finish(command: &mut Command) -> Outcome {
+    let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    collect(command.spawn().unwrap())
+}
+
 /// Runs the binary with these arguments.
+#[track_caller]
 pub fn run(home: &Path, arguments: &[&str]) -> Outcome {
     finish(buhin(home).args(arguments))
 }
 
 /// Runs the binary with these arguments and this text on stdin.
+#[track_caller]
 pub fn run_with_stdin(home: &Path, arguments: &[&str], stdin: &[u8]) -> Outcome {
     // A file cannot fill up like a pipe, so nothing has to feed the process while it runs.
     let input = TestHome::new();
@@ -116,7 +158,7 @@ pub fn assert_clean(home: &Home) {
 /// A running `buhin batch` or `buhin mcp`. Dropping it stops exactly this process.
 pub struct Conversation {
     child: Child,
-    stdin: Option<ChildStdin>,
+    stdin: Option<Sender<Vec<u8>>>,
     lines: Receiver<String>,
 }
 
@@ -128,7 +170,17 @@ impl Conversation {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let stdin = child.stdin.take();
+        // A process that does not read blocks the writer and not the test, so that the
+        // deadline of `receive` or `close` applies.
+        let mut pipe = child.stdin.take().unwrap();
+        let (stdin, input) = channel::<Vec<u8>>();
+        thread::spawn(move || {
+            // Writing fails when the process has ended.
+            while input
+                .recv()
+                .is_ok_and(|bytes| pipe.write_all(&bytes).is_ok())
+            {}
+        });
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let (sender, lines) = channel();
         thread::spawn(move || {
@@ -140,16 +192,15 @@ impl Conversation {
         });
         Self {
             child,
-            stdin,
+            stdin: Some(stdin),
             lines,
         }
     }
 
-    /// Sends bytes as they are.
+    /// Sends bytes as they are, without waiting until the process reads them.
     pub fn send_bytes(&mut self, bytes: &[u8]) {
-        let stdin = self.stdin.as_mut().unwrap();
-        stdin.write_all(bytes).unwrap();
-        stdin.flush().unwrap();
+        let stdin = self.stdin.as_ref().unwrap();
+        stdin.send(bytes.to_vec()).expect("the process has ended");
     }
 
     /// Sends one line of text.
@@ -165,7 +216,7 @@ impl Conversation {
     /// The next line of output.
     #[track_caller]
     pub fn receive(&self) -> Value {
-        let line = self.lines.recv_timeout(DEADLINE).unwrap();
+        let line = self.lines.recv_timeout(DEADLINE).expect("no answer");
         assert!(line.is_ascii(), "{line}");
         serde_json::from_str(&line).unwrap()
     }
@@ -181,14 +232,7 @@ impl Conversation {
     #[track_caller]
     pub fn close(mut self) -> ExitStatus {
         self.stdin = None;
-        let started = Instant::now();
-        let status = loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                break status;
-            }
-            assert!(started.elapsed() < DEADLINE, "the process does not exit");
-            thread::sleep(Duration::from_millis(10));
-        };
+        let status = wait(&mut self.child, DEADLINE);
         assert_eq!(self.lines.recv_timeout(DEADLINE).ok(), None);
         status
     }

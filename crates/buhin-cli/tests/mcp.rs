@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::Command;
 
 use buhin_core::Buhin;
+use buhin_core::home::Home;
 use buhin_core::op::{OpKind, Paths};
 use buhin_core::testkit::TestHome;
 use serde_json::{Value, json};
@@ -171,6 +172,58 @@ fn discovery_describes_the_server_and_touches_no_file() {
 }
 
 #[test]
+fn the_legacy_form_touches_no_file_before_a_call() {
+    let test = TestHome::new();
+    let store = Home::resolve(Some(test.home().root().join("none"))).unwrap();
+    let mut mcp = Mcp::legacy(store.root(), "tester");
+    let list = mcp.ask("tools/list", json!({}));
+    assert!(list["result"]["tools"].is_array(), "{list}");
+    assert!(!store.root().exists());
+
+    content(&mcp.ask("tools/call", json!({"name": "store_info"})), false);
+    assert!(store.root().exists());
+    mcp.close();
+    assert_clean(&store);
+}
+
+/// The names of all properties in a schema, nested ones included.
+fn property_names(schema: &Value, names: &mut Vec<String>) {
+    if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+        names.extend(properties.keys().cloned());
+    }
+    match schema {
+        Value::Object(members) => members.values().for_each(|v| property_names(v, names)),
+        Value::Array(items) => items.iter().for_each(|v| property_names(v, names)),
+        _ => {}
+    }
+}
+
+#[test]
+fn every_input_schema_is_small_and_has_plain_names() {
+    /// Every client reads all schemas in every session. The largest had 5,575 bytes when this
+    /// limit was set.
+    const MAX_BYTES: usize = 8_000;
+    let test = TestHome::new();
+    let mut mcp = Mcp::start(test.home().root());
+    let list = mcp.ask_modern("tools/list", json!({}));
+    for tool in list["result"]["tools"].as_array().unwrap() {
+        let (name, schema) = (&tool["name"], &tool["inputSchema"]);
+        let bytes = schema.to_string().len();
+        assert!(bytes <= MAX_BYTES, "{name}: {bytes} bytes");
+
+        // The protocol restricts the names of tools only; clients apply the same to properties.
+        let mut names = vec![name.as_str().unwrap().to_owned()];
+        property_names(schema, &mut names);
+        for property in names {
+            let is_plain = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
+            assert!((1..=128).contains(&property.len()), "{name}: {property}");
+            assert!(property.chars().all(is_plain), "{name}: {property}");
+        }
+    }
+    mcp.close();
+}
+
+#[test]
 fn the_list_has_every_operation_as_a_tool() {
     let test = TestHome::new();
     let home = test.home().root();
@@ -244,11 +297,16 @@ fn a_modern_request_needs_its_metadata() {
         }
     }
     for method in ["server/discover", "tools/list", "initialize"] {
-        let meta = json!({VERSION: "2099-01-01", CAPABILITIES: {}});
-        let answer = mcp.ask(method, json!({"_meta": meta}));
-        assert_fails(&answer, -32022);
-        let data = json!({"supported": ["2026-07-28"], "requested": "2099-01-01"});
-        assert_eq!(answer["error"]["data"], data);
+        // The version is judged first: another version may need other metadata.
+        for meta in [
+            json!({VERSION: "2099-01-01", CAPABILITIES: {}}),
+            json!({VERSION: "2099-01-01"}),
+        ] {
+            let answer = mcp.ask(method, json!({"_meta": meta}));
+            assert_fails(&answer, -32022);
+            let data = json!({"supported": ["2026-07-28"], "requested": "2099-01-01"});
+            assert_eq!(answer["error"]["data"], data);
+        }
     }
     for method in ["ping", "prompts/list", "initialize", "logging/setLevel"] {
         assert_fails(&mcp.ask_modern(method, json!({})), -32601);
@@ -315,10 +373,13 @@ fn the_legacy_form_begins_with_initialize() {
     assert_fails(&mcp.ask("prompts/list", json!({})), -32601);
 
     // Both forms side by side.
-    let answer = mcp.ask_modern("tools/call", call);
+    let answer = mcp.ask_modern("tools/call", call.clone());
     assert_modern(&answer["result"]);
     assert_eq!(content(&answer, false)["counts"]["parts"], 0);
     assert!(answer["result"].get("ttlMs").is_none());
+    assert_eq!(mcp.ask("tools/list", json!({})), list);
+    let answer = mcp.ask("tools/call", call);
+    assert_eq!(content(&answer, false)["counts"]["parts"], 0);
     mcp.close();
     assert_clean(test.home());
 }
@@ -403,6 +464,18 @@ fn a_line_that_is_no_request_is_answered_without_an_id() {
     mcp.0
         .send_bytes(b"{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"\xff\"}\n");
     assert_fails(&mcp.receive(), -32700);
+    // The reason has the place of the error, never the text of the line.
+    for (line, place) in [
+        (r#"{"secret": tru}"#, "line 1 column 15"),
+        (r#"{"secret": "#, "line 1 column 10"),
+    ] {
+        mcp.0.send_line(line);
+        let answer = mcp.receive();
+        assert_fails(&answer, -32700);
+        let message = answer["error"]["message"].as_str().unwrap();
+        assert!(message.ends_with(place), "{message}");
+        assert!(!message.contains("secret"), "{message}");
+    }
     for params in [json!([]), json!("text"), json!(null)] {
         assert_fails(&mcp.ask("ping", params), -32602);
     }
