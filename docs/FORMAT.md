@@ -126,7 +126,9 @@ the JSON pointer of the offending value:
   hex characters).
 - Every id is a UUID. Part ids, offer ids and attachment ids are each unique
   inside the package, and so are `(manufacturer, MPN)` pairs. Within one part,
-  offer identities (SPEC R13) and attachment filenames are unique.
+  offer identities (SPEC R13) and attachment filenames (ignoring ASCII letter
+  case) are unique, and within one offer so is `min_qty`.
+- Attachments that list the same `sha256` list the same `size`.
 - Every attachment refers to a blob that is present.
 
 Tolerated, with a warning: a category the reader does not know is imported as
