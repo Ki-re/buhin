@@ -116,9 +116,10 @@ Each requirement is verified by an automated test unless marked (manual).
   derived.
 - R13. An offer that a stock movement or a BOM line refers to is never deleted:
   `offer_remove` retires it. Retired offers stay visible on the part and in the
-  ledger, and are not selected for costing.
-- R14. Listing and supplier URLs must be `http` or `https` without user
-  information.
+  ledger, and are not selected for costing. `offer_set` addresses an offer by
+  `offer_id`, else by (part, supplier, SKU) when a SKU is given, else it creates
+  one; setting a retired offer makes it active again.
+- R14. Listing URLs must be `http` or `https` without user information.
 
 ### Stock
 - R15. Stock changes only through movements appended to a ledger. Reasons:
@@ -148,7 +149,7 @@ Each requirement is verified by an automated test unless marked (manual).
   alternative offers; and totals per currency. The costing rule is section 7.
 - R24. BOM export formats: JSON, CSV, Markdown, returned as text. CSV cells that
   start with `=`, `+`, `-`, `@`, tab or carriage return are prefixed with `'`;
-  Markdown cells escape `|`, `\` and `<`.
+  Markdown cells escape `|`, `\` and `<`, and line breaks become a space.
 - R25. `bom_allocate` moves stock to the project for the whole BOM in one
   transaction: per line `max(0, quantity × builds − allocated)` as `use`
   movements (`builds` defaults to 1; a fully allocated BOM moves nothing).
@@ -162,9 +163,13 @@ Each requirement is verified by an automated test unless marked (manual).
 - R27. Operations exchange attachments as **absolute local file paths** (add from
   a path, export to a path). A relative path is rejected. File content never
   travels inline through CLI or MCP. An export never replaces an existing file
-  unless `overwrite: true`, and returns the absolute path it wrote.
+  unless `overwrite: true` (otherwise `conflict`, `details.reason =
+  "file_exists"`), and returns the absolute path it wrote.
 - R28. Attachment content is stored once per distinct content (SHA-256). Adding
   the same file under the same name to the same part again changes nothing.
+  Adding different content under a name the part already has fails with
+  `conflict` (`details.reason = "unique_key"`) and a hint to remove the old
+  attachment or pass another `filename`.
 
 ### Sharing
 - R29. `package_export` writes a `.buhin` file with selected parts (by ids, by
@@ -272,8 +277,10 @@ that requires an idempotency key. *paths* = takes a filesystem path (section 4).
 
 `PartSummary` (search rows, duplicate candidates, conflict details): id, name,
 category, manufacturer, MPN, package, stock unit, on hand, location, archived,
-tags, parameters as canonical text, dimensions, best price with supplier and
-currency, attachments as id/kind/filename.
+tags, parameters as canonical text, dimensions, best price per currency with
+its supplier, attachments as id/kind/filename. The best price in a currency is
+the lowest unit price among the part's priced offers at their smallest price
+break; ties by earliest offer, then smallest offer id.
 
 ## 7. BOM costing rule
 
@@ -293,15 +300,18 @@ one that is not retired and has at least one price break.
 4. Selected offer. A pinned offer that is priced is used. A pinned offer that is
    retired is ignored with a warning. A pinned offer without a price makes the
    line `unpriced`. Otherwise, among priced offers in C, the lowest
-   `cost(required)`; ties by lowest unit price, then oldest offer. If the part
+   `cost(required)`; ties by lowest unit price, then earliest `created_at`, then
+   smallest offer id. If the part
    has no priced offer in C, the same rule within the alphabetically first
    currency it has one in. No priced offer: the line is `unpriced`.
-5. Line outputs, all from the selected offer: `unit_price` at the break for
-   `required`; `line_cost = required × unit_price` (material cost, derived);
-   `buy_qty` = `order_qty` for the shortage and `buy_cost = cost(shortage)`
-   (both zero when there is no shortage).
-6. Totals: `material_cost` and `buy_cost` as maps `currency → amount`, plus
-   `unpriced_lines` and `short_lines`. Amounts in different currencies are never
+5. Line outputs, all from the selected offer, at the break for `required`:
+   `unit_price`; `line_cost = required × pack_price / pack_qty`, rounded half-up
+   to 10⁻⁶ once, from exact integers (material cost); `buy_qty` = `order_qty`
+   for the shortage and `buy_cost = cost(shortage)` (both zero when there is no
+   shortage). An unpriced line has no `unit_price`, `line_cost` or `buy_cost`;
+   its `buy_qty` equals the shortage.
+6. Totals: `material_cost` (the sum of the line costs) and `buy_cost` as maps
+   `currency → amount`, plus `unpriced_lines` and `short_lines`. Amounts in different currencies are never
    added or compared.
 
 Example: pack of 10 for 1.20, `moq` 12, one break at `min_qty` 10. For `n = 1`:

@@ -71,8 +71,9 @@ Tests never use the default home. They create a temporary one (`testkit::TestHom
 
 `put(reader) → (sha256, size)`:
 
-1. Stream to `tmp/<random uuid>` while hashing and counting; stop with `io` past
-   the 256 MiB limit; `fsync` the file.
+1. Stream to `tmp/<random uuid>` while hashing and counting; stop with
+   `invalid_input` (naming the path field) past the 256 MiB limit; `fsync` the
+   file.
 2. If `blobs/<aa>/<hash>` already exists, delete the temp file: success.
 3. Otherwise rename the temp file into place. If the rename fails and the
    destination now exists, delete the temp file: success. On Windows, retry the
@@ -301,7 +302,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Normalization | `normalize.rs` | The only place keys are computed (table below) |
 | Validation | `validate.rs` | Field limits (table below) and URL rules, used by operation input and by package import alike |
 | Model | `model.rs` | The shared shapes (below), `serde` + `JsonSchema`, used with the same field names by every operation and by the package manifest |
-| `Patch<T>` | `patch.rs` | Three-state field for updates: absent = keep, `null` = clear, value = set; with its JSON Schema |
+| `Patch<T>`, `non_null` | `patch.rs` | `Patch<T>`: three-state field for updates (absent = keep, `null` = clear, value = set) with its JSON Schema. `non_null`: deserializer for an optional update field that cannot be cleared (absent = keep, value = set, `null` = error) |
 | `Home` | `home.rs` | Resolves `BUHIN_HOME`; knows every path in the store |
 | Store | `store/mod.rs` | Open protocol, migrations, read and write transactions (section 2) |
 | Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2) |
@@ -323,7 +324,8 @@ no database) and `bom/` (costing and rendering, no database).
 | Type | Fields |
 |---|---|
 | `Part` | `id`, `name`, `category`, `description`, `manufacturer`, `mpn`, `package`, `stock_unit`, `location`, `tags`, `dimensions`, `params`, `extra`, `notes`, `on_hand`, `revision`, `archived`, `created_at`, `updated_at`, `offers`, `attachments`, `allocations: [{project_id, slug, quantity}]` |
-| `PartSummary` | `id`, `name`, `category`, `manufacturer`, `mpn`, `package`, `stock_unit`, `on_hand`, `location`, `archived`, `tags`, `params` (key → text), `dimensions`, `best_price: {unit_price, currency, supplier}`, `attachments: [{id, kind, filename}]` |
+| `PartSummary` | `id`, `name`, `category`, `manufacturer`, `mpn`, `package`, `stock_unit`, `on_hand`, `location`, `archived`, `tags`, `params` (key → text), `dimensions`, `best_prices: [{unit_price, currency, supplier}]` (one per currency, SPEC section 6), `attachments: [{id, kind, filename}]` |
+| `Supplier` | `id`, `name` |
 | `ParamValue` | output: `{text, num, unit}`; input: a string, number or boolean |
 | `Dimensions` | `length_mm`, `width_mm`, `height_mm`, `diameter_mm`, `pin_pitch_mm`, `pin_count`, `row_spacing_mm`, `weight_g`, `mounting_holes: [{x_mm, y_mm, diameter_mm}]`, `notes` |
 | `Offer` | `id`, `supplier`, `sku`, `url`, `currency`, `pack_qty`, `moq`, `prices: [PriceBreak]`, `notes`, `checked_at`, `retired` |
@@ -352,14 +354,15 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 
 | Field | Limit |
 |---|---|
-| `name`, `manufacturer`, `mpn`, `package`, `location`, `sku`, supplier name | 200 characters (`name` at least 1) |
-| `description`, `notes`, `refs` | 10 000 characters |
+| `name`, `manufacturer`, `mpn`, `package`, `location`, `sku`, supplier name, `media_type`, `actor`, package `author` and `generator` | 200 characters (`name` at least 1), single line: no control characters |
+| `description`, `notes`, `refs`, movement `note`, package `description` | 10 000 characters |
+| `mounting_holes` | 200 entries |
 | `tags` | 50 tags of at most 50 characters |
 | Parameters | 100 per part; key `[a-z][a-z0-9_]{0,63}`; text 200 characters |
 | `extra` | 64 KiB serialized |
 | URL | 2 000 characters, `http` or `https`, no user information |
 | Offers per part, price breaks per offer, attachments per part | 100, 50, 200 |
-| Any quantity | 1 to 1 000 000 000 (`stock_set` and `initial_stock` from 0) |
+| Any quantity | 1 to 1 000 000 000 (`stock_set`, `initial_stock` and a manifest's `stock.on_hand` from 0) |
 | Any amount | 0 to 1 000 000 000 currency units |
 | `idempotency_key` | 1 to 128 printable ASCII characters |
 | Attachment file | 256 MiB |
@@ -407,19 +410,22 @@ impl Buhin {
     pub fn open(home: &Home) -> Result<Buhin>;
     pub fn registry() -> &'static Registry;   // name, description, kind, paths, input and output JSON Schema
     pub fn call(&self, op: &str, input: serde_json::Value, meta: &CallMeta) -> Result<serde_json::Value>;
-    pub fn run<O: Op>(&self, input: O::Input, meta: &CallMeta) -> Result<O::Output>;
+    pub fn run<O: Op>(&self, input: O::Input, meta: &CallMeta) -> Result<Reply<O::Output>>;
 }
 pub struct CallMeta { pub actor: String, pub idempotency_key: Option<String> }
+pub struct Reply<T> { pub output: T, pub replayed: bool }
 ```
 
 What the registry does for every call, so operations do not:
 
 1. Look up the operation (`unknown_op`).
-2. For writes: take `idempotency_key` out of the input object, or from
-   `CallMeta`. Given in both places with different values → `invalid_input`.
-   Missing where required → `idempotency_key_required`.
+2. An input that is not a JSON object is `invalid_input`. For writes: take
+   `idempotency_key` out of the input object, or from `CallMeta`. Given in both
+   places with different values → `invalid_input`. Missing where required →
+   `idempotency_key_required`.
 3. Deserialize the input with `serde_path_to_error` (`invalid_input`, with
-   `details.field`).
+   `details.field` = the path of the offending field; for a missing field the
+   registry appends the field's name to the path of its parent).
 4. For writes with a key: compute the request hash — SHA-256 of the deserialized
    input serialized back to JSON with object keys sorted recursively — and look
    up `(op, key)`. Same hash → return the stored response with
@@ -442,10 +448,23 @@ Idempotency rows are kept forever in version 1.
   `additionalProperties` is `false`. The registry adds `idempotency_key` to the
   published `properties` of every write (and to `required` where required).
 - Updates take a `patch` object whose clearable fields are `Patch<T>`: absent =
-  keep, `null` = clear, value = set. Object fields (`params`, `dimensions`,
-  `extra`) merge per key, `null` removing the key; arrays (`tags`) are replaced
-  whole. `null` on a field that cannot be cleared is `invalid_input`.
-  `*_set` operations replace the record they address; `*_update` operations patch.
+  keep, `null` = clear, value = set. Every `Patch<T>` field carries
+  `#[serde(default, skip_serializing_if = "Patch::is_keep")]`; without it an
+  absent field would clear. Optional fields that cannot be cleared are
+  `Option<T>` with the `non_null` deserializer, so `null` is `invalid_input`.
+  Object fields (`params`, `dimensions`, `extra`) merge per key, `null` removing
+  the key; arrays (`tags`) are replaced whole. `*_set` operations replace the
+  record they address; `*_update` operations patch. The registry test asserts
+  that no property inside a `patch` object is `required` or has a `default`.
+
+### Rules for `Output` types
+
+- A named struct (root `type: object`), without `deny_unknown_fields`.
+- Every field with `skip_serializing_if` also has `#[serde(default)]`, so a
+  stored response can be read back on replay.
+- The registry adds an optional boolean `replayed` to the published output
+  properties of every write; `Buhin::call` sets it on a replay and `Buhin::run`
+  reports it in `Reply`.
 
 ### Conventions for inputs and outputs
 
@@ -474,7 +493,7 @@ Every interface returns the same error object:
 | `unknown_op` | No such operation in this interface | 2 |
 | `idempotency_key_required` | The operation requires a key | 2 |
 | `not_found` | `details.kind`, `details.id` | 3 |
-| `conflict` | The request conflicts with current state; `details.reason` is `unique_key` (with `details.existing`), `archived` or `return_exceeds_use` | 4 |
+| `conflict` | The request conflicts with current state; `details.reason` is `unique_key` (with `details.existing`), `archived`, `return_exceeds_use` or `file_exists` | 4 |
 | `possible_duplicate` | Soft key; `details.candidates` | 4 |
 | `revision_conflict` | `details.expected`, `details.actual` | 4 |
 | `idempotency_conflict` | Key reused with a different input | 4 |
@@ -563,11 +582,16 @@ Rules:
    `Referrer-Policy: same-origin` and a `Content-Security-Policy` of
    `default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`.
 6. A non-loopback bind requires a token of at least 128 random bits, generated
-   by `buhin serve` or read from `BUHIN_TOKEN`, compared in constant time.
+   by `buhin serve` or read from `BUHIN_TOKEN`, compared in constant time. API
+   clients send it as `Authorization: Bearer`; the web view gets an
+   `HttpOnly; SameSite=Strict` cookie from a login form. The token is never
+   accepted in a URL and is required on every route except the login page.
+   Non-loopback serving is plain HTTP and belongs behind a TLS proxy.
 7. Uploads are streamed to `tmp/upload-<server id>` with a hard size cap, passed
    to the path operation in-process, and removed when the call returns; the
-   client's filename goes through `safe_filename`. On start, `tmp/upload-*` files
-   older than 24 hours are removed.
+   client's filename goes through `safe_filename`. Upload calls carry no
+   idempotency key: `attachment_add` and `package_import` are repeatable by
+   content. On start, `tmp/upload-*` files older than 24 hours are removed.
 8. Attachment downloads carry `Content-Disposition: attachment` with the safe
    filename and `Content-Security-Policy: sandbox; default-src 'none'`. The
    content type is `application/octet-stream` except for PNG, JPEG, GIF and WebP,
@@ -593,7 +617,12 @@ the first call's source file was deleted; parallel `part_create` with the same
 manufacturer and MPN (exactly one wins); parallel `part_update` with the same
 `expected_revision` (exactly one wins); parallel `attachment_add` of the same
 file; parallel `package_import` of the same package; parallel `bom_allocate` of
-two projects that compete for the same stock; a process killed in the middle of
+two projects that compete for the same stock; parallel `bom_allocate` of the
+same project with different keys (allocated ends at required, never more); the
+same key with different inputs in parallel (one effect, the rest
+`idempotency_conflict`); parallel `offer_set` for the same part, supplier and
+SKU (one offer); parallel `stock_set` (the ledger still sums to on hand);
+parallel `project_create` with the same slug; a process killed in the middle of
 a batch of writes (the store stays consistent and usable); a binary with an older
 schema version against a migrated store. Every such test ends with
 `testkit::assert_store_consistent`.

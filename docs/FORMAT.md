@@ -125,7 +125,8 @@ the JSON pointer of the offending value:
   rules, currency, money, quantities, attachment kind, `sha256` as 64 lowercase
   hex characters).
 - Every id is a UUID. Part ids, offer ids and attachment ids are each unique
-  inside the package, and so are `(manufacturer, MPN)` pairs.
+  inside the package, and so are `(manufacturer, MPN)` pairs. Within one part,
+  `(supplier, SKU)` pairs and attachment filenames are unique.
 - Every attachment refers to a blob that is present.
 
 Tolerated, with a warning: a category the reader does not know is imported as
@@ -157,11 +158,14 @@ every local part that shares its hard key (manufacturer + MPN).
 3. **Exactly one target, and no other incoming part has the same target.**
    `skip` (default): untouched, reported under `skipped`. `replace`: the target's
    descriptive fields, tags, dimensions, parameters, `extra` and notes are
-   replaced by the package's; offers and attachments are merged (an incoming
-   offer updates the local offer with the same id, or the same supplier and SKU,
-   and is added otherwise; an incoming attachment replaces the local one with
-   the same filename and is added otherwise; local offers and attachments the
-   package does not mention are kept). The target keeps its local id.
+   replaced by the package's; offers and attachments are merged. An incoming
+   offer updates the target's offer with the same supplier and SKU, else the
+   target's offer with the same id, and is added otherwise; an updated offer
+   that was retired becomes active again. An incoming attachment replaces the
+   target's attachment with the same filename and is added otherwise. Local
+   offers and attachments the package does not mention are kept. The target
+   keeps its local id. A target that is archived is not changed; the part is
+   reported under `conflicts`.
 4. **Anything else** (two targets, or two incoming parts with one target). Not
    imported under either mode; reported under `conflicts` with all ids involved.
 
@@ -169,8 +173,9 @@ Never changed by import: the stock unit, stock, ledger, BOM lines and archive
 state of an existing part. A `replace` whose stock unit differs from the target's
 is reported under `conflicts` instead.
 
-An offer or attachment id from the package is kept only when it is unused locally
-or already belongs to the target part; otherwise a new id is issued.
+A row that is **added** (a part's new offer or attachment) keeps the package's id
+only when no local row uses that id; otherwise a new id is issued. A row that is
+updated keeps its local id.
 
 With `stock: "apply"`, a part **created** by this import gets one `import`
 movement for its `stock.on_hand` (none when that is zero) and its
