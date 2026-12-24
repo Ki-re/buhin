@@ -745,6 +745,26 @@ fn a_known_listing_is_a_possible_duplicate() {
 }
 
 #[test]
+fn a_retired_listing_is_a_possible_duplicate() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let known = offer("LCSC", json!({"sku": "C1", "url": "https://example.com/1"}));
+    let existing = add(&buhin, "known", json!({"offers": [known]}));
+    retire_offer(&buhin, &existing);
+    for listing in [
+        offer("LCSC", json!({"sku": "C1"})),
+        offer("Mouser", json!({"url": "https://example.com/1"})),
+    ] {
+        let input = json!({"name": "new", "category": "other", "offers": [listing]});
+        let error = fails(&buhin, "part_create", input, "possible_duplicate");
+        let candidates = error.details()["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0]["id"], json!(existing));
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn a_replay_adds_no_second_set_of_offers() {
     let home = TestHome::new();
     let buhin = home.open();
