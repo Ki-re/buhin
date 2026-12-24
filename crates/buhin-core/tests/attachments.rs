@@ -763,6 +763,30 @@ fn removing_keeps_the_content() {
 }
 
 #[test]
+fn a_file_is_removed_from_the_given_part_only() {
+    let setup = Setup::new();
+    let id = setup.attach("a.step", "x");
+    let other = add_part(&setup.buhin, "b", 0);
+    for part in [&other, UNKNOWN_ID] {
+        let input = json!({"attachment_id": id, "part_id": part});
+        let error = fails(&setup.buhin, "attachment_remove", input, "not_found");
+        assert_eq!(error.details()["kind"], "attachment");
+        assert_eq!(error.details()["id"], json!(id));
+    }
+    assert_eq!(number(&setup.home, ROWS), 1);
+    let input = json!({"attachment_id": id, "part_id": setup.part});
+    let remove = || {
+        let input = input.clone();
+        setup.buhin.call("attachment_remove", input, &keyed("k"))
+    };
+    let mut first = remove().unwrap();
+    assert_eq!(number(&setup.home, ROWS), 0);
+    first["replayed"] = json!(true);
+    assert_eq!(remove().unwrap(), first);
+    setup.check();
+}
+
+#[test]
 fn a_replay_does_not_need_the_file() {
     let setup = Setup::new();
     let source = setup.file("a.step", "x");

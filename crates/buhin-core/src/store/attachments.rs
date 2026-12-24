@@ -102,15 +102,21 @@ pub(crate) fn find(tx: &Tx<'_>, id: AttachmentId) -> Result<(Part, Attachment)> 
         let attachment = part.attachments.iter().find(|a| a.id == id)?.clone();
         Some((part, attachment))
     })
-    .ok_or_else(|| {
-        Error::not_found("attachment", id)
-            .with_hint("part_get lists the attachments of a part with their ids.")
-    })
+    .ok_or_else(|| unknown(id))
 }
 
-/// Removes an attachment and returns its part. The content stays in the blob store.
-pub(crate) fn remove(tx: &Tx<'_>, id: AttachmentId) -> Result<PartId> {
+fn unknown(id: AttachmentId) -> Error {
+    Error::not_found("attachment", id)
+        .with_hint("part_get lists the attachments of a part with their ids.")
+}
+
+/// Removes an attachment, of this part if one is given, and returns its part. The content stays
+/// in the blob store.
+pub(crate) fn remove(tx: &Tx<'_>, id: AttachmentId, of: Option<PartId>) -> Result<PartId> {
     let (part, _) = find(tx, id)?;
+    if of.is_some_and(|of| of != part.id) {
+        return Err(unknown(id));
+    }
     if part.archived {
         return Err(archived("part", &part.name));
     }

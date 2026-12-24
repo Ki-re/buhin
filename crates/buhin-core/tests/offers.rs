@@ -543,6 +543,30 @@ fn an_offer_nothing_refers_to_is_deleted() {
 }
 
 #[test]
+fn an_offer_is_removed_from_the_given_part_only() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "a", 0);
+    let other = add_part(&buhin, "b", 0);
+    let id = add(&buhin, &part, json!({"sku": "C1"}));
+    for wrong in [&other, UNKNOWN] {
+        let input = json!({"offer_id": id, "part_id": wrong});
+        let error = fails(&buhin, "offer_remove", input, "not_found");
+        assert_eq!(error.details()["kind"], "offer");
+        assert_eq!(error.details()["id"], json!(id));
+    }
+    assert_eq!(number(&home, OFFERS), 1);
+    let input = json!({"offer_id": id, "part_id": part});
+    let remove = || buhin.call("offer_remove", input.clone(), &keyed("k"));
+    let mut first = remove().unwrap();
+    assert_eq!(first["outcome"], "removed");
+    assert_eq!(number(&home, OFFERS), 0);
+    first["replayed"] = json!(true);
+    assert_eq!(remove().unwrap(), first);
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn an_offer_something_refers_to_is_retired() {
     let home = TestHome::new();
     let buhin = home.open();
