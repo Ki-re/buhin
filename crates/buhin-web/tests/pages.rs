@@ -53,7 +53,7 @@ fn the_login_page_follows_the_design() {
     assert_eq!(wrong.texts(".alert a"), [format!("Access token: {text}")]);
     assert_eq!(wrong.attribute(".alert a", "href"), "#login-token");
 
-    // The token of the other forms is not that of the login.
+    // A login without the token of the form.
     for csrf in ["", "x"] {
         let old = site.post("/login", &[("csrf", csrf), ("token", TOKEN)]);
         assert_eq!(old.status, 403);

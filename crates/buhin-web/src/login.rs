@@ -137,3 +137,53 @@ pub(crate) fn page(app: &App, status: StatusCode, problem: Option<Problem>) -> R
     };
     html(status, shell(&frame, &blocks))
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::header::CONTENT_TYPE;
+    use buhin_core::home::Home;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::app::Config;
+
+    #[test]
+    fn the_login_has_a_csrf_token_of_its_own() {
+        let config = Config {
+            home: Home::resolve(Some("unused".into())).unwrap(),
+            bind: Config::DEFAULT_BIND,
+            public_origin: None,
+            token: Some("0123456789abcdef0123456789abcdef".to_owned()),
+        };
+        let app = App::new(&config, config.bind).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        // The page, and the answer to a login with the token of the other forms.
+        let login = format!("csrf={}&token={}", app.csrf(), app.token().unwrap());
+        for (request, status) in [
+            (Request::get(PATH).body(Body::empty()), StatusCode::OK),
+            (
+                Request::post(PATH)
+                    .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(login)),
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            let routes = routes().with_state(app.clone());
+            let answer = runtime.block_on(routes.oneshot(request.unwrap())).unwrap();
+            assert_eq!(answer.status(), status);
+            assert!(!answer.headers().contains_key(SET_COOKIE));
+            let page = runtime
+                .block_on(answer.into_body().collect())
+                .unwrap()
+                .to_bytes();
+            let page = std::str::from_utf8(&page).unwrap();
+            assert!(page.contains(app.login_csrf()));
+            assert!(!page.contains(app.csrf()));
+        }
+    }
+}
