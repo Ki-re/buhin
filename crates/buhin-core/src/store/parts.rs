@@ -55,7 +55,7 @@ impl NewPart {
 }
 
 /// An optional text as it is stored: a blank one is unknown.
-fn known(text: &Option<String>) -> Option<String> {
+pub(crate) fn known(text: &Option<String>) -> Option<String> {
     text.clone().filter(|text| !text.trim().is_empty())
 }
 
@@ -88,6 +88,39 @@ pub(crate) fn insert_part(tx: &Tx<'_>, id: PartId, part: &NewPart) -> Result<()>
             known(&part.package),
             known(&part.location),
             part.stock_unit,
+            Json(&part.tags),
+            Json(&part.dimensions),
+            Json(&part.extra),
+            part.notes,
+            tx.now(),
+        ])?;
+    Ok(())
+}
+
+/// Replaces the descriptive fields of a part and counts the revision up. The stock unit stays.
+/// The caller has checked its keys and reindexes it afterwards.
+pub(crate) fn update_part(tx: &Tx<'_>, id: PartId, part: &NewPart) -> Result<()> {
+    let keys = part.keys();
+    tx.conn()
+        .prepare_cached(
+            "UPDATE parts SET name = ?2, name_key = ?3, category = ?4, description = ?5,
+               manufacturer = ?6, mpn = ?7, mfr_key = ?8, mpn_key = ?9, package = ?10,
+               location = ?11, tags = ?12, dimensions = ?13, extra = ?14, notes = ?15,
+               revision = revision + 1, updated_at = ?16
+             WHERE id = ?1",
+        )?
+        .execute(params![
+            id,
+            part.name,
+            keys.name_key,
+            part.category,
+            part.description,
+            known(&part.manufacturer),
+            known(&part.mpn),
+            keys.mfr_key,
+            keys.mpn_key,
+            known(&part.package),
+            known(&part.location),
             Json(&part.tags),
             Json(&part.dimensions),
             Json(&part.extra),
