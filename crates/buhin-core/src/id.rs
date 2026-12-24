@@ -9,6 +9,12 @@ use crate::error::{Error, Result};
 use crate::text::string_serde;
 use crate::time::Timestamp;
 
+/// Any of the typed ids, for code that creates one without naming which.
+pub trait Id: Sized {
+    /// A new id with this time.
+    fn generate(at: Timestamp) -> Self;
+}
+
 fn new_uuid(at: Timestamp) -> Uuid {
     // A clock set before 1970 must not stop a write: the random bits keep the id unique.
     let millis = u64::try_from(at.unix_millis()).unwrap_or(0);
@@ -39,6 +45,12 @@ macro_rules! ids {
             /// A new id. Inside an operation the time comes from the transaction.
             pub fn new(at: Timestamp) -> Self {
                 Self(new_uuid(at))
+            }
+        }
+
+        impl Id for $name {
+            fn generate(at: Timestamp) -> Self {
+                Self::new(at)
             }
         }
 

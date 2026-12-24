@@ -1,6 +1,7 @@
-//! Macros for types whose JSON and database form is one string.
+//! Text forms: macros for types whose JSON and database form is one string, and hexadecimal.
 
-/// Implements serde and JSON Schema for a type through its `Display` and `FromStr`.
+/// Implements serde, JSON Schema and the database form for a type through its `Display` and
+/// `FromStr`.
 macro_rules! string_serde {
     ($type:ident, $schema:tt) => {
         impl serde::Serialize for $type {
@@ -27,6 +28,22 @@ macro_rules! string_serde {
 
             fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
                 schemars::json_schema!($schema)
+            }
+        }
+
+        impl rusqlite::ToSql for $type {
+            fn to_sql(&self, target: rusqlite::types::Assign<'_>) -> rusqlite::Result<()> {
+                self.to_string().to_sql(target)
+            }
+        }
+
+        impl rusqlite::types::FromSql for $type {
+            fn column_result(
+                value: rusqlite::types::ValueRef<'_>,
+            ) -> rusqlite::types::FromSqlResult<Self> {
+                value.as_str()?.parse().map_err(|error: crate::Error| {
+                    rusqlite::types::FromSqlError::Other(error.into())
+                })
             }
         }
     };
@@ -77,7 +94,26 @@ macro_rules! text_enum {
                 schemars::json_schema!({ "type": "string", "enum": [$($text),+] })
             }
         }
+
+        impl rusqlite::ToSql for $name {
+            fn to_sql(&self, target: rusqlite::types::Assign<'_>) -> rusqlite::Result<()> {
+                self.as_str().to_sql(target)
+            }
+        }
+
+        impl rusqlite::types::FromSql for $name {
+            fn column_result(
+                value: rusqlite::types::ValueRef<'_>,
+            ) -> rusqlite::types::FromSqlResult<Self> {
+                Self::from_name(value.as_str()?).ok_or(rusqlite::types::FromSqlError::InvalidType)
+            }
+        }
     };
 }
 
 pub(crate) use {string_serde, text_enum};
+
+/// Lowercase hexadecimal.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
