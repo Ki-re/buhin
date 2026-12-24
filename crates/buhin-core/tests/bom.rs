@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use buhin_core::Buhin;
 use buhin_core::op::CallMeta;
 use buhin_core::testkit::{TestHome, assert_store_consistent};
@@ -594,6 +596,49 @@ fn the_request_then_the_project_choose_the_currency() {
 }
 
 #[test]
+fn of_two_offers_that_cost_the_same_the_earlier_one_is_selected() {
+    let (home, buhin) = lamp();
+    let part = add_part(&buhin, "a", 0);
+    let [_, earlier] = ["LCSC", "Mouser"].map(|name| add_offer(&buhin, &part, name, "USD", "1"));
+    // Its id is the later one.
+    let change = format!("UPDATE offers SET created_at = '{PAST}' WHERE id = '{earlier}'");
+    sql(&home, &change);
+    // The index has the suppliers in the order of the offers, so an edit has to renew it.
+    let edit = json!({"part_id": part, "patch": {"notes": "n"}});
+    call(&buhin, "part_update", edit).unwrap();
+    set(&buhin, json!([{"part_id": part, "quantity": 1}]));
+    assert_eq!(lines(&buhin)[0]["offer_id"], *earlier);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn a_large_bom_is_read_quickly() {
+    const LINES: usize = 500;
+    let (home, buhin) = lamp();
+    let mut bom = Vec::new();
+    for index in 0..LINES {
+        let offers = ["LCSC", "Mouser", "Example"].map(|supplier| {
+            json!({
+                "supplier": supplier, "currency": "USD",
+                "prices": [{"min_qty": 1, "pack_price": "1.5"}],
+            })
+        });
+        let input = json!({"name": format!("part {index}"), "category": "other", "offers": offers});
+        let output = call(&buhin, "part_create", input).unwrap();
+        bom.push(json!({"part_id": output["part"]["id"], "quantity": 2}));
+    }
+    set(&buhin, json!(bom));
+    let start = Instant::now();
+    let output = get(&buhin, json!({}));
+    let taken = start.elapsed();
+    println!("a BOM of {LINES} lines took {taken:?}");
+    assert_eq!(output["bom"]["lines"].as_array().unwrap().len(), LINES);
+    assert_eq!(output["bom"]["material_cost"], json!({"USD": "1500"}));
+    assert!(taken < Duration::from_secs(5), "{taken:?}");
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn empty_and_archived_boms_can_be_read() {
     let (home, buhin) = lamp();
     let empty = json!({"unpriced_lines": 0, "short_lines": 0});
@@ -729,6 +774,26 @@ fn a_bom_is_allocated_once() {
 }
 
 #[test]
+fn the_movements_of_one_allocation_have_rising_ids() {
+    let (home, buhin) = lamp();
+    // Given in another order than that of the lines, which is by name.
+    let input: Vec<_> = (0..20)
+        .map(|i| add_part(&buhin, &format!("part {:02}", i * 7 % 20), 1))
+        .map(|part| json!({"part_id": part, "quantity": 1}))
+        .collect();
+    set(&buhin, json!(input));
+    let lines = lines(&buhin);
+    let mut movements = allocate(&buhin, json!({}))["movements"].take();
+    let movements = movements.as_array_mut().unwrap();
+    movements.sort_by_key(|movement| movement["id"].as_str().unwrap().to_owned());
+    let parts = |items: &[Value]| -> Vec<Value> {
+        items.iter().map(|item| item["part_id"].clone()).collect()
+    };
+    assert_eq!(parts(movements), parts(lines.as_array().unwrap()));
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn a_short_bom_moves_nothing_or_what_is_there() {
     let (home, buhin) = lamp();
     let [enough, none] =
@@ -754,7 +819,8 @@ fn a_short_bom_moves_nothing_or_what_is_there() {
         "insufficient_stock",
     );
     assert_eq!(error.details()["shortages"], shortages);
-    assert!(error.hint().unwrap().contains("partial"));
+    // The first advice is not to record stock that may not exist.
+    assert!(error.hint().unwrap().starts_with("Send `partial: true`"));
     assert_eq!(number(&home, MOVEMENTS), movements);
 
     let output = allocate(&buhin, json!({"partial": true}));
@@ -885,6 +951,9 @@ fn the_number_of_builds_has_a_limit() {
         let input = of_lamp(json!({"builds": builds}));
         rejects(&buhin, "bom_allocate", input, "builds");
     }
+    let input = of_lamp(json!({"builds": MOST / 2 + 1}));
+    let error = fails(&buhin, "bom_allocate", input, "invalid_input");
+    assert!(error.hint().unwrap().contains("fewer builds"));
     allocate(&buhin, json!({"builds": MOST / 2}));
     assert_eq!(on_hand(&buhin, &part), MOST);
     // The largest BOM of all is short, not an overflow.

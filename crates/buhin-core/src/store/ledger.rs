@@ -1,8 +1,10 @@
 //! The stock ledger: the only code that changes stock.
 
 use rusqlite::{OptionalExtension, params};
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
+use super::offers::offer_part;
 use super::projects::resolve_project;
 use crate::error::{ConflictReason, Error, Result};
 use crate::id::{MovementId, OfferId, PartId, ProjectId};
@@ -152,6 +154,44 @@ pub(crate) fn allocations(tx: &Tx<'_>, part: PartId) -> Result<Vec<Allocation>> 
     Ok(allocations)
 }
 
+/// The stock of a part that the project has used and not returned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectAllocation {
+    /// The part.
+    pub part_id: PartId,
+    /// The name of the part.
+    pub name: String,
+    /// The number of stock units.
+    pub quantity: i64,
+    /// The unit the part is counted in.
+    pub stock_unit: String,
+}
+
+/// The parts of which a project holds stock, by name.
+pub(crate) fn project_allocations(
+    tx: &Tx<'_>,
+    project: ProjectId,
+) -> Result<Vec<ProjectAllocation>> {
+    let allocations = tx
+        .conn()
+        .prepare_cached(
+            "SELECT p.id, p.name, -sum(m.delta) AS quantity, p.stock_unit
+             FROM stock_movements m JOIN parts p ON p.id = m.part_id
+             WHERE m.project_id = ?1 AND m.reason IN ('use', 'return')
+             GROUP BY p.id HAVING quantity > 0 ORDER BY p.name_key, p.seq",
+        )?
+        .query_map([project], |row| {
+            Ok(ProjectAllocation {
+                part_id: row.get(0)?,
+                name: row.get(1)?,
+                quantity: row.get(2)?,
+                stock_unit: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(allocations)
+}
+
 /// The rules that need no database.
 fn check_shape(movement: &Movement) -> Result<()> {
     use MovementReason::{Adjust, Broken, Import, Lost, Purchase, Return, Use};
@@ -212,14 +252,9 @@ pub(crate) fn writable_stock(tx: &Tx<'_>, part_id: PartId) -> Result<i64> {
     Ok(on_hand)
 }
 
-fn check_offer(tx: &Tx<'_>, offer_id: OfferId, part_id: PartId) -> Result<()> {
-    let owner: PartId = tx
-        .conn()
-        .prepare_cached("SELECT part_id FROM offers WHERE id = ?1")?
-        .query_row([offer_id], |row| row.get(0))
-        .optional()?
-        .ok_or_else(|| Error::not_found("offer", offer_id))?;
-    if owner != part_id {
+/// Whether an offer exists and is for this part.
+pub(crate) fn check_offer(tx: &Tx<'_>, offer_id: OfferId, part_id: PartId) -> Result<()> {
+    if offer_part(tx, offer_id)? != part_id {
         return Err(
             Error::invalid_input("offer_id", "this offer is for another part")
                 .with_hint("part_get lists the offers of a part."),

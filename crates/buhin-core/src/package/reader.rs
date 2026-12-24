@@ -62,7 +62,8 @@ impl<R: Read + Seek> Package<R> {
         Self::open_with(source, limits)
     }
 
-    /// Like `open`, with lower limits. The error names the one exceeded in `limit` and `max`.
+    /// Like `open`, with lower limits; a higher one counts as that of FORMAT.md. The error names
+    /// the one exceeded in `limit` and `max`.
     pub fn open_with(mut source: R, limits: ReadLimits) -> Result<Self> {
         end::check(&mut source)?;
         // The errors of the crate can quote the file.
@@ -76,7 +77,7 @@ impl<R: Read + Seek> Package<R> {
         let entry = archive
             .by_index(index)
             .map_err(|_| invalid("`manifest.json` cannot be read"))?;
-        let max = limits.max_manifest_bytes;
+        let max = limits.max_manifest_bytes.min(MAX_MANIFEST_BYTES);
         let mut bytes = Vec::new();
         entry
             .take(max.saturating_add(1))
@@ -88,7 +89,7 @@ impl<R: Read + Seek> Package<R> {
             return Err(over_limit(error, "max_manifest_bytes", max));
         }
 
-        let parsed = manifest::parse(&bytes, limits.max_package_parts)?;
+        let parsed = manifest::parse(&bytes, limits.max_package_parts.min(MAX_PARTS))?;
         let mut by_hash = BTreeMap::new();
         for (sha256, blob) in parsed.blobs {
             let index = find_entry(

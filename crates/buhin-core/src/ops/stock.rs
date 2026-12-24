@@ -4,13 +4,12 @@ use rusqlite::{Row, ToSql, params_from_iter};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::id::{OfferId, PartId, ProjectId};
 use crate::model::{Movement, MovementReason};
 use crate::money::{Currency, Money};
 use crate::op::{Idempotency, Op, OpKind, Paths, Tx};
 use crate::store::ledger;
-use crate::store::parts::load_summary;
 use crate::store::projects::resolve_project;
 use crate::text::text_enum;
 use crate::validate;
@@ -229,6 +228,18 @@ impl Op for StockSet {
                 movement: None,
             });
         }
+        let size = difference.abs();
+        if validate::quantity("quantity", size).is_err() {
+            let message = format!(
+                "the count differs from the stock on hand by {size}, more than the 1000000000 one \
+                 movement can record"
+            );
+            // Only a lower count can be that far off: a count is at most the limit itself.
+            return Err(Error::invalid_input("quantity", message).with_hint(
+                "Take stock away with `stock_remove`, reason `adjust`, in steps of at most \
+                 1000000000, then send the count again.",
+            ));
+        }
         let StockChangeOutput { movement, on_hand } = post(
             tx,
             ledger::Movement {
@@ -314,7 +325,14 @@ impl Op for StockLog {
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
         validate::limit("limit", input.limit)?;
         if let Some(part_id) = input.part_id {
-            load_summary(tx, part_id)?;
+            // An archived part keeps its log.
+            let exists = tx
+                .conn()
+                .prepare_cached("SELECT 1 FROM parts WHERE id = ?1")?
+                .exists([part_id])?;
+            if !exists {
+                return Err(Error::not_found("part", part_id));
+            }
         }
         let project_id = project_id(tx, input.project.as_deref())?;
 

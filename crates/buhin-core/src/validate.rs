@@ -36,7 +36,7 @@ pub const MAX_BOM_LINES: usize = 500;
 /// A name: 1 to 200 characters on one line, not blank.
 pub fn name(field: &str, text: &str) -> Result<()> {
     if text.trim().is_empty() {
-        return Err(invalid(field, "must not be empty"));
+        return Err(invalid(field, "must not be empty").with_hint("Send the name it is known by."));
     }
     line(field, text)
 }
@@ -44,12 +44,12 @@ pub fn name(field: &str, text: &str) -> Result<()> {
 /// A short text: at most 200 characters on one line.
 pub fn line(field: &str, text: &str) -> Result<()> {
     if text.chars().any(char::is_control) {
-        return Err(invalid(
-            field,
-            "must be a single line without control characters",
-        ));
+        return Err(
+            invalid(field, "must be a single line without control characters")
+                .with_hint("Send it without line breaks and tabs."),
+        );
     }
-    max_chars(field, text, MAX_LINE)
+    max_chars(field, text, MAX_LINE).map_err(|error| error.with_hint("Send a shorter text."))
 }
 
 /// A description or note: at most 10 000 characters.
@@ -72,15 +72,17 @@ pub fn mounting_hole_count(field: &str, count: usize) -> Result<()> {
 
 /// At most 50 tags of at most 50 characters.
 pub fn tags(field: &str, tags: &[String]) -> Result<()> {
-    max_entries(field, tags.len(), MAX_TAGS)?;
-    tags.iter()
-        .enumerate()
-        .try_for_each(|(index, tag)| max_chars(&entry(field, index), tag, MAX_TAG))
+    max_entries(field, tags.len(), MAX_TAGS)
+        .map_err(|error| error.with_hint("Send only the tags that help to find the part."))?;
+    tags.iter().enumerate().try_for_each(|(index, tag)| {
+        max_chars(&entry(field, index), tag, MAX_TAG)
+            .map_err(|error| error.with_hint("Send a word or two per tag."))
+    })
 }
 
 /// At most 100 parameters per part.
 pub fn param_count(field: &str, count: usize) -> Result<()> {
-    max_entries(field, count, 100)
+    max_entries(field, count, 100).map_err(|error| error.with_hint("Send fewer parameters."))
 }
 
 /// A parameter key: `[a-z][a-z0-9_]{0,63}`.
@@ -122,7 +124,9 @@ pub fn extra(field: &str, extra: &Map<String, Value>) -> Result<()> {
 
 /// A listing URL: `http` or `https`, a host, a numeric port if any, no user information, at most 2 000 characters.
 pub fn url(field: &str, url: &str) -> Result<()> {
-    max_chars(field, url, MAX_URL)?;
+    max_chars(field, url, MAX_URL).map_err(|error| {
+        error.with_hint("Send the address without its tracking parameters, or that of the page.")
+    })?;
     // Browsers drop some of these and read `\` as `/`, so the URL would not mean what it shows.
     if url
         .chars()
@@ -131,14 +135,17 @@ pub fn url(field: &str, url: &str) -> Result<()> {
         return Err(invalid(
             field,
             "must not contain spaces, control characters or backslashes",
-        ));
+        )
+        .with_hint("Write a space as `%20`, a backslash as `%5C`, and send nothing around it."));
     }
     let Some(rest) = strip_http(url) else {
-        return Err(invalid(field, "must start with http:// or https://"));
+        return Err(invalid(field, "must start with http:// or https://")
+            .with_hint("Send the whole address, such as `https://example.com/item/1`."));
     };
     let (authority, _) = split_authority(rest);
     if authority.contains('@') {
-        return Err(invalid(field, "must not contain a user name or password"));
+        return Err(invalid(field, "must not contain a user name or password")
+            .with_hint("Remove everything between `//` and `@`, and the `@`."));
     }
     let host_end = if authority.starts_with('[') {
         authority.find(']').map_or(0, |bracket| bracket + 1)
@@ -147,10 +154,10 @@ pub fn url(field: &str, url: &str) -> Result<()> {
     };
     let (host, port) = authority.split_at(host_end);
     if !host.contains(char::is_alphanumeric) {
-        return Err(invalid(
-            field,
-            "must name a host such as example.com or [::1]",
-        ));
+        return Err(
+            invalid(field, "must name a host such as example.com or [::1]")
+                .with_hint("Send the whole address, such as `https://example.com/item/1`."),
+        );
     }
     let valid_port = port.is_empty()
         || port.strip_prefix(':').is_some_and(|digits| {
@@ -160,7 +167,8 @@ pub fn url(field: &str, url: &str) -> Result<()> {
         return Err(invalid(
             field,
             "must have only a port of 1 to 5 digits after its host",
-        ));
+        )
+        .with_hint("Leave the port out, or write it as in `https://example.com:8080/item/1`."));
     }
     Ok(())
 }
@@ -341,6 +349,31 @@ mod tests {
         ] {
             check(line("f", &text), is_line);
             check(name("f", &text), is_name);
+        }
+    }
+
+    /// These are the rules an agent breaks with text it copied from elsewhere.
+    #[test]
+    fn a_rejected_text_is_told_what_to_send() {
+        let long = "a".repeat(201);
+        let url_of = |rest: &str| url("f", &format!("https://{rest}"));
+        for result in [
+            name("f", " "),
+            name("f", &long),
+            line("f", "a\nb"),
+            line("f", &long),
+            tags("f", &vec!["a".to_owned(); 51]),
+            tags("f", std::slice::from_ref(&long)),
+            param_count("f", 101),
+            url("f", "example.com"),
+            url_of("example.com/a b"),
+            url_of("user@example.com"),
+            url_of("/a"),
+            url_of("example.com:http"),
+            url_of(&"a".repeat(2_000)),
+        ] {
+            let error = result.unwrap_err();
+            assert!(error.hint().is_some(), "{error}");
         }
     }
 

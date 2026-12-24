@@ -232,6 +232,12 @@ fn params_are_merged() {
     let output = update(&buhin, &id, json!({"name": "b"}));
     assert_eq!(output.get("warnings"), None);
 
+    // A plain number has no unit, not an empty one.
+    let output = update(&buhin, &id, json!({"params": {"gain": 100}}));
+    let gain = json!({"text": "100", "num": 100.0});
+    assert_eq!(output["part"]["params"]["gain"], gain);
+    assert_eq!(get(&buhin, &id)["params"]["gain"], gain);
+
     let output = update(&buhin, &id, json!({"params": null}));
     assert_eq!(output["part"].get("params"), None);
     assert_eq!(number(&home, "SELECT count(*) FROM part_params"), 0);
@@ -402,11 +408,15 @@ fn limits_hold_for_the_merged_part() {
     let params: Value = (0..100).map(|i| (format!("k{i}"), json!(i))).collect();
     let half = "a".repeat(40 * 1024);
     update(&buhin, &id, json!({"params": params, "extra": {"a": half}}));
-    update_rejects(
-        &buhin,
-        &id,
-        json!({"params": {"one_more": 1}}),
-        "patch.params",
+    let patch = json!({"params": {"one_more": 1}});
+    let error = update_fails(&buhin, &id, patch, "invalid_input");
+    assert_eq!(error.details()["field"], "patch.params");
+    assert_eq!(
+        error.hint(),
+        Some(
+            "The count includes the parameters the part already has. Remove those it does not \
+             need: send their keys with `null`."
+        )
     );
     update_rejects(&buhin, &id, json!({"extra": {"b": half}}), "patch.extra");
     // What is removed makes room.
@@ -469,6 +479,11 @@ fn a_stale_revision_changes_nothing() {
         assert_eq!(error.details()["actual"], 2);
         assert!(error.hint().is_some());
     }
+    // One that is not there yet is no better.
+    let ahead = input(3, json!({"name": "c"}));
+    let error = fails(&buhin, "part_update", ahead, "revision_conflict");
+    assert_eq!(error.details()["expected"], 3);
+    assert_eq!(error.details()["actual"], 2);
     assert_eq!(get(&buhin, &id)["name"], "b");
     call(&buhin, "part_update", input(2, json!({"name": "c"}))).unwrap();
     assert_eq!(get(&buhin, &id)["name"], "c");
