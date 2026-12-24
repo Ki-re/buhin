@@ -392,7 +392,7 @@ pub(crate) enum MatchedKey {
 
 impl MatchedKey {
     /// What makes a stored part share the key: `?1` is the number of rows to read, and the
-    /// values of the key follow. A subquery is read completely, so it has the limit too.
+    /// values of the key follow. A subquery is read completely, so it has a limit too.
     fn condition(self) -> &'static str {
         match self {
             Self::Hard => "id = ?2",
@@ -413,9 +413,18 @@ impl MatchedKey {
 
     fn sql(self) -> String {
         let condition = self.condition();
-        format!("SELECT seq, id, package FROM parts WHERE {condition} LIMIT ?1")
+        // The rows of this key are filtered after they are read; its subquery bounds them.
+        let limit = if self == Self::Identity {
+            ""
+        } else {
+            " LIMIT ?1"
+        };
+        format!("SELECT seq, id, package FROM parts WHERE {condition}{limit}")
     }
 }
+
+/// The most stored parts with one identity value that a lookup with a limit compares.
+const MAX_SAME_VALUE: usize = 1_000;
 
 /// The last condition lets SQLite use the unique index, which has only the parts that meet it.
 const HARD_KEY: &str = "SELECT id FROM parts WHERE mpn_key = ?1 AND mfr_key = ?2 AND mfr_key <> ''";
@@ -432,23 +441,29 @@ pub(crate) fn find_hard_duplicate(tx: &Tx<'_>, keys: &DuplicateKeys) -> Result<O
 
 /// The parts that share a key with the candidate, oldest first, once per shared key.
 ///
-/// With a limit, at most that many different parts, and no query reads more rows than that. The
-/// part with the hard key is always among them; which others are, when more exist, is not
-/// promised. Rows that share only the identity value count as read, so parts in another package
-/// or category can hide one that matches by [`MatchedKey::Identity`].
+/// With a limit, at most that many different parts. The part with the hard key is always among
+/// them; which others are, when more exist, is not promised. No query reads more rows than the
+/// limit, except that of [`MatchedKey::Identity`]: it reads up to [`MAX_SAME_VALUE`] parts with
+/// the value, and those in another package or category count. When more have the value, a match on
+/// that key alone can be missed. The limit on supplier and SKU or on URL counts offers, so a part
+/// with many offers of one URL can hide the others, but is then found itself.
 pub(crate) fn find_duplicates(
     tx: &Tx<'_>,
     keys: &DuplicateKeys,
     limit: Option<usize>,
 ) -> Result<Vec<(PartId, MatchedKey)>> {
-    // SQLite reads a negative limit as none.
-    let rows_to_read = limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX));
     let mut found = BTreeMap::new();
     let mut parts = HashSet::new();
     let mut find = |key: MatchedKey, values: &[&dyn ToSql]| -> Result<()> {
         if limit.is_some_and(|limit| parts.len() >= limit) {
             return Ok(());
         }
+        let rows = limit.map(|limit| match key {
+            MatchedKey::Identity => MAX_SAME_VALUE,
+            _ => limit,
+        });
+        // SQLite reads a negative limit as none.
+        let rows_to_read = rows.map_or(-1, |rows| i64::try_from(rows).unwrap_or(i64::MAX));
         let mut statement = tx.conn().prepare_cached(&key.sql())?;
         let values: Vec<&dyn ToSql> = [&rows_to_read as &dyn ToSql]
             .into_iter()
@@ -913,12 +928,73 @@ mod tests {
             let hard = alike.last().copied();
             assert_eq!(find_hard_duplicate(tx, &all).unwrap(), hard);
             assert!(find(&all, Some(1)).iter().eq(&hard));
+        });
+    }
 
-            // Those in another package are read, not listed.
-            assert_eq!(find(&identity("SOT-23"), Some(LIMIT)), []);
-            let other = add_alike(2 * LIMIT, "SOT-23");
-            assert_eq!(find(&identity("SOT-23"), None), [other]);
-            assert!(find(&identity("0805"), Some(LIMIT)).len() <= LIMIT);
+    #[test]
+    fn parts_in_another_package_hide_a_match_by_value_only_beyond_a_bound() {
+        in_store(|tx| {
+            let add_value = |package: &str| {
+                let part = NewPart {
+                    package: Some(package.to_owned()),
+                    category: "resistor".to_owned(),
+                    ..new_part("10k")
+                };
+                let id = add(tx, &part);
+                add_param(tx, id, "resistance", "10 kΩ", Some(1e4));
+                id
+            };
+            let keys = DuplicateKeys {
+                category: "resistor".to_owned(),
+                identity: Some(1e4),
+                package_key: package_key("SOT-23"),
+                ..DuplicateKeys::default()
+            };
+            let find = |limit| find_duplicates(tx, &keys, limit).unwrap();
+            let forget_value = |id: PartId| {
+                tx.conn()
+                    .execute("DELETE FROM part_params WHERE part_id = ?1", [id])
+                    .unwrap();
+                reindex_part(tx, id).unwrap();
+            };
+            let other = add_value("0805");
+            for _ in 1..30 {
+                add_value("0805");
+            }
+            // The index gives the parts by id, so the youngest comes last.
+            let same = add_value("SOT-23");
+            assert_eq!(find(Some(3)), [(same, MatchedKey::Identity)]);
+            forget_value(same);
+
+            for _ in 30..MAX_SAME_VALUE {
+                add_value("0805");
+            }
+            let last = add_value("SOT-23");
+            assert_eq!(find(Some(3)), []);
+            assert_eq!(find(None), [(last, MatchedKey::Identity)]);
+            forget_value(other);
+            assert_eq!(find(Some(3)), [(last, MatchedKey::Identity)]);
+        });
+    }
+
+    #[test]
+    fn offers_of_one_part_can_hide_other_parts_with_the_url() {
+        in_store(|tx| {
+            let parts = [add_part(tx, "a"), add_part(tx, "b")];
+            for (part, sku) in [(0, "1"), (0, "2"), (0, "3"), (1, "4")] {
+                let offer = add_offer(tx, parts[part], "LCSC", sku);
+                set_offer(tx, offer, "url_key = 'example.com/1'");
+            }
+            let keys = DuplicateKeys {
+                offers: vec![OfferKeys {
+                    url_key: Some("example.com/1".to_owned()),
+                    ..OfferKeys::default()
+                }],
+                ..DuplicateKeys::default()
+            };
+            let both = parts.map(|part| (part, MatchedKey::Url));
+            assert_eq!(find_duplicates(tx, &keys, None).unwrap(), both);
+            assert_eq!(find_duplicates(tx, &keys, Some(3)).unwrap(), both[..1]);
         });
     }
 
