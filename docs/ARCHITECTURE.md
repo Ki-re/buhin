@@ -628,7 +628,8 @@ the protocol test for both forms.
 `POST /api/v1/ops/<op>` with the input object as body, `GET /api/v1/ops`. Only
 operations with `PATHS == None` are listed and served; the others answer
 `unknown_op`. The web view is server-rendered HTML that calls operations through
-`Buhin::run`, opening one handle per request inside `spawn_blocking`.
+`Buhin::run`, opening one handle per request inside `spawn_blocking`. Its only script
+is htmx, one vendored static file that the binary serves from its own origin.
 
 Rules:
 
