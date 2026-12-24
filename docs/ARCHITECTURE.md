@@ -400,8 +400,9 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 `serde_path_to_error`, `schemars`, `thiserror`, `uuid` (`v7`), `sha2`, `time`, `zip`
 (`default-features = false`, `deflate`), and `tempfile` as an optional dependency of
 the `testkit` feature; dev: `tempfile`, `proptest`.
-`buhin-cli`: `clap`. `buhin-web`: `axum`, `tokio`, `maud`, `getrandom`; dev:
-`scraper` (`default-features = false`), `cssparser`, `sha2`.
+`buhin-cli`: `clap`, `serde`, `serde_json`.
+`buhin-web`: `axum`, `tokio`, `maud`, `getrandom`; dev: `scraper`
+(`default-features = false`), `cssparser`, `sha2`.
 Anything else is a primitive request.
 
 ## 5. Operations
@@ -545,26 +546,39 @@ first and map to the codes above.
 
 ```
 buhin <op> [key=value …] [--json <text | ->] [--json-file <path>] [--idempotency-key K]
-           [--raw <field>] [--out <file>] [--pretty]
+           [--raw <field>] [--out <file> [--force]] [--pretty]
 buhin ops                 list operations
-buhin schema <op>         input and output JSON Schema
+buhin schema <op>         input and output JSON Schema: {"input": …, "output": …}
 buhin batch               JSON Lines on stdin → JSON Lines on stdout, one transaction per line
 buhin mcp                 MCP stdio server
 buhin serve               web view and HTTP API (feature `web`; arrives with v0.2)
 buhin guide               how an agent should use Buhin
 ```
 
-- Global: `--home <dir>` (or `BUHIN_HOME`), `--actor <name>` (or `BUHIN_ACTOR`).
+- Global: `--home <dir>` (or `BUHIN_HOME`), `--actor <name>` (or `BUHIN_ACTOR`),
+  before or after the command; the later one wins. An empty actor counts as not
+  given.
 - `key=value` is split at the first `=` and merged over `--json`. The value is
   taken verbatim when the operation's input schema accepts a string for that key
-  (so `mpn=7805` stays a string); otherwise it is parsed as JSON.
+  (so `mpn=7805` stays a string, and `mpn=null` is the text `null`); otherwise it
+  is parsed as JSON. The merge is by top-level field.
 - The result is printed as JSON on stdout; an error as the error object on stderr
   with the exit code of section 6. JSON output is ASCII-only (non-ASCII escaped
-  as `\uXXXX`), so no shell re-encodes it.
+  as `\uXXXX`), so no shell re-encodes it. Bad arguments are an `invalid_input`
+  error object too. `ops` and `guide` print plain text.
 - `--raw <field>` prints that string field of the result as UTF-8 text instead of
-  JSON; `--out <file>` writes the output to a file instead of stdout
-  (`buhin bom_export project=lamp format=csv --raw content --out bom.csv`).
-- `buhin batch` opens the store when it reads its first line.
+  JSON, with no newline added; the field has to be a required string of the output
+  schema. `--out <file>` writes the output to a file instead of stdout
+  (`buhin bom_export project=lamp format=csv --raw content --out bom.csv`) and
+  replaces an existing file only with `--force`. Both are checked, and the file is
+  opened, before the call, so a write does not commit with nowhere to put its
+  result. When the output of a write still cannot be written, the `io` error says
+  that the operation took effect.
+- `buhin batch` answers line N of the input with line N of the output, malformed
+  and blank lines included. Request: `{"op", "input"?, "idempotency_key"?}`;
+  response: `{"ok": true, "result"}` or `{"ok": false, "error"}`. It opens the
+  store when it reads the first line that names a known operation, and exits with
+  0 unless stdin or stdout fails.
 - There is no per-operation flag parsing: the registry is the only source of
   operations.
 
@@ -604,10 +618,11 @@ Rules for both:
 - One JSON message per line, compact, UTF-8, flushed, and nothing else on
   stdout, ever (diagnostics go to stderr). The server exits when stdin closes.
   An input line longer than 8 MiB is answered with `-32600` and skipped.
-- A line that is not JSON is `-32700`; JSON that is not a request object, or an
+- A line that is not JSON, a blank one included, is `-32700`; JSON that is not a request object, or an
   array, is `-32600`; both without an `id`, and the server keeps reading.
   Notifications are never answered. An unknown method with an `id` is `-32601`.
-  The `id` is echoed with its JSON type.
+  `params` that is present but not an object is `-32602`. The `id` is echoed with
+  its JSON type.
 - The only state the process keeps is what `initialize` gave it: that the
   legacy handshake happened, and the client's name. It takes no lock and
   touches no file until the first `tools/call`: discovery answers from the
@@ -619,7 +634,7 @@ Rules for both:
   operations named `*_create` or `*_add`, which only add (everything else can
   replace or remove something); `idempotentHint` is true; `openWorldHint` is
   false. The list is one page; any `cursor` is `-32602`.
-- `tools/call`: an unknown tool or `arguments` that is not an object is
+- `tools/call`: an unknown tool, a missing `name` or `arguments` that is not an object is
   `-32602`; a missing `arguments` is `{}`. A success is one text content item
   holding the compact JSON result. Every operation error, input validation
   included, is a tool result with `isError: true` and the error object as text.
@@ -630,7 +645,8 @@ Rules for both:
 - The actor defaults to the client's name when the client gives one: from
   `initialize` in the legacy form, from the request's
   `_meta["io.modelcontextprotocol/clientInfo"]` in the modern form. A name that
-  breaks the `actor` limit is ignored.
+  breaks the `actor` limit is ignored. A modern request without a name does not
+  inherit the one given to `initialize`.
 
 The implementer checks every method name and field against the published
 specification, pins the revisions as constants with a link to it, and writes
@@ -682,7 +698,7 @@ Rules:
 | Operation | `buhin-core/tests/` | Each operation against a `TestHome`, including every error code it can return; each test ends with `assert_store_consistent` |
 | Registry | `buhin-core/tests/registry.rs` | Schema shape of every operation; idempotency (reordered keys, omitted defaults, key in input or in `CallMeta` are one request) |
 | Threads | `buhin-core/tests/concurrency.rs` | Many `Buhin` handles on one home |
-| Processes | `buhin-cli/tests/` | The real binary: many `buhin batch` processes started together (each opens the store on its first line), and churn of one-shot `buhin <op>` processes |
+| Processes | `buhin-cli/tests/` | The real binary: many `buhin batch` processes started together (each opens the store on its first call), and churn of one-shot `buhin <op>` processes |
 | Protocol | `buhin-cli/tests/mcp.rs` | JSON-RPC conversations against `buhin mcp`, both eras |
 
 Concurrency cases that must exist: cold start of an empty home by N processes;
