@@ -49,8 +49,10 @@ pub struct PartSearchInput {
     /// `true`: only parts with stock on hand. `false`: only parts without.
     #[serde(default)]
     pub in_stock: Option<bool>,
-    /// Values by parameter key, such as `{"resistance": {"min": "1k", "max": "10k"}}`. The keys
-    /// are in catalog_describe. A part without the parameter does not match.
+    /// Values by parameter key, such as `{"resistance": {"min": "1k", "max": "10k"}}`. Take the
+    /// keys from catalog_describe: a key that no part has finds nothing and is not an error. Keys
+    /// that end in `_min`, `_max` or `_typ` are keys of their own: `supply_voltage` does not look
+    /// at `supply_voltage_max`. A part without the parameter does not match.
     #[serde(default)]
     pub params: BTreeMap<String, ParamFilter>,
     /// The name of a supplier with an active offer, in any letter case.
@@ -97,7 +99,8 @@ impl Op for PartSearch {
         address of its listing, try the `mpn` or the `url` field first; `query` does not look \
         at addresses. Then try `query` with a few words: a part matches when any of them is \
         found, and the parts with most of them come first. All filters that are given must \
-        hold. `params` compares values: `{\"resistance\": {\"min\": \"1k\", \"max\": \"10k\"}}` for a \
+        hold. Search an electrical value with `params`: the text `4k7` in `query` does not find a \
+        part whose value is only a parameter. `params` compares values: `{\"resistance\": {\"min\": \"1k\", \"max\": \"10k\"}}` for a \
         range with both ends included, `{\"capacitance\": {\"eq\": \"100nF\"}}` for one value. Each \
         result has the parameters, size, stock, best prices and files of the part; part_get \
         returns the rest. `total` counts all matches; read further pages with `offset`. Names, \

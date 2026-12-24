@@ -1,7 +1,9 @@
 //! The full-text index of parts and the ranked text query over it.
 
-use rusqlite::params_from_iter;
+use std::collections::BTreeMap;
+
 use rusqlite::types::Value;
+use rusqlite::{Params, params_from_iter};
 
 use super::parts::load_part;
 use crate::error::Result;
@@ -28,7 +30,8 @@ pub(crate) fn body(part: &Part) -> String {
         .chain(part.offers.iter().filter_map(|offer| offer.sku.as_ref()))
         .map(String::as_str)
         .collect();
-    fields.join("\n")
+    // SQLite ends a text at NUL, so `LIKE` would not see what follows.
+    fields.join("\n").replace('\0', "\n")
 }
 
 /// Brings the index up to date. Call it after any change to what `body` contains.
@@ -80,6 +83,17 @@ pub(crate) struct PartFilter {
 /// All parts that match any term of `query` and the whole filter, best first; without a term by
 /// name, then oldest first.
 pub(crate) fn find_parts(tx: &Tx<'_>, query: &str, filter: &PartFilter) -> Result<Vec<PartId>> {
+    let (sql, values) = parts_sql(tx, query, filter)?;
+    let parts = tx
+        .conn()
+        .prepare(&sql)?
+        .query_map(params_from_iter(values), |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(parts)
+}
+
+/// The statement of `find_parts` and its values.
+fn parts_sql(tx: &Tx<'_>, query: &str, filter: &PartFilter) -> Result<(String, Vec<Value>)> {
     // The placeholders are bound in the order of the text: first the hits, then the conditions.
     let (from, order, mut values) = match hits_sql(query) {
         Some((hits, patterns)) => (
@@ -94,12 +108,7 @@ pub(crate) fn find_parts(tx: &Tx<'_>, query: &str, filter: &PartFilter) -> Resul
     };
     let conditions = conditions(tx, filter, &mut values)?;
     let sql = format!("SELECT parts.id FROM {from} WHERE {conditions} ORDER BY {order}");
-    let parts = tx
-        .conn()
-        .prepare(&sql)?
-        .query_map(params_from_iter(values), |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(parts)
+    Ok((sql, values))
 }
 
 /// The filter as SQL over `parts`; its values go to the end of `values`.
@@ -118,9 +127,14 @@ fn conditions(tx: &Tx<'_>, filter: &PartFilter, values: &mut Vec<Value>) -> Resu
             values.push(value.clone().into());
         }
     }
+    let tags = if filter.tags.is_empty() {
+        BTreeMap::new()
+    } else {
+        let stored = "SELECT DISTINCT tag.value FROM parts, json_each(parts.tags) tag";
+        spellings(tx, stored, [])?
+    };
     for tag in &filter.tags {
-        let tags = "SELECT DISTINCT tag.value FROM parts, json_each(parts.tags) tag";
-        values.push(spellings(tx, tags, [], tag)?);
+        values.push(spelled(&tags, tag));
         all.push(
             "EXISTS (SELECT 1 FROM json_each(parts.tags) tag
                      WHERE tag.value IN (SELECT value FROM json_each(?)))"
@@ -129,13 +143,13 @@ fn conditions(tx: &Tx<'_>, filter: &PartFilter, values: &mut Vec<Value>) -> Resu
     }
     for (key, wanted) in &filter.params {
         values.push(key.clone().into());
-        // Not a correlated EXISTS: the planner answers a range by walking all parts in it, once
-        // for every part.
+        // Not a correlated EXISTS, here and for the offers: the planner answers a range by walking
+        // all parts in it, once for every part.
         let mut condition = "parts.id IN (SELECT part_id FROM part_params WHERE key = ?".to_owned();
         match wanted {
             ParamMatch::Text(text) => {
                 let texts = "SELECT DISTINCT text FROM part_params WHERE key = ?";
-                values.push(spellings(tx, texts, [key], text)?);
+                values.push(spelled(&spellings(tx, texts, [key])?, text));
                 condition.push_str(" AND text IN (SELECT value FROM json_each(?))");
             }
             ParamMatch::Number { min, max } => {
@@ -162,33 +176,35 @@ fn conditions(tx: &Tx<'_>, filter: &PartFilter, values: &mut Vec<Value>) -> Resu
     }
     if !offer.is_empty() {
         all.push(format!(
-            "EXISTS (SELECT 1 FROM offers o JOIN suppliers s ON s.id = o.supplier_id
-                     WHERE o.part_id = parts.id AND o.retired_at IS NULL{offer})"
+            "parts.id IN (SELECT o.part_id FROM offers o JOIN suppliers s ON s.id = o.supplier_id
+                          WHERE o.retired_at IS NULL{offer})"
         ));
     }
     Ok(all.join(" AND "))
 }
 
-/// The stored texts that have the same `name_key` as `wanted`, as a JSON list.
+/// The texts that the query `stored` gives, by `name_key`.
 ///
 /// They are compared here because SQLite folds the case of ASCII letters only.
 fn spellings(
     tx: &Tx<'_>,
     stored: &str,
-    params: impl rusqlite::Params,
-    wanted: &str,
-) -> Result<Value> {
-    let wanted = name_key(wanted);
+    params: impl Params,
+) -> Result<BTreeMap<String, Vec<String>>> {
     let mut statement = tx.conn().prepare_cached(stored)?;
     let mut rows = statement.query(params)?;
-    let mut same = Vec::new();
+    let mut by_key: BTreeMap<String, Vec<String>> = BTreeMap::new();
     while let Some(row) = rows.next()? {
         let text: String = row.get(0)?;
-        if name_key(&text) == wanted {
-            same.push(text);
-        }
+        by_key.entry(name_key(&text)).or_default().push(text);
     }
-    Ok(serde_json::Value::from(same).to_string().into())
+    Ok(by_key)
+}
+
+/// The stored texts that have the same `name_key` as `wanted`, as a JSON list.
+fn spelled(stored: &BTreeMap<String, Vec<String>>, wanted: &str) -> Value {
+    let same = stored.get(&name_key(wanted)).cloned().unwrap_or_default();
+    serde_json::Value::from(same).to_string().into()
 }
 
 /// The subquery that finds one term, and its parameter.
@@ -388,6 +404,48 @@ mod tests {
         assert_eq!(sql.matches("SELECT").count(), 2);
         assert_eq!(patterns, ["%5V%", "\"relay\""]);
         search(&["b", "a"], &[(" \0", &["a", "b"])]);
+    }
+
+    /// How SQLite answers a search with this filter alone.
+    fn plan(tx: &Tx<'_>, filter: &PartFilter) -> Vec<String> {
+        let (sql, values) = parts_sql(tx, "", filter).unwrap();
+        tx.conn()
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(params_from_iter(values), |row| row.get("detail"))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_listing_is_looked_up_in_the_indexes_of_the_offers() {
+        let home = TestHome::new();
+        with_tx(&home.open(), |tx| {
+            for (index, filter) in [
+                (
+                    "offers_url_key",
+                    PartFilter {
+                        url_key: Some("example.com/1".to_owned()),
+                        ..PartFilter::default()
+                    },
+                ),
+                (
+                    "offers_sku",
+                    PartFilter {
+                        sku_key: Some("C1".to_owned()),
+                        ..PartFilter::default()
+                    },
+                ),
+            ] {
+                let plan = plan(tx, &filter);
+                println!("{index}: {plan:#?}");
+                assert!(plan.iter().any(|step| step.contains(index)), "{plan:#?}");
+                let scans = |step: &String| step.starts_with("SCAN parts");
+                assert!(!plan.iter().any(scans), "{plan:#?}");
+            }
+        });
+        assert_store_consistent(home.home());
     }
 
     #[test]

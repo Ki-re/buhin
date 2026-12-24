@@ -80,7 +80,8 @@ Each requirement is verified by an automated test unless marked (manual).
   state, supplier, SKU, MPN and listing URL. Free text is split into terms on
   whitespace; a part matches when **any** term matches as a substring of its
   searchable text; results are ordered by the number of matched terms, then by
-  relevance. Terms of one or two characters (`5V`, `M3`, `1k`) match too.
+  relevance. Terms of one or two characters (`5V`, `M3`, `1k`) match too; they
+  ignore letter case for ASCII letters only.
   Without a term the order is by name, in any letter case, then by age, oldest
   first. All filters that are given must hold. Archived parts are left out
   unless asked for. A parameter filter is `eq`, or `min`, `max` or both with the
@@ -147,7 +148,9 @@ Each requirement is verified by an automated test unless marked (manual).
   part, retired or not, fails with `conflict` (`details.reason = "unique_key"`); two offers
   with one identity in the input of `part_create` are `invalid_input`.
   `part_create` takes `offers` with the fields of `offer_set` except the ids,
-  and writes them together with the part or not at all.
+  and writes them together with the part or not at all. A part's offers are
+  listed by creation time, then id; those of one `part_create` have the same
+  creation time, so they do not keep the order of the input.
 - R14. Listing URLs must be `http` or `https` without user information.
 
 ### Stock

@@ -119,6 +119,22 @@ fn terms_match_inside_words_and_short_ones_too() {
 }
 
 #[test]
+fn a_nul_hides_nothing_after_it() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    add(&buhin, "a", json!({"notes": "x\0y", "mpn": "QZ9"}));
+    add(&buhin, "b", json!({"description": "x\0y", "mpn": "QK9"}));
+    finds(
+        &buhin,
+        &[
+            (json!({"query": "qz"}), &["a"]),
+            (json!({"query": "qk"}), &["b"]),
+        ],
+    );
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn operators_and_wildcards_are_plain_text() {
     let home = TestHome::new();
     let buhin = home.open();
@@ -283,6 +299,7 @@ fn parameters_are_compared_across_notations() {
             "u",
             json!({"supply_voltage_min": "3V", "supply_voltage_max": "5V5"}),
         ),
+        ("typ", json!({"supply_voltage_typ": "4V"})),
         ("t", json!({"flavour": "7"})),
         ("n", json!({"flavour": 7})),
     ] {
@@ -305,6 +322,7 @@ fn parameters_are_compared_across_notations() {
             (range("cap", json!({"eq": 1e-7})), &["c"]),
             (range("vcc_min", json!({"max": "3V3"})), &["u"]),
             (range("vcc_max", json!({"min": 5})), &["u"]),
+            (range("vcc_typ", json!({"eq": 4})), &["typ"]),
             // Each stored key stands for itself.
             (range("vcc", json!({"min": 0})), &[]),
             (range("color", json!({"eq": "dark blue"})), &["r2"]),
@@ -809,6 +827,6 @@ fn many_parts_are_searched_quickly() {
     println!("a search in {PARTS} parts took {taken:?}");
     assert_eq!(output["total"], 500);
     assert_eq!(output["items"].as_array().unwrap().len(), 20);
-    assert!(taken < Duration::from_secs(5), "{taken:?}");
+    assert!(taken < Duration::from_secs(1), "{taken:?}");
     assert_store_consistent(home.home());
 }
