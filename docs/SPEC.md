@@ -304,12 +304,12 @@ one that is not retired and has at least one price break.
    smallest offer id. If the part
    has no priced offer in C, the same rule within the alphabetically first
    currency it has one in. No priced offer: the line is `unpriced`.
-5. Line outputs, all from the selected offer, at the break for `required`:
-   `unit_price`; `line_cost = required × pack_price / pack_qty`, rounded half-up
-   to 10⁻⁶ once, from exact integers (material cost); `buy_qty` = `order_qty`
-   for the shortage and `buy_cost = cost(shortage)` (both zero when there is no
-   shortage). An unpriced line has no `unit_price`, `line_cost` or `buy_cost`;
-   its `buy_qty` equals the shortage.
+5. Line outputs, all from the selected offer. At the break for `required`:
+   `unit_price` and `line_cost = required × pack_price / pack_qty`, rounded
+   half-up to 10⁻⁶ once, from exact integers (material cost). At the break for
+   the shortage (step 3): `buy_qty` = `order_qty` and `buy_cost = cost(shortage)`
+   (both zero when there is no shortage). An unpriced line has no `unit_price`,
+   `line_cost` or `buy_cost`; its `buy_qty` equals the shortage.
 6. Totals: `material_cost` (the sum of the line costs) and `buy_cost` as maps
    `currency → amount`, plus `unpriced_lines` and `short_lines`. Amounts in different currencies are never
    added or compared.

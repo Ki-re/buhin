@@ -164,8 +164,10 @@ every local part that shares its hard key (manufacturer + MPN).
    that was retired becomes active again. An incoming attachment replaces the
    target's attachment with the same filename and is added otherwise. Local
    offers and attachments the package does not mention are kept. The target
-   keeps its local id. A target that is archived is not changed; the part is
-   reported under `conflicts`.
+   keeps its local id. Each local offer is matched by at most one incoming
+   offer; a later incoming offer that would match an already matched local
+   offer is added instead. Under `replace`, a target that is archived is not
+   changed; the part is reported under `conflicts`.
 4. **Anything else** (two targets, or two incoming parts with one target). Not
    imported under either mode; reported under `conflicts` with all ids involved.
 

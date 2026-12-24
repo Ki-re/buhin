@@ -451,7 +451,10 @@ Idempotency rows are kept forever in version 1.
   keep, `null` = clear, value = set. Every `Patch<T>` field carries
   `#[serde(default, skip_serializing_if = "Patch::is_keep")]`; without it an
   absent field would clear. Optional fields that cannot be cleared are
-  `Option<T>` with the `non_null` deserializer, so `null` is `invalid_input`.
+  `Option<T>` with
+  `#[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "non_null")]`
+  and `#[schemars(with = "T")]`, so an absent field is kept, `null` is
+  `invalid_input`, and the schema is the plain schema of `T`.
   Object fields (`params`, `dimensions`, `extra`) merge per key, `null` removing
   the key; arrays (`tags`) are replaced whole. `*_set` operations replace the
   record they address; `*_update` operations patch. The registry test asserts
