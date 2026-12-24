@@ -3,8 +3,8 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -158,7 +158,7 @@ pub fn assert_clean(home: &Home) {
 /// A running `buhin batch` or `buhin mcp`. Dropping it stops exactly this process.
 pub struct Conversation {
     child: Child,
-    stdin: Option<ChildStdin>,
+    stdin: Option<Sender<Vec<u8>>>,
     lines: Receiver<String>,
 }
 
@@ -170,7 +170,17 @@ impl Conversation {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let stdin = child.stdin.take();
+        // A process that does not read blocks the writer and not the test, so that the
+        // deadline of `receive` or `close` applies.
+        let mut pipe = child.stdin.take().unwrap();
+        let (stdin, input) = channel::<Vec<u8>>();
+        thread::spawn(move || {
+            // Writing fails when the process has ended.
+            while input
+                .recv()
+                .is_ok_and(|bytes| pipe.write_all(&bytes).is_ok())
+            {}
+        });
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let (sender, lines) = channel();
         thread::spawn(move || {
@@ -182,16 +192,15 @@ impl Conversation {
         });
         Self {
             child,
-            stdin,
+            stdin: Some(stdin),
             lines,
         }
     }
 
-    /// Sends bytes as they are.
+    /// Sends bytes as they are, without waiting until the process reads them.
     pub fn send_bytes(&mut self, bytes: &[u8]) {
-        let stdin = self.stdin.as_mut().unwrap();
-        stdin.write_all(bytes).unwrap();
-        stdin.flush().unwrap();
+        let stdin = self.stdin.as_ref().unwrap();
+        stdin.send(bytes.to_vec()).expect("the process has ended");
     }
 
     /// Sends one line of text.
@@ -207,7 +216,7 @@ impl Conversation {
     /// The next line of output.
     #[track_caller]
     pub fn receive(&self) -> Value {
-        let line = self.lines.recv_timeout(DEADLINE).unwrap();
+        let line = self.lines.recv_timeout(DEADLINE).expect("no answer");
         assert!(line.is_ascii(), "{line}");
         serde_json::from_str(&line).unwrap()
     }

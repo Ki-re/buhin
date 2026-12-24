@@ -5,7 +5,7 @@ mod common;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
@@ -172,6 +172,22 @@ fn a_child_that_hangs_is_stopped_and_reported() {
     );
     // It was killed: at the end of its input it would have ended with success.
     assert!(!child.try_wait().unwrap().unwrap().success());
+}
+
+#[test]
+#[ignore = "the child of the next test, which never reads its input"]
+fn sleeper() {
+    thread::sleep(Duration::from_secs(10));
+}
+
+#[test]
+fn a_child_that_does_not_read_blocks_no_send() {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    let command = command.args(["--exact", "sleeper", "--ignored"]);
+    let mut conversation = Conversation::start(command);
+    // More than any pipe holds. A send that waits for room fails when the sleeper ends.
+    conversation.send_bytes(&vec![b' '; 8 * 1024 * 1024]);
+    conversation.kill();
 }
 
 #[test]
