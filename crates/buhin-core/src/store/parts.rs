@@ -167,9 +167,13 @@ pub(crate) fn load_part(tx: &Tx<'_>, id: PartId) -> Result<Part> {
 
 /// A part as search results and duplicate candidates show it.
 pub(crate) fn load_summary(tx: &Tx<'_>, id: PartId) -> Result<PartSummary> {
-    let part = load_part(tx, id)?;
-    Ok(PartSummary {
-        id,
+    Ok(summary(load_part(tx, id)?))
+}
+
+/// What a search result says about a part.
+pub(crate) fn summary(part: Part) -> PartSummary {
+    PartSummary {
+        id: part.id,
         name: part.name,
         category: part.category,
         manufacturer: part.manufacturer,
@@ -196,7 +200,7 @@ pub(crate) fn load_summary(tx: &Tx<'_>, id: PartId) -> Result<PartSummary> {
                 filename: attachment.filename,
             })
             .collect(),
-    })
+    }
 }
 
 /// The lowest unit price at the smallest break per currency; the first offer wins a tie.
