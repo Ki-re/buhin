@@ -35,16 +35,25 @@ cargo test --workspace --all-features
    it up from the registry. Transports contain no business rules.
 3. **SQL lives in `buhin-core` only.** Other crates call `Buhin::call` or
    `Buhin::run`.
-4. **You do not change the schema, add a migration, add a crate dependency, add an
-   error code, or change a primitive.** If you need one of these, file a primitive
-   request (below).
+4. **You do not change the schema, add a migration, add a crate dependency
+   outside the approved list, add an error code, or change a primitive.** If you
+   need one of these, file a primitive request (below).
 5. **Stock changes go through `store::ledger::post`.** Nothing else writes
    `stock_movements` or `parts.on_hand`.
 6. **Keys are computed in `normalize.rs`.** No ad-hoc lowercasing or trimming
    elsewhere.
-7. **Operations are deterministic.** Take time, ids and actor from `Tx`. No slow
-   I/O inside `run`; use `prepare`.
-8. Tests use a temporary home (`testkit::TestHome`). Never touch the default store.
+7. **Operations are deterministic.** Take time, ids and actor from `Tx`. A write
+   operation does no slow I/O inside `run`; it uses `prepare`. A read operation
+   may write its output file inside `run`.
+8. **Every operation declares `PATHS`.** One that takes a filesystem path is
+   never served over HTTP; paths are absolute and never built from stored text
+   except through `normalize::safe_filename`.
+9. **Shared shapes come from `model.rs`**, limits from `validate.rs`. Do not
+   define a second part, offer or summary type.
+10. **Never `INSERT OR REPLACE`.** Check, then insert or update, and map conflicts
+    to error codes; a raw SQLite constraint error reaching a caller is a bug.
+11. Tests use a temporary home (`testkit::TestHome`), never the default store, and
+    end with `testkit::assert_store_consistent`.
 
 ## Primitive requests
 
@@ -109,12 +118,14 @@ The comment ends with a line that is exactly `Verdict: APPROVE` or
 `file:line` and a concrete failure or fix. A reviewer verifies:
 
 1. The change does what the task and the spec say, and nothing else.
-2. Architecture rules 1–8 hold. Any new primitive, table, dependency or error
+2. Architecture rules 1–11 hold. Any new primitive, table, dependency or error
    code has an accepted primitive request.
 3. Tests exist, fail without the change, and cover errors and concurrency where
    relevant.
 4. Inputs are validated; paths, archives and HTTP input are treated as hostile.
 5. The diff contains no attribution, secrets or private data.
+6. For web UI changes: only components from `crates/buhin-web/src/ui/` and tokens
+   from `docs/DESIGN.md` are used; the page works with the keyboard alone.
 
 The author answers every blocking finding with a fix or a reasoned reply, then
 asks for a re-review. Disagreements go to the lead.

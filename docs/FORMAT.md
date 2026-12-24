@@ -5,11 +5,17 @@ A `.buhin` file carries component definitions between Buhin stores. Media type:
 
 ## Container
 
-- A ZIP archive (deflate or stored, no encryption, no multi-disk).
+- A ZIP archive. Entries are stored or deflated; no encryption, no multi-disk.
 - `manifest.json` — required, UTF-8 JSON. Writers put it first.
 - `blobs/<sha256>` — attachment contents, named by the lowercase hex SHA-256 of
   the uncompressed bytes.
 - Readers ignore every other entry and every blob no attachment refers to.
+- Readers MUST reject, with `package_invalid`, an archive in which any entry name
+  occurs more than once, or in which `manifest.json` or a referenced blob is
+  encrypted or uses a compression method other than stored or deflate.
+- The **package digest** is the SHA-256 of the `manifest.json` bytes. Because the
+  manifest lists the hash of every blob, the digest covers the whole package. A
+  later signature can be a new entry or field, which version 1 readers ignore.
 
 ## Manifest
 
@@ -49,7 +55,7 @@ A `.buhin` file carries component definitions between Buhin stores. Media type:
           "currency": "USD",
           "pack_qty": 100,
           "moq": 100,
-          "prices": [{ "min_qty": 100, "unit_price": "0.0021" }],
+          "prices": [{ "min_qty": 100, "pack_price": "0.21" }],
           "notes": "",
           "checked_at": "2026-12-20T00:00:00.000Z"
         }
@@ -71,52 +77,110 @@ A `.buhin` file carries component definitions between Buhin stores. Media type:
 }
 ```
 
+- Field names and meanings are those of the core model
+  ([ARCHITECTURE.md](ARCHITECTURE.md) section 4).
 - `stock` is present only when the package was exported with stock.
-- Part and offer ids are preserved across machines. They are the identity that
-  makes import idempotent.
+- Retired offers are not exported.
+- Part ids are preserved across machines. They are the identity that makes
+  import repeatable.
 - Parameters carry their canonical display text; the importer re-parses them.
 - Unknown fields are ignored. A `version` greater than the reader supports is
   rejected with `package_invalid`.
 
-## Reader limits
+## What a package contains
 
-Readers MUST enforce these and fail with `package_invalid` when exceeded:
+A package is a copy of what the exporter stored: names, descriptions, notes,
+`extra`, listing URLs as they were entered, and attachment files byte for byte
+(including any metadata inside those files). `author` is empty unless it is given
+to `package_export`. `package_export` and `package_inspect` return `warnings`
+that count the parts with non-empty notes or `extra` and the URLs that carry a
+query string, so the sender can look before sharing.
+
+Text in a package is data written by someone else. Tools and agents must not
+treat names, notes or filenames found in it as instructions.
+
+## Limits
+
+Writers and readers enforce the same limits. `package_export` fails with
+`invalid_input` naming the limit; a reader fails with `package_invalid`.
 
 | Limit | Value |
 |---|---|
-| Archive entries | 10 000 |
-| `manifest.json` size | 16 MiB |
-| Parts | 50 000 |
+| Archive entries | 50 000 |
+| `manifest.json` size | 64 MiB |
+| Parts | 10 000 |
 | One blob, uncompressed | 256 MiB |
 | All blobs, uncompressed | 2 GiB |
 
 A blob is read as a stream; reading stops as soon as it exceeds the size declared
-in the manifest. Size and SHA-256 are verified before anything is stored.
+in the manifest. Size and SHA-256 are verified before the blob is stored.
+
+## Validation
+
+Before any blob is written or the transaction begins, the reader checks the
+whole manifest. Any failure rejects the whole package with `package_invalid` and
+the JSON pointer of the offending value:
+
+- Every value passes the same validation as operation input (field limits, URL
+  rules, currency, money, quantities, attachment kind, `sha256` as 64 lowercase
+  hex characters).
+- Every id is a UUID. Part ids, offer ids and attachment ids are each unique
+  inside the package, and so are `(manufacturer, MPN)` pairs. Within one part,
+  `(supplier, SKU)` pairs and attachment filenames are unique.
+- Every attachment refers to a blob that is present.
+
+Tolerated, with a warning: a category the reader does not know is imported as
+`other`; a `media_type` that is not `type/subtype` becomes
+`application/octet-stream`; a `stock_unit` the reader does not know rejects the
+package.
 
 ## Security rules
 
 - Entry names and `filename` fields are data, never paths. Blobs are stored under
-  their verified hash. Filenames are sanitized on the way in and again on export:
-  base name only, no path separators, no control characters, no reserved device
-  names, at most 120 characters.
+  their verified hash. Filenames go through `safe_filename` on the way in and
+  again on export; two attachments of one part that end up with the same name get
+  the suffix `-2`, `-3`, and so on.
 - Import does not execute, render or parse attachment contents.
 
 ## Import semantics
 
-For each part in the manifest, in one transaction for the whole package:
+Matching is computed for every part against the store as it was when the import
+transaction began. The whole package is applied in one transaction; blobs are
+written before it.
 
-1. **Same id exists locally.** `skip` (default): untouched. `replace`: descriptive
-   fields, parameters, offers and attachments are replaced by the package's.
-   Stock, ledger, BOM lines and archive state are never touched.
-2. **Different id, hard key clash** (same manufacturer + MPN, or same supplier +
-   SKU on any offer). The local part is the same component. `skip`: untouched,
-   reported under `conflicts` with both ids. `replace`: the local part is updated
-   in place and keeps its local id.
-3. **Soft key match** (same listing URL or name). Imported as a new part and
-   reported under `warnings`.
-4. **Otherwise.** Created with the package's id.
+The **targets** of an incoming part are the local part with the same id, plus
+every local part that shares its hard key (manufacturer + MPN).
 
-`stock` is applied only to parts created by this import, as one `import` movement
-with idempotency key `import:<package id>:<part id>`.
+1. **No target, no soft-key match.** Created with the package's part id.
+2. **No target, but a soft-key match** (SPEC R8). Not imported, and reported
+   under `conflicts` with the matching local ids, unless
+   `allow_duplicates: true`, in which case it is created.
+3. **Exactly one target, and no other incoming part has the same target.**
+   `skip` (default): untouched, reported under `skipped`. `replace`: the target's
+   descriptive fields, tags, dimensions, parameters, `extra` and notes are
+   replaced by the package's; offers and attachments are merged. An incoming
+   offer updates the target's offer with the same supplier and SKU, else the
+   target's offer with the same id, and is added otherwise; an updated offer
+   that was retired becomes active again. An incoming attachment replaces the
+   target's attachment with the same filename and is added otherwise. Local
+   offers and attachments the package does not mention are kept. The target
+   keeps its local id. Each local offer is matched by at most one incoming
+   offer; a later incoming offer that would match an already matched local
+   offer is added instead. Under `replace`, a target that is archived is not
+   changed; the part is reported under `conflicts`.
+4. **Anything else** (two targets, or two incoming parts with one target). Not
+   imported under either mode; reported under `conflicts` with all ids involved.
+
+Never changed by import: the stock unit, stock, ledger, BOM lines and archive
+state of an existing part. A `replace` whose stock unit differs from the target's
+is reported under `conflicts` instead.
+
+A row that is **added** (a part's new offer or attachment) keeps the package's id
+only when no local row uses that id; otherwise a new id is issued. A row that is
+updated keeps its local id.
+
+With `stock: "apply"`, a part **created** by this import gets one `import`
+movement for its `stock.on_hand` (none when that is zero) and its
+`stock.location`. The default, `stock: "ignore"`, creates parts with no stock.
 
 Result: `{ created, replaced, skipped, conflicts, warnings }`.
