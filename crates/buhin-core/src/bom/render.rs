@@ -143,7 +143,7 @@ mod tests {
                     "part_id": ID, "name": "Resistor 10k, \"thick\"", "manufacturer": "@maker",
                     "mpn": "-RC|0805", "package": "0805", "stock_unit": "pcs", "quantity": 2,
                     "refs": "R1, R2", "notes": "=1+1\r\nsecond, line", "required": 6,
-                    "allocated": 1, "on_hand": 2, "shortage": 3, "offer_id": ID,
+                    "allocated": 1, "on_hand": 2, "shortage": 3, "offer_id": ID, "pinned_offer_id": ID,
                     "supplier": "LCSC", "sku": "C17414", "url": "https://example.com/C17414",
                     "currency": "USD", "unit_price": "0.0021", "line_cost": "0.0126",
                     "buy_qty": 100, "buy_cost": "0.21",
