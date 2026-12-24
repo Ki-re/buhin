@@ -1,0 +1,243 @@
+//! Attachment contents, one file per distinct content (ARCHITECTURE section 2, "Blobs").
+
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, SystemTime};
+
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::{corrupt, hex};
+use crate::error::{Error, Result};
+use crate::home::Home;
+use crate::validate::MAX_FILE_BYTES;
+
+/// Nothing still writes to a temp file this old.
+const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+const RENAME_ATTEMPTS: u64 = 10;
+
+/// The files that hold attachment contents, named by their SHA-256. None is replaced or deleted.
+#[derive(Debug, Clone)]
+pub struct BlobStore {
+    home: Home,
+}
+
+/// A staging file, removed when it goes out of scope unless it was renamed.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        // A file that stays behind is swept later.
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+impl BlobStore {
+    /// The blobs of the store in `home`.
+    pub fn new(home: &Home) -> Self {
+        Self { home: home.clone() }
+    }
+
+    /// Stores what `reader` gives and returns its SHA-256 and size.
+    ///
+    /// `field` is the input field an error about the content names. Call this before the
+    /// transaction that refers to the blob.
+    pub fn put(&self, reader: impl Read, field: &str) -> Result<(String, u64)> {
+        self.put_limited(reader, field, MAX_FILE_BYTES)
+    }
+
+    /// Opens the content with this hash.
+    pub fn open(&self, sha256: &str) -> Result<File> {
+        File::open(self.home.blob(sha256)?).map_err(|error| match error.kind() {
+            ErrorKind::NotFound => corrupt(format!("the content `{sha256}` is missing")),
+            _ => failed("read the content", &error),
+        })
+    }
+
+    /// Whether there is content with this hash.
+    pub fn exists(&self, sha256: &str) -> Result<bool> {
+        self.home
+            .blob(sha256)?
+            .try_exists()
+            .map_err(|error| failed("look for the content", &error))
+    }
+
+    /// The hash the content with this name really has.
+    pub(super) fn rehash(&self, sha256: &str) -> Result<String> {
+        let mut file = self.open(sha256)?;
+        let (hash, _) = copy_hashing(&mut file, &mut io::sink(), "sha256", u64::MAX)?;
+        Ok(hash)
+    }
+
+    fn put_limited(&self, mut reader: impl Read, field: &str, limit: u64) -> Result<(String, u64)> {
+        self.sweep();
+        // Declared before the file: Windows removes only a closed one.
+        let temp = TempFile(self.home.tmp().join(Uuid::now_v7().to_string()));
+        let mut file =
+            File::create_new(&temp.0).map_err(|error| failed("create a temporary file", &error))?;
+        let (hash, size) = copy_hashing(&mut reader, &mut file, field, limit)?;
+        file.sync_all()
+            .map_err(|error| failed("write the content", &error))?;
+        drop(file);
+
+        let blob = self.home.blob(&hash)?;
+        install(&temp.0, &blob).map_err(|error| failed("store the content", &error))?;
+        Ok((hash, size))
+    }
+
+    /// Removes the temp files that killed processes left. Best effort: the next call tries again.
+    fn sweep(&self) {
+        let now = SystemTime::now();
+        for entry in fs::read_dir(self.home.tmp())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let stale = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > STALE_AFTER));
+            if stale {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+/// Copies at most `limit` bytes and returns their SHA-256 and number.
+fn copy_hashing(
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+    field: &str,
+    limit: u64,
+) -> Result<(String, u64)> {
+    let mut hasher = Sha256::new();
+    let mut size = 0;
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let count = match reader.read(&mut buffer) {
+            Ok(0) => return Ok((hex(&hasher.finalize()), size)),
+            Ok(count) => count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(failed("read the content", &error)),
+        };
+        size += count as u64;
+        if size > limit {
+            return Err(Error::invalid_input(
+                field,
+                format!("`{field}` must be a file of at most {limit} bytes"),
+            ));
+        }
+        let chunk = buffer.get(..count).unwrap_or_default();
+        hasher.update(chunk);
+        writer
+            .write_all(chunk)
+            .map_err(|error| failed("write the content", &error))?;
+    }
+}
+
+/// Moves a finished temp file to its place, unless the same content is already there.
+fn install(temp: &Path, blob: &Path) -> io::Result<()> {
+    let Some(fan_out) = blob.parent() else {
+        return Err(ErrorKind::InvalidInput.into());
+    };
+    fs::create_dir_all(fan_out)?;
+    let mut attempt = 0;
+    while !blob.try_exists()? {
+        let Err(error) = fs::rename(temp, blob) else {
+            break;
+        };
+        attempt += 1;
+        // Another writer won; or, on Windows, a virus scanner has the file open for a moment.
+        if blob.try_exists()? {
+            break;
+        }
+        if !is_transient(&error) || attempt == RENAME_ATTEMPTS {
+            return Err(error);
+        }
+        thread::sleep(Duration::from_millis(10 * attempt));
+    }
+    // Also when the blob was there: its writer may not have got this far, and the row that
+    // refers to the blob must not become durable before the blob's name does.
+    if cfg!(unix) {
+        File::open(fan_out)?.sync_all()?;
+        if let Some(blobs) = fan_out.parent() {
+            File::open(blobs)?.sync_all()?;
+        }
+    }
+    Ok(())
+}
+
+fn is_transient(error: &io::Error) -> bool {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    cfg!(windows)
+        && matches!(
+            error.raw_os_error(),
+            Some(ACCESS_DENIED | SHARING_VIOLATION)
+        )
+}
+
+fn failed(action: &str, error: &io::Error) -> Error {
+    Error::io(format!("cannot {action}: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ErrorCode;
+    use crate::testkit::{TestHome, assert_store_consistent};
+
+    fn temp_files(home: &TestHome) -> usize {
+        fs::read_dir(home.home().tmp()).unwrap().count()
+    }
+
+    #[test]
+    fn content_over_the_limit_is_rejected() {
+        let home = TestHome::new();
+        let buhin = home.open();
+        let blobs = buhin.env().blobs();
+        let error = blobs
+            .put_limited([0; 11].as_slice(), "path", 10)
+            .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::InvalidInput);
+        assert_eq!(error.details()["field"], "path");
+        assert_eq!(temp_files(&home), 0);
+        blobs.put_limited([0; 10].as_slice(), "path", 10).unwrap();
+        assert_store_consistent(home.home());
+    }
+
+    #[test]
+    fn a_failing_reader_leaves_nothing() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("unplugged"))
+            }
+        }
+        let home = TestHome::new();
+        let buhin = home.open();
+        let reader = b"some content".chain(Broken);
+        let error = buhin.env().blobs().put(reader, "path").unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Io);
+        assert_eq!(temp_files(&home), 0);
+        assert_store_consistent(home.home());
+    }
+
+    #[test]
+    fn only_old_temp_files_are_swept() {
+        let home = TestHome::new();
+        let buhin = home.open();
+        let hour = Duration::from_secs(60 * 60);
+        for (name, age) in [("old", 25 * hour), ("new", 23 * hour)] {
+            let file = File::create_new(home.home().tmp().join(name)).unwrap();
+            file.set_modified(SystemTime::now() - age).unwrap();
+        }
+        buhin.env().blobs().put(b"x".as_slice(), "path").unwrap();
+        assert!(!home.home().tmp().join("old").exists());
+        assert!(home.home().tmp().join("new").exists());
+        assert_store_consistent(home.home());
+    }
+}
