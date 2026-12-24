@@ -163,9 +163,19 @@ pub fn resolve_filter(
     let rejected = |rule: &str, hint: &str| {
         Error::invalid_input(field, format!("the filter for `{key}` {rule}")).with_hint(hint)
     };
+    let resolved = |value: &Value| {
+        resolve(field, key, value).map_err(|error| match error.hint() {
+            // It names the keys that store a range, which is not how to search for one.
+            Some(hint) => {
+                let hint = format!("{hint} To search a range, send `min` and `max` in the filter.");
+                error.with_hint(hint)
+            }
+            None => error,
+        })
+    };
     let bound = |value: &Option<Value>| -> Result<Option<(String, f64)>> {
         let Some(value) = value else { return Ok(None) };
-        let param = resolve(field, key, value)?;
+        let param = resolved(value)?;
         let num = param.value.num.ok_or_else(|| {
             rejected(
                 "has a `min` or `max` that is not a number",
@@ -177,7 +187,7 @@ pub fn resolve_filter(
     };
     match (&filter.eq, bound(&filter.min)?, bound(&filter.max)?) {
         (Some(value), None, None) => {
-            let param = resolve(field, key, value)?;
+            let param = resolved(value)?;
             let matches = match param.value.num {
                 Some(num) => ParamMatch::Number {
                     min: Some(num),
@@ -556,6 +566,7 @@ mod tests {
             ("color", json!({"max": 5}), "`eq`"),
             ("flavour", json!({"min": "4k7"}), "JSON numbers"),
             ("r", json!({"eq": "many"}), "4k7"),
+            ("r", json!({"eq": "1k-2k"}), "send `min` and `max`"),
             ("r", json!({"min": "many"}), "4k7"),
             ("r", json!({"max": [1]}), "a string"),
         ] {
