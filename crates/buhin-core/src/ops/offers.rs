@@ -12,6 +12,7 @@ use crate::model::Offer;
 use crate::money::{Currency, Money};
 use crate::normalize;
 use crate::op::{Idempotency, Op, OpKind, Paths, Tx};
+use crate::store::ledger::writable_stock;
 use crate::store::offers::{NewOffer, NewPrice, offer_part, remove_offer, set_offer};
 use crate::store::parts::load_part;
 use crate::store::search::reindex_part;
@@ -115,6 +116,7 @@ impl Op for OfferSet {
         let part_id = input.part_id;
         check_fields(input)?;
         let prices = prices(input)?;
+        writable_stock(tx, part_id)?;
         let part = load_part(tx, part_id)?;
         if let Some(offer_id) = input.offer_id
             && offer_part(tx, offer_id)? != part_id
@@ -262,6 +264,7 @@ impl Op for OfferRemove {
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
         let offer_id = input.offer_id;
         let part_id = offer_part(tx, offer_id)?;
+        writable_stock(tx, part_id)?;
         let outcome = remove_offer(tx, offer_id)?;
         reindex_part(tx, part_id)?;
         Ok(OfferRemoveOutput {
@@ -330,6 +333,7 @@ impl Op for SupplierList {
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
         let query = input.query.as_deref().unwrap_or_default();
         validate::line("query", query)?;
+        validate::limit("limit", input.limit)?;
         let key = normalize::name_key(query);
         // An empty text is found at the start of every name.
         let total = tx

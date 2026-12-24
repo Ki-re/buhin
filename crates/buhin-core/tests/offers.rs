@@ -418,6 +418,56 @@ fn an_offer_cannot_take_the_identity_of_another() {
 }
 
 #[test]
+fn the_keys_that_find_duplicates_are_normalized() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "a", 0);
+    let keys = format!("{OFFERS} WHERE sku_key = 'C1A' AND url_key = 'example.com/Item/7?id=3'");
+    let listing = json!({
+        "sku": " c1 a", "url": "https://www.example.com/Item/7/?utm_source=mail&id=3#reviews",
+    });
+    let id = add(&buhin, &part, listing.clone());
+    assert_eq!(number(&home, &keys), 1);
+    // A change writes them too.
+    set(&buhin, &part, json!({"offer_id": id}));
+    assert_eq!(number(&home, &keys), 0);
+    let mut change = listing;
+    change["offer_id"] = json!(id);
+    set(&buhin, &part, change);
+    assert_eq!(number(&home, &keys), 1);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn the_offers_of_an_archived_part_do_not_change() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "a", 0);
+    let active = add(&buhin, &part, json!({"sku": "C1"}));
+    let retired = add(&buhin, &part, json!({"sku": "C2"}));
+    buy(&buhin, &part, &retired);
+    remove(&buhin, &retired);
+    sql(&home, "UPDATE parts SET archived_at = created_at");
+    let before = offers_of(&buhin, &part);
+    for (op, input) in [
+        ("offer_set", offer(&part, json!({"supplier": "Mouser"}))),
+        (
+            "offer_set",
+            offer(&part, json!({"sku": "C1", "notes": "n"})),
+        ),
+        ("offer_set", offer(&part, json!({"offer_id": retired}))),
+        ("offer_remove", json!({"offer_id": active})),
+        ("offer_remove", json!({"offer_id": retired})),
+    ] {
+        let error = fails(&buhin, op, input, "conflict");
+        assert_eq!(error.details()["reason"], "archived");
+    }
+    assert_eq!(offers_of(&buhin, &part), before);
+    assert_eq!(number(&home, SUPPLIERS), 1);
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn the_part_itself_does_not_change() {
     let home = TestHome::new();
     let buhin = home.open();
@@ -618,29 +668,29 @@ fn suppliers_are_listed_by_name_in_pages() {
     let home = TestHome::new();
     let buhin = home.open();
     let part = add_part(&buhin, "a", 0);
-    for supplier in ["beta", "Alpha_1", "100% parts", "Älpha", "ALPHA 2"] {
+    for supplier in ["Beta", "alpha_1", "100% parts", "Älpha", "ALPHA 2"] {
         add(&buhin, &part, json!({"supplier": supplier}));
     }
     for (input, total, names) in [
         (
             json!({}),
             5,
-            &["100% parts", "ALPHA 2", "Alpha_1", "beta", "Älpha"][..],
+            &["100% parts", "ALPHA 2", "alpha_1", "Beta", "Älpha"][..],
         ),
         (json!({"limit": 2}), 5, &["100% parts", "ALPHA 2"]),
-        (json!({"limit": 2, "offset": 3}), 5, &["beta", "Älpha"]),
+        (json!({"limit": 2, "offset": 3}), 5, &["Beta", "Älpha"]),
         (json!({"offset": 5}), 5, &[]),
         (
             json!({"query": "ALPHA", "limit": 1, "offset": 1}),
             2,
-            &["Alpha_1"],
+            &["alpha_1"],
         ),
         (json!({"query": " äLPHA"}), 1, &["Älpha"]),
         (json!({"query": "%"}), 1, &["100% parts"]),
-        (json!({"query": "_"}), 1, &["Alpha_1"]),
+        (json!({"query": "_"}), 1, &["alpha_1"]),
         (json!({"query": "", "limit": 1}), 5, &["100% parts"]),
         (json!({"query": "  ", "limit": 500}), 5, {
-            &["100% parts", "ALPHA 2", "Alpha_1", "beta", "Älpha"]
+            &["100% parts", "ALPHA 2", "alpha_1", "Beta", "Älpha"]
         }),
         (json!({"query": "gamma"}), 0, &[]),
     ] {
@@ -652,6 +702,8 @@ fn suppliers_are_listed_by_name_in_pages() {
     }
     for (field, input) in [
         ("limit", json!({"limit": -1})),
+        ("limit", json!({"limit": 0})),
+        ("limit", json!({"limit": 501})),
         ("offset", json!({"offset": -1})),
         ("query", json!({"query": "a".repeat(201)})),
     ] {
