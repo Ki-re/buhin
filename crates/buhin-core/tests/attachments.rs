@@ -329,6 +329,37 @@ fn a_source_has_to_be_a_file() {
     setup.check();
 }
 
+#[test]
+fn the_database_is_not_a_source() {
+    let setup = Setup::new();
+    let database = setup.home.home().database();
+    let beside = |suffix: &str| PathBuf::from(format!("{}{suffix}", text(&database)));
+    let files = [database.clone(), beside("-wal"), beside("-shm")];
+    let mut paths = files.to_vec();
+    // Another way to write the same path.
+    paths.push(setup.home.home().blobs().join("..").join("buhin.db"));
+    #[cfg(windows)]
+    paths.push(PathBuf::from(text(&database).to_uppercase()));
+    #[cfg(unix)]
+    for (index, file) in files.iter().enumerate() {
+        let (soft, hard) = (format!("soft{index}"), format!("hard{index}"));
+        std::os::unix::fs::symlink(file, setup.path(&soft)).unwrap();
+        fs::hard_link(file, setup.path(&hard)).unwrap();
+        paths.extend([setup.path(&soft), setup.path(&hard)]);
+    }
+    for path in paths {
+        assert!(path.exists(), "{path:?}");
+        let input = setup.input(&path, json!({}));
+        rejects(&setup.buhin, "attachment_add", input, "path");
+    }
+    assert!(setup.blobs().is_empty());
+
+    // Only the files of this store, and not by their name.
+    setup.attach("buhin.db", "mine");
+    assert_eq!(number(&setup.home, ROWS), 1);
+    setup.check();
+}
+
 #[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn a_file_that_cannot_be_read_is_named() {
@@ -573,8 +604,11 @@ fn a_share_does_not_lead_into_the_store() {
     let blob = setup.blobs()[0].clone();
     let home = setup.home.home();
     for dest in [home.root().to_owned(), home.tmp(), blob.clone()] {
-        let input = json!({"attachment_id": id, "dest": shared(&dest), "overwrite": true});
-        rejects(&setup.buhin, "attachment_export", input, "dest");
+        for overwrite in [false, true] {
+            let dest = shared(&dest);
+            let input = json!({"attachment_id": id, "dest": dest, "overwrite": overwrite});
+            rejects(&setup.buhin, "attachment_export", input, "dest");
+        }
     }
     assert!(!home.root().join("a.step").exists());
     assert_eq!(fs::read_dir(blob.parent().unwrap()).unwrap().count(), 1);
@@ -586,7 +620,7 @@ fn a_share_does_not_lead_into_the_store() {
 
 #[cfg(windows)]
 #[test]
-fn a_file_name_with_a_colon_creates_nothing() {
+fn a_file_name_that_windows_changes_creates_nothing() {
     let setup = Setup::new();
     let id = setup.attach("a.step", "x");
     for name in [
@@ -594,6 +628,10 @@ fn a_file_name_with_a_colon_creates_nothing() {
         "lamp 1:10.step",
         "a.step:x",
         "b.step::$DATA",
+        "b.step.",
+        "b.step ",
+        "a.step.",
+        "a.step . ",
     ] {
         for overwrite in [false, true] {
             let dest = setup.path(name);
@@ -602,6 +640,7 @@ fn a_file_name_with_a_colon_creates_nothing() {
         }
     }
     assert_eq!(setup.names(), ["a.step"]);
+    assert_eq!(fs::read_to_string(setup.path("a.step")).unwrap(), "x");
     setup.check();
 }
 

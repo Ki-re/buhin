@@ -208,8 +208,9 @@ Each requirement is verified by an automated test unless marked (manual).
   unless `overwrite: true` (otherwise `conflict`, `details.reason =
   "file_exists"`), and returns the absolute path it wrote.
 - R28. Attachment content is stored once per distinct content (SHA-256). Adding
-  the same file under the same name (in any letter case) to the same part again
-  changes nothing: the attachment keeps its first kind, media type and notes.
+  the same file under the same name (in any letter case of ASCII letters) to the
+  same part again changes nothing: the attachment keeps its first kind, media type
+  and notes.
   Adding different content under a name the part already has fails with
   `conflict` (`details.reason = "unique_key"`) and a hint to remove the old
   attachment or pass another `filename`.

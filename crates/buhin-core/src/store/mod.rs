@@ -255,7 +255,7 @@ impl<T: DeserializeOwned> FromSql for Json<T> {
 
 /// Lets a test end what an attempt failed on before the next attempt, without a second thread.
 #[cfg(test)]
-mod before_retry {
+pub(crate) mod before_retry {
     use std::cell::RefCell;
 
     thread_local! {
@@ -263,7 +263,7 @@ mod before_retry {
     }
 
     /// Calls `work` and runs `action` before its first retry, which there has to be.
-    pub(super) fn call<T>(action: impl FnOnce() + 'static, work: impl FnOnce() -> T) -> T {
+    pub(crate) fn call<T>(action: impl FnOnce() + 'static, work: impl FnOnce() -> T) -> T {
         ACTION.set(Some(Box::new(action)));
         let result = work();
         // Taken, so that what the action owns is dropped here and not when the thread ends.

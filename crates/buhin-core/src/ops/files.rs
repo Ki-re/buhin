@@ -16,14 +16,24 @@ const NO_DIRECTORY: &str = "Create the directory first, or choose an existing on
 const CHECK_DEST: &str =
     "Check that you may write to this directory and that no program has the file open.";
 
-/// Opens a regular file of at most 256 MiB for reading.
-pub(super) fn open_source(field: &str, path: &str) -> Result<File> {
+/// Opens a regular file of at most 256 MiB for reading, but none of the store's database.
+pub(super) fn open_source(home: &Home, field: &str, path: &str) -> Result<File> {
     let source = absolute(field, path)?;
     let unreadable = |error: io::Error| failed("read", source, &error).with_hint(CHECK_SOURCE);
     // Before it is opened, because opening or reading a pipe waits for its writer.
     let metadata = fs::metadata(source).map_err(unreadable)?;
-    if !is_regular_file(&metadata, &source.canonicalize().map_err(unreadable)?) {
+    let canonical = source.canonicalize().map_err(unreadable)?;
+    if !is_regular_file(&metadata, &canonical) {
         return Err(Error::io(format!("`{path}` is not a file")).with_hint(CHECK_SOURCE));
+    }
+    // Before it is opened as well: on Unix, closing any handle of a file drops all locks of this
+    // process on it, SQLite's too, and another process could then write over its changes.
+    if is_database(home, &metadata, &canonical) {
+        return Err(Error::invalid_input(
+            field,
+            format!("`{field}` must not be a file of the store's database"),
+        )
+        .with_hint("Choose another file; the database is in use."));
     }
     validate::file_size(field, metadata.len())?;
     File::open(source).map_err(unreadable)
@@ -45,13 +55,15 @@ pub(super) fn write_dest(
     } else if dest.ends_with(std::path::is_separator) {
         return Err(Error::io(format!("there is no directory `{dest}`")).with_hint(NO_DIRECTORY));
     }
-    // Windows would create the file before the colon and write to a hidden stream of it.
-    let name = target.file_name().unwrap_or_default();
-    if cfg!(windows) && name.as_encoded_bytes().contains(&b':') {
-        return Err(
-            Error::invalid_input("dest", "the file name in `dest` must not contain `:`")
-                .with_hint("Choose a file name without a colon."),
-        );
+    // Windows would create the file before the colon and write to a hidden stream of it, and it
+    // would leave out dots and spaces at the end.
+    let name = target.file_name().unwrap_or_default().as_encoded_bytes();
+    if cfg!(windows) && (name.contains(&b':') || matches!(name.last(), Some(b'.' | b' '))) {
+        return Err(Error::invalid_input(
+            "dest",
+            "the file name in `dest` must not contain `:` or end with a dot or a space",
+        )
+        .with_hint("Choose another file name."));
     }
     let unwritable = |error: io::Error| failed("write", &target, &error).with_hint(CHECK_DEST);
 
@@ -67,18 +79,6 @@ pub(super) fn write_dest(
     if directory.starts_with(root) {
         return Err(inside_store());
     }
-    // A link counts as a file and is replaced itself, unless it leads to a directory.
-    if let Ok(metadata) = fs::symlink_metadata(&target) {
-        if target.is_dir() || !(metadata.is_file() || metadata.is_symlink()) {
-            return Err(
-                Error::io(format!("`{}` exists and is not a file", target.display()))
-                    .with_hint("Choose another `dest`."),
-            );
-        }
-        if !overwrite {
-            return Err(file_exists(&target));
-        }
-    }
 
     let temp_name = format!(".buhin-{}.tmp", Uuid::now_v7());
     let temp = parent.join(&temp_name);
@@ -86,16 +86,37 @@ pub(super) fn write_dest(
     let written = if shows_in_store(home, &directory, &temp_name) {
         Err(inside_store())
     } else {
-        write(&mut file).and_then(|()| file.sync_all().map_err(unwritable))
+        // Only now, so that a file of the store is not reported as one that can be replaced.
+        check_existing(&target, overwrite)
+            .and_then(|()| write(&mut file))
+            .and_then(|()| file.sync_all().map_err(unwritable))
     };
     // Windows neither renames nor removes an open file.
     drop(file);
     let placed = written.and_then(|()| place(&temp, &target, overwrite));
     if placed.is_err() {
-        // Best effort: the first error is the one to report.
-        let _ = retry_transient(|| fs::remove_file(&temp));
+        remove(&temp, |_| true);
     }
     placed.map(|()| target)
+}
+
+/// Refuses a target that exists, unless it is a file to overwrite.
+fn check_existing(target: &Path, overwrite: bool) -> Result<()> {
+    let Ok(metadata) = fs::symlink_metadata(target) else {
+        return Ok(());
+    };
+    // A link counts as a file and is replaced itself, unless it leads to a directory.
+    if target.is_dir() || !(metadata.is_file() || metadata.is_symlink()) {
+        return Err(
+            Error::io(format!("`{}` exists and is not a file", target.display()))
+                .with_hint("Choose another `dest`."),
+        );
+    }
+    if overwrite {
+        Ok(())
+    } else {
+        Err(file_exists(target))
+    }
 }
 
 /// Gives a finished file its name.
@@ -114,10 +135,54 @@ fn place(temp: &Path, target: &Path, overwrite: bool) -> Result<()> {
     }
     retry_transient(|| fs::rename(temp, target)).map_err(|error| {
         if !overwrite {
-            let _ = retry_transient(|| fs::remove_file(target));
+            remove(target, is_claim);
         }
         unwritable(error)
     })
+}
+
+/// Removes a file of a failed export while it `is_ours`.
+///
+/// Best effort: the error that made the export fail is the one to report.
+fn remove(path: &Path, is_ours: impl Fn(&Metadata) -> bool) {
+    let _ = retry_transient(|| {
+        if is_ours(&fs::symlink_metadata(path)?) {
+            fs::remove_file(path)
+        } else {
+            Ok(())
+        }
+    });
+}
+
+/// Whether this is still the empty file that claims a name.
+///
+/// Another export with `overwrite` may have replaced it with its finished file. Such a file is lost
+/// only if it is empty itself, or if it arrives between this check and the removal.
+fn is_claim(metadata: &Metadata) -> bool {
+    metadata.is_file() && metadata.len() == 0
+}
+
+/// Whether what has this metadata and canonical path is a file of the store's database.
+fn is_database(home: &Home, metadata: &Metadata, canonical: &Path) -> bool {
+    ["", "-wal", "-shm"].iter().any(|suffix| {
+        let mut file = home.database().into_os_string();
+        file.push(suffix);
+        is_same_file(metadata, canonical, Path::new(&file))
+    })
+}
+
+#[cfg(unix)]
+fn is_same_file(metadata: &Metadata, _canonical: &Path, other: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    // Unlike the path, this also shows a hard link and a second mount.
+    fs::metadata(other)
+        .is_ok_and(|other| (other.dev(), other.ino()) == (metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn is_same_file(_metadata: &Metadata, canonical: &Path, other: &Path) -> bool {
+    other.canonicalize().is_ok_and(|other| other == canonical)
 }
 
 /// Whether what has this metadata and canonical path is a regular file.
@@ -192,6 +257,8 @@ fn failed(action: &str, path: &Path, error: &io::Error) -> Error {
 mod tests {
     use super::*;
     use crate::error::ErrorCode;
+    #[cfg(windows)]
+    use crate::store::before_retry;
 
     #[test]
     fn a_failed_rename_gives_the_name_back() {
@@ -219,44 +286,21 @@ mod tests {
         assert!(!shows_in_store(&home, &mount, "new"));
     }
 
-    #[cfg(windows)]
     #[test]
-    fn a_name_denied_for_a_moment_is_waited_for() {
-        use std::os::windows::fs::OpenOptionsExt;
-        use std::thread;
-        use std::time::Duration;
-
-        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-        let waited_for = |_| {
-            let dir = tempfile::tempdir().unwrap();
-            let (temp, target) = (dir.path().join("temp"), dir.path().join("a.step"));
-            fs::write(&temp, "new").unwrap();
-            // A deleted file that is still open keeps its name, and access to it is denied.
-            let deleted = File::options()
-                .write(true)
-                .create_new(true)
-                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-                .open(&target)
-                .unwrap();
-            let open = File::open(&target).unwrap();
-            drop(deleted);
-            let error = File::create_new(&target).unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::PermissionDenied);
-            thread::scope(|scope| {
-                scope.spawn(|| {
-                    thread::sleep(Duration::from_millis(50));
-                    drop(open);
-                });
-                place(&temp, &target, false).is_ok()
-            })
-        };
-        // A virus scanner may keep the deleted file open for longer. Without waiting, none succeeds.
-        assert!((0..5).any(waited_for));
+    fn only_an_empty_claim_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a.step");
+        fs::write(&target, "").unwrap();
+        remove(&target, is_claim);
+        assert!(!target.exists());
+        fs::write(&target, "theirs").unwrap();
+        remove(&target, is_claim);
+        assert_eq!(fs::read(&target).unwrap(), b"theirs");
     }
 
     /// Opens a file as a program does that does not let others delete or rename it.
     #[cfg(windows)]
-    fn open_without_delete(path: &Path) -> io::Result<File> {
+    fn open_without_delete(path: &Path) -> File {
         use std::os::windows::fs::OpenOptionsExt;
 
         const FILE_SHARE_READ_WRITE: u32 = 0x3;
@@ -264,14 +308,39 @@ mod tests {
             .read(true)
             .share_mode(FILE_SHARE_READ_WRITE)
             .open(path)
+            .unwrap()
     }
 
     #[cfg(windows)]
-    fn close_after(milliseconds: u64, file: File) {
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(milliseconds));
-            drop(file);
-        });
+    #[test]
+    fn a_name_denied_for_a_moment_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const DELETE: u32 = 0x0001_0000;
+        const FILE_SHARE_DELETE: u32 = 0x4;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        let dir = tempfile::tempdir().unwrap();
+        let (temp, target) = (dir.path().join("temp"), dir.path().join("a.step"));
+        fs::write(&temp, "new").unwrap();
+        // A deleted file that is still open keeps its name, and access to it is denied. Nothing is
+        // shared but the deletion, so that no other program can keep the file open for longer.
+        let mut options = File::options();
+        options
+            .write(true)
+            .access_mode(DELETE)
+            .share_mode(FILE_SHARE_DELETE);
+        let deleted = options
+            .clone()
+            .create_new(true)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+            .open(&target)
+            .unwrap();
+        let open = options.open(&target).unwrap();
+        drop(deleted);
+        let error = File::create_new(&target).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+        before_retry::call(move || drop(open), || place(&temp, &target, false)).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
     }
 
     #[cfg(windows)]
@@ -284,8 +353,8 @@ mod tests {
             if overwrite {
                 fs::write(&target, "old").unwrap();
             }
-            close_after(50, open_without_delete(&dir.path().join(held)).unwrap());
-            place(&temp, &target, overwrite).unwrap();
+            let open = open_without_delete(&dir.path().join(held));
+            before_retry::call(move || drop(open), || place(&temp, &target, overwrite)).unwrap();
             assert_eq!(fs::read(&target).unwrap(), b"new");
             assert!(!temp.exists());
         }
@@ -293,47 +362,85 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_removal_waits_until_other_programs_close_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.step");
+        fs::write(&path, "").unwrap();
+        let open = open_without_delete(&path);
+        before_retry::call(move || drop(open), || remove(&path, is_claim));
+        assert!(!path.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn a_failed_export_removes_a_temporary_file_that_was_open() {
+        use std::{cell::Cell, rc::Rc};
+
         let dir = tempfile::tempdir().unwrap();
         let home = Home::resolve(Some(dir.path().join("home"))).unwrap();
         let folder = dir.path().join("cad");
         fs::create_dir_all(home.root()).unwrap();
         fs::create_dir(&folder).unwrap();
-        let error = write_dest(&home, folder.to_str().unwrap(), "a.step", false, |_| {
-            let temp = fs::read_dir(&folder).unwrap().next().unwrap().unwrap();
-            close_after(50, open_without_delete(&temp.path()).unwrap());
-            Err(Error::io("unplugged"))
-        })
-        .unwrap_err();
+        let open = Rc::new(Cell::new(None));
+        let held = Rc::clone(&open);
+        let export = || {
+            write_dest(&home, folder.to_str().unwrap(), "a.step", false, |_| {
+                let temp = fs::read_dir(&folder).unwrap().next().unwrap().unwrap();
+                held.set(Some(open_without_delete(&temp.path())));
+                Err(Error::io("unplugged"))
+            })
+        };
+        let error = before_retry::call(move || drop(open.take()), export).unwrap_err();
         assert_eq!(error.message(), "unplugged");
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
     }
 
     #[cfg(windows)]
     #[test]
-    fn a_failed_export_removes_a_claim_that_was_open() {
+    fn an_export_that_fails_after_the_retries_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::resolve(Some(dir.path().join("home"))).unwrap();
+        let folder = dir.path().join("cad");
+        fs::create_dir_all(home.root()).unwrap();
+        fs::create_dir(&folder).unwrap();
+        let target = folder.join("a.step");
+
+        // The old file is open until the end: the temporary file is removed.
+        fs::write(&target, "old").unwrap();
+        let open = open_without_delete(&target);
+        let export = || write_dest(&home, target.to_str().unwrap(), "", true, |_| Ok(()));
+        let error = before_retry::call(|| (), export).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Io);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        drop(open);
+        fs::remove_file(&target).unwrap();
+
+        // The temporary file is open until the end: the empty file that claims the name is removed.
+        let temp = dir.path().join("temp");
+        fs::write(&temp, "new").unwrap();
+        let _open = open_without_delete(&temp);
+        let error = before_retry::call(|| (), || place(&temp, &target, false)).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Io);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_export_keeps_the_file_that_replaced_its_claim() {
         let dir = tempfile::tempdir().unwrap();
         let (temp, target) = (dir.path().join("temp"), dir.path().join("a.step"));
-        fs::write(&temp, "new").unwrap();
-        // Open until the end, so the rename gives up after about 450 ms.
-        let _open = open_without_delete(&temp).unwrap();
-        let error = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let start = std::time::Instant::now();
-                let claim = loop {
-                    if let Ok(claim) = open_without_delete(&target) {
-                        break claim;
-                    }
-                    assert!(start.elapsed().as_secs() < 5, "the claim was never open");
-                    std::thread::yield_now();
-                };
-                // Past the first attempt to remove the claim, and well before the last.
-                close_after(650, claim);
-            });
-            place(&temp, &target, false).unwrap_err()
-        });
+        fs::write(&temp, "ours").unwrap();
+        // Open until the end, so every rename fails.
+        let _open = open_without_delete(&temp);
+        let claim = target.clone();
+        let error = before_retry::call(
+            move || fs::write(claim, "theirs").unwrap(),
+            || place(&temp, &target, false),
+        )
+        .unwrap_err();
         assert_eq!(error.code(), ErrorCode::Io);
-        assert!(!target.exists());
+        assert_eq!(fs::read(&target).unwrap(), b"theirs");
     }
 
     #[test]
