@@ -385,6 +385,33 @@ impl Notice {
     }
 }
 
+/// The address of a page of this server with a query, for links to a list with its filters.
+/// `path` is used as it is; names and values are encoded, and empty values are left out.
+pub fn href(path: &str, query: &[(&str, &str)]) -> String {
+    let query: Vec<_> = query
+        .iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(name, value)| format!("{}={}", percent_encoded(name), percent_encoded(value)))
+        .collect();
+    if query.is_empty() {
+        return path.to_owned();
+    }
+    format!("{path}?{}", query.join("&"))
+}
+
+/// Encodes every byte that has a meaning in an address or a header.
+pub(crate) fn percent_encoded(text: &str) -> String {
+    text.bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
 /// The answer to a write that succeeded: `target` is loaded and shows the notice.
 pub fn redirect(target: impl Display, notice: Notice) -> Result<Response> {
     let location = format!("{target}?notice={}", notice.code());
@@ -427,6 +454,27 @@ mod tests {
         for query in [vec![], vec![("notice".to_owned(), "x".to_owned())]] {
             assert!(notice_alert(&query.into()).is_none());
         }
+    }
+
+    #[test]
+    fn a_query_is_read_back_as_it_was_written() {
+        let supplier = "C++ & Co #1 = 5 % ñ?/\"";
+        let query = [
+            ("supplier", supplier),
+            ("tag", ""),
+            ("a&b", "x"),
+            ("page", "2"),
+        ];
+        let address = href("/parts", &query);
+        let uri = address.parse::<Uri>().unwrap();
+        assert_eq!(uri.path(), "/parts");
+        let read = axum::extract::Query::<Vec<(String, String)>>::try_from_uri(&uri).unwrap();
+        assert_eq!(read.0.len(), 3, "the empty value is left out");
+        let values = Values::from(read.0);
+        for (name, value) in query {
+            assert_eq!(values.get(name), value);
+        }
+        assert_eq!(href("/parts", &[("tag", "")]), "/parts");
     }
 
     #[test]

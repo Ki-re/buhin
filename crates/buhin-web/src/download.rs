@@ -13,6 +13,7 @@ use buhin_core::{Error, Result, normalize};
 use http_body_util::channel::Channel;
 use tokio::task::spawn_blocking;
 
+use crate::page::percent_encoded;
 use crate::temp::TempFile;
 
 /// How much of a file is in memory at once.
@@ -88,16 +89,7 @@ fn disposition(filename: &str) -> Result<HeaderValue> {
             _ => '_',
         })
         .collect();
-    let encoded: String = filename
-        .bytes()
-        .map(|byte| {
-            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-                char::from(byte).to_string()
-            } else {
-                format!("%{byte:02X}")
-            }
-        })
-        .collect();
+    let encoded = percent_encoded(&filename);
     let value = format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}");
     HeaderValue::try_from(value)
         .map_err(|error| Error::internal(format!("cannot name a download: {error}")))

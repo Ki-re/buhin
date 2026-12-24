@@ -724,6 +724,8 @@ running requests 10 seconds and store work whose client is gone at most 10 more.
   summary and the errors at the controls (DESIGN sections 3.7 and 5.3).
 - A form has at most 1,000 fields and 8 MiB, that of the login 16 KiB, and arrives within
   60 seconds. Otherwise it is refused with 413 or 408.
+- `page::href` builds an address with a query, such as the link to the next page of a list
+  with its filters.
 - `format` holds the display formats and reads form fields (DESIGN sections 6.1 and 6.2).
 - The files under `/static/` are part of the binary. They are sent with
   `Cache-Control: no-cache` and an `ETag` of their content, so an upgrade shows at once.
