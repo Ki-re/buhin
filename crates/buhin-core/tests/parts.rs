@@ -1,0 +1,227 @@
+#![cfg(test)]
+#![cfg(feature = "testkit")]
+
+mod common;
+
+use buhin_core::testkit::{TestHome, assert_store_consistent};
+use serde_json::{Value, json};
+
+use common::{add_part, call, fails, number, rejects};
+
+const COUNT: &str = "SELECT count(*) FROM parts";
+
+#[test]
+fn a_part_needs_only_a_name_and_a_category() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let input = json!({"name": "10k", "category": "resistor"});
+    let part = call(&buhin, "part_create", input).unwrap()["part"].take();
+    assert_eq!(
+        part,
+        json!({
+            "id": part["id"], "name": "10k", "category": "resistor", "stock_unit": "pcs",
+            "on_hand": 0, "revision": 1, "archived": false,
+            "created_at": part["created_at"], "updated_at": part["created_at"],
+        })
+    );
+    assert_eq!(number(&home, "SELECT count(*) FROM stock_movements"), 0);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn a_part_keeps_everything_given() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let given = json!({
+        "name": "Heat-shrink", "category": "wire", "description": "d", "manufacturer": "Acme",
+        "mpn": "hs 1", "package": "Roll", "stock_unit": "mm", "location": "Drawer A3",
+        "tags": ["red", "3:1"],
+        "dimensions": {
+            "diameter_mm": 3.2, "mounting_holes": [{"x_mm": 1.0, "y_mm": 2.0, "diameter_mm": 3.0}],
+            "notes": "flat",
+        },
+        "extra": {"b": [1, null], "a": {"c": 1.5}}, "notes": "n",
+    });
+    let mut input = given.clone();
+    input["initial_stock"] = json!(1500);
+    let part = call(&buhin, "part_create", input).unwrap()["part"].take();
+    let mut expected = given;
+    for field in ["id", "created_at"] {
+        expected[field] = part[field].clone();
+    }
+    expected["updated_at"] = part["created_at"].clone();
+    expected["on_hand"] = json!(1500);
+    expected["revision"] = json!(1);
+    expected["archived"] = json!(false);
+    assert_eq!(part, expected);
+
+    let read = call(&buhin, "part_get", json!({"part_id": part["id"]})).unwrap();
+    assert_eq!(read, json!({"part": part}));
+    let adjusted = "SELECT count(*) FROM stock_movements WHERE reason = 'adjust' AND delta = 1500";
+    assert_eq!(number(&home, adjusted), 1);
+    assert_eq!(number(&home, "SELECT count(*) FROM stock_movements"), 1);
+    let indexed = "SELECT count(*) FROM parts_fts WHERE parts_fts MATCH '\"drawer a3\"'";
+    assert_eq!(number(&home, indexed), 1);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn blank_texts_are_unknown() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let input = json!({
+        "name": "a", "category": "other", "manufacturer": "", "mpn": " ", "package": "",
+        "location": "",
+    });
+    let output = call(&buhin, "part_create", input).unwrap();
+    for field in ["manufacturer", "mpn", "package", "location"] {
+        assert_eq!(output["part"].get(field), None, "{field}");
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn limits_are_enforced() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let long = "a".repeat(201);
+    let text = "a".repeat(10_001);
+    let hole = json!({"x_mm": 0, "y_mm": 0, "diameter_mm": 1});
+    for (field, value, reported) in [
+        ("name", json!(""), "name"),
+        ("name", json!(long), "name"),
+        ("manufacturer", json!(long), "manufacturer"),
+        ("mpn", json!("a\nb"), "mpn"),
+        ("package", json!(long), "package"),
+        ("location", json!(long), "location"),
+        ("description", json!(text), "description"),
+        ("notes", json!(text), "notes"),
+        ("tags", json!(vec!["a"; 51]), "tags"),
+        ("tags", json!(["a".repeat(51)]), "tags[0]"),
+        ("extra", json!({"a": "a".repeat(64 * 1024)}), "extra"),
+        ("dimensions", json!({"notes": text}), "dimensions.notes"),
+        (
+            "dimensions",
+            json!({"mounting_holes": vec![hole; 201]}),
+            "dimensions.mounting_holes",
+        ),
+        ("dimensions", json!({"width_mm": -1}), "dimensions.width_mm"),
+        ("initial_stock", json!(-1), "initial_stock"),
+        ("initial_stock", json!(1_000_000_001), "initial_stock"),
+    ] {
+        let mut input = json!({"name": "a", "category": "other"});
+        input[field] = value;
+        rejects(&buhin, "part_create", input, reported);
+    }
+    assert_eq!(number(&home, COUNT), 0);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn unknown_catalog_values_list_the_valid_ones() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    for (field, valid) in [("category", "resistor"), ("stock_unit", "pcs")] {
+        let mut input = json!({"name": "a", "category": "other"});
+        input[field] = json!("widget");
+        let error = fails(&buhin, "part_create", input, "invalid_input");
+        assert_eq!(error.details()["field"], field);
+        let allowed = error.details()["allowed"].as_array().unwrap();
+        assert!(allowed.contains(&json!(valid)));
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn manufacturer_and_mpn_are_unique() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let input = |name: &str, manufacturer: &str, mpn: &str| {
+        json!({
+            "name": name, "category": "ic", "manufacturer": manufacturer, "mpn": mpn,
+            "initial_stock": 2,
+        })
+    };
+    let output = call(&buhin, "part_create", input("a", "Yageo", "RC-1")).unwrap();
+    for allow_duplicate in [false, true] {
+        let mut input = input("b", " YAGEO ", "rc -1");
+        input["allow_duplicate"] = json!(allow_duplicate);
+        let error = fails(&buhin, "part_create", input, "conflict");
+        assert_eq!(error.details()["reason"], "unique_key");
+        assert_eq!(
+            error.details()["existing"],
+            json!({
+                "id": output["part"]["id"], "name": "a", "category": "ic", "manufacturer": "Yageo",
+                "mpn": "RC-1", "stock_unit": "pcs", "on_hand": 2, "archived": false,
+            })
+        );
+        assert!(error.hint().is_some());
+    }
+    assert_eq!(number(&home, COUNT), 1);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn a_similar_part_needs_permission() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let first = json!({"name": "a", "category": "ic", "manufacturer": "Yageo", "mpn": "RC-1"});
+    let first = call(&buhin, "part_create", first).unwrap()["part"]["id"].take();
+    let second = json!(add_part(&buhin, "b", 0));
+    let cases = [
+        // Two keys in common with one part make one candidate.
+        (
+            json!({"name": "A", "category": "ic", "manufacturer": "Vishay", "mpn": "rc-1"}),
+            vec![&first],
+        ),
+        (
+            json!({"name": " B", "category": "ic", "mpn": "RC-1"}),
+            vec![&first, &second],
+        ),
+    ];
+    for (input, expected) in &cases {
+        let error = fails(&buhin, "part_create", input.clone(), "possible_duplicate");
+        let candidates = error.details()["candidates"].as_array().unwrap();
+        let ids: Vec<&Value> = candidates.iter().map(|part| &part["id"]).collect();
+        assert_eq!(ids, *expected);
+        assert!(error.hint().unwrap().contains("allow_duplicate: true"));
+    }
+    assert_eq!(number(&home, COUNT), 2);
+    for (mut input, _) in cases {
+        input["allow_duplicate"] = json!(true);
+        call(&buhin, "part_create", input).unwrap();
+    }
+    assert_eq!(number(&home, COUNT), 4);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn placeholders_are_no_keys() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    for (name, manufacturer, mpn) in [
+        ("a", "Generic", "N/A"),
+        ("b", "generic", "n/a"),
+        ("c", "unknown", "7805"),
+    ] {
+        let input =
+            json!({"name": name, "category": "ic", "manufacturer": manufacturer, "mpn": mpn});
+        call(&buhin, "part_create", input).unwrap();
+    }
+    // Without a known manufacturer the MPN is a soft key only.
+    let input = json!({"name": "d", "category": "ic", "manufacturer": "unknown", "mpn": "7805"});
+    fails(&buhin, "part_create", input, "possible_duplicate");
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn part_get_needs_an_existing_id() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let unknown = "0193f1c0-0000-7000-8000-000000000001";
+    let error = fails(&buhin, "part_get", json!({"part_id": unknown}), "not_found");
+    assert_eq!(error.details()["kind"], "part");
+    assert_eq!(error.details()["id"], unknown);
+    rejects(&buhin, "part_get", json!({"part_id": "10k"}), "part_id");
+    assert_store_consistent(home.home());
+}

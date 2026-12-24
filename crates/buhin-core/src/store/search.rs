@@ -48,7 +48,7 @@ pub(crate) fn reindex_part(tx: &Tx<'_>, part_id: PartId) -> Result<()> {
 
 /// The parts that match any term of `query`, best first.
 ///
-/// The caller limits the length of the query and the number of its terms.
+/// The caller has checked the query with `validate::search_query`.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the part_search operation will use it")
