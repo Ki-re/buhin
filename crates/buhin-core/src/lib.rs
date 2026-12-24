@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod error;
+pub mod home;
 pub mod id;
 pub mod model;
 pub mod money;
