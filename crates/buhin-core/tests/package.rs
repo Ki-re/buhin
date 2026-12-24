@@ -409,6 +409,24 @@ fn a_similar_part_is_imported_only_on_request() {
 }
 
 #[test]
+fn a_part_that_is_similar_in_two_ways_is_listed_once() {
+    let dir = TempDir::new().unwrap();
+    let side = Side::new();
+    let input = json!({
+        "name": "Lamp", "category": "other",
+        "offers": [{"supplier": "LCSC", "sku": "C1", "currency": "USD"}],
+    });
+    let local = side.call("part_create", input)["part"]["id"].take();
+    let same = part(1, "lamp", json!({"offers": [offer(2, "LCSC", "C1")]}));
+    let output = side.import(&package(&dir, &[same]), json!({}));
+    let expected = json!([{
+        "name": "lamp", "reason": "similar", "local": [{"part_id": local, "name": "Lamp"}],
+    }]);
+    assert_eq!(output["conflicts"], expected);
+    side.check();
+}
+
+#[test]
 fn parts_that_look_alike_are_listed_up_to_a_bound() {
     const COUNT: usize = 25;
     let dir = TempDir::new().unwrap();
@@ -500,6 +518,48 @@ fn parts_that_look_alike_do_not_make_an_import_slow() {
 }
 
 #[test]
+fn large_stored_parts_do_not_make_a_small_import_slow() {
+    const STORED: usize = 20;
+    const COUNT: usize = 1_000;
+    let dir = TempDir::new().unwrap();
+    let side = Side::new();
+    let prices: Vec<_> = (1..=50)
+        .map(|quantity| json!({"min_qty": quantity, "pack_price": "1"}))
+        .collect();
+    let params: serde_json::Map<_, _> = (0..100)
+        .map(|index| (format!("x{index}"), json!("1")))
+        .collect();
+    let stored: Vec<_> = (0..STORED)
+        .map(|index| {
+            let id = 1_000_000 + 1_000 * index;
+            let offers: Vec<_> = (1..=100)
+                .map(|number| {
+                    let offer = offer(id + number, "LCSC", &format!("C{number}"));
+                    merged(offer, json!({"prices": prices}))
+                })
+                .collect();
+            let extra = json!({"text": "x".repeat(60_000)});
+            let more = json!({"offers": offers, "params": params, "extra": extra});
+            part(id, "lamp", more)
+        })
+        .collect();
+    side.call("package_import", json!({"path": package(&dir, &stored)}));
+
+    let small: Vec<_> = (0..COUNT)
+        .map(|index| part(index, "lamp", json!({})))
+        .collect();
+    let path = package(&dir, &small);
+    // Loading the stored parts for every part of the package took over five minutes.
+    is_quick(&side, &path, Duration::from_secs(20));
+    let output = side.call("package_import", json!({"path": path}));
+    for conflict in items(&output["conflicts"]) {
+        assert_eq!(items(&conflict["local"]).count(), STORED);
+    }
+    assert_eq!(listed(&output, "conflicts").len(), COUNT);
+    side.check();
+}
+
+#[test]
 fn unknown_parameters_do_not_make_an_import_slow() {
     let dir = TempDir::new().unwrap();
     let side = Side::new();
@@ -587,23 +647,34 @@ fn replace_takes_the_description_and_nothing_else() {
 }
 
 #[test]
-fn replace_takes_a_parameter_that_is_the_only_difference() {
+fn replace_takes_a_value_that_is_the_only_difference() {
     let dir = TempDir::new().unwrap();
-    let (side, id) = receiver();
-    let mut parts = parts_of(&side.export(&dir, json!({"all": true})));
-    parts[0]["params"]["resistance"] = json!("2 kΩ");
-    let path = package(&dir, parts.as_array().unwrap());
-    let mut expected = side.part(&id);
-    let output = side.import(&path, json!({"on_conflict": "replace"}));
-    assert_eq!(listed(&output, "replaced"), ["mine"]);
-    let after = side.part(&id);
-    assert_eq!(after["params"]["resistance"]["num"], 2000.0);
-    assert_eq!(after["revision"], 2);
-    for field in ["params", "revision", "updated_at"] {
-        expected[field] = after[field].clone();
+    for (given, stored, value, expected) in [
+        (
+            "/params/resistance",
+            "/params/resistance/num",
+            "2 kΩ",
+            json!(2000.0),
+        ),
+        ("/description", "/description", "new", json!("new")),
+    ] {
+        let (side, id) = receiver();
+        let mut parts = parts_of(&side.export(&dir, json!({"all": true})));
+        *parts[0].pointer_mut(given).unwrap() = json!(value);
+        let path = package(&dir, parts.as_array().unwrap());
+        let mut before = side.part(&id);
+        let output = side.import(&path, json!({"on_conflict": "replace"}));
+        assert_eq!(listed(&output, "replaced"), ["mine"]);
+        let after = side.part(&id);
+        assert_eq!(after.pointer(stored), Some(&expected));
+        assert_eq!(after["revision"], 2);
+        let field = given.split('/').nth(1).unwrap();
+        for field in [field, "revision", "updated_at"] {
+            before[field] = after[field].clone();
+        }
+        assert_eq!(after, before);
+        side.check();
     }
-    assert_eq!(after, expected);
-    side.check();
 }
 
 #[test]
@@ -1034,6 +1105,50 @@ fn an_export_leaves_out_retired_offers_and_stock() {
     let parts = parts_of(&side.export(&dir, with_stock));
     let stock = json!({"on_hand": 250, "location": "Drawer A3"});
     assert_eq!(parts[0]["stock"], stock);
+    side.check();
+}
+
+#[test]
+fn an_export_sorts_offers_and_attachments_by_id() {
+    let dir = TempDir::new().unwrap();
+    let (side, id) = receiver();
+    let input = json!({"part_id": id, "supplier": "LCSC", "sku": "C1", "currency": "USD"});
+    let stored_offer = side.call("offer_set", input)["offer"]["id"].take();
+    side.attach(&dir, &id, "a.step", MODEL, json!({}));
+    let stored_file = side.part(&id)["attachments"][0]["id"].take();
+    // Added later than the stored ones, with ids that are older.
+    let more = json!({
+        "offers": [offer(2, "LCSC", "C2")], "attachments": [attachment(3, "b.pdf", SHEET)],
+    });
+    let path = package(&dir, &[same(more)]);
+    side.import(&path, json!({"on_conflict": "replace"}));
+    let part = side.part(&id);
+    let parts = parts_of(&side.export(&dir, json!({"all": true})));
+    for (list, sorted) in [
+        ("offers", [json!(uuid(2)), stored_offer]),
+        ("attachments", [json!(uuid(3)), stored_file]),
+    ] {
+        let ids = |part: &Value| -> Vec<Value> {
+            items(&part[list]).map(|row| row["id"].clone()).collect()
+        };
+        assert!(ids(&part).iter().eq(sorted.iter().rev()), "{list}");
+        assert_eq!(ids(&parts[0]), sorted);
+    }
+    side.check();
+}
+
+#[test]
+fn an_export_makes_a_stored_file_name_safe() {
+    let dir = TempDir::new().unwrap();
+    let side = Side::new();
+    let id = add_part(&side.buhin, "a", 0);
+    side.attach(&dir, &id, "a.step", MODEL, json!({}));
+    sql(
+        &side.home,
+        "UPDATE attachments SET filename = '../../evil?.step'",
+    );
+    let parts = parts_of(&side.export(&dir, json!({"all": true})));
+    assert_eq!(parts[0]["attachments"][0]["filename"], "evil_.step");
     side.check();
 }
 
