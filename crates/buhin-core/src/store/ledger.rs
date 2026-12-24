@@ -198,8 +198,8 @@ fn check_shape(movement: &Movement) -> Result<()> {
     Ok(())
 }
 
-/// The stock of a part that accepts writes.
-fn writable_stock(tx: &Tx<'_>, part_id: PartId) -> Result<i64> {
+/// The stock of a part that accepts writes; for operations that write to a part without posting a movement.
+pub(crate) fn writable_stock(tx: &Tx<'_>, part_id: PartId) -> Result<i64> {
     let (name, on_hand, is_archived): (String, i64, bool) = tx
         .conn()
         .prepare_cached("SELECT name, on_hand, archived_at IS NOT NULL FROM parts WHERE id = ?1")?
@@ -228,7 +228,8 @@ fn check_offer(tx: &Tx<'_>, offer_id: OfferId, part_id: PartId) -> Result<()> {
     Ok(())
 }
 
-fn archived(kind: &str, name: &str) -> Error {
+/// The refusal of an archived record; for operations that write to one without posting a movement.
+pub(crate) fn archived(kind: &str, name: &str) -> Error {
     Error::conflict(
         ConflictReason::Archived,
         format!("the {kind} `{name}` is archived"),
