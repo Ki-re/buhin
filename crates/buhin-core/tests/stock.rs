@@ -219,3 +219,183 @@ fn stock_remove_rejects_what_the_ledger_cannot_hold() {
     assert_eq!(number(&home, "SELECT count(*) FROM stock_movements"), 1);
     assert_store_consistent(home.home());
 }
+
+/// A page of the ledger, which has to be readable.
+#[track_caller]
+fn log(buhin: &Buhin, input: Value) -> Value {
+    call(buhin, "stock_log", input).unwrap()
+}
+
+/// The `seq` of each item of a list.
+fn seqs(page: &Value) -> Vec<i64> {
+    let items = page["items"].as_array().unwrap();
+    items
+        .iter()
+        .map(|item| item["seq"].as_i64().unwrap())
+        .collect()
+}
+
+#[test]
+fn the_log_has_every_movement_newest_first() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let input = json!({
+        "name": "Hook-up wire", "category": "other", "stock_unit": "m", "initial_stock": 20,
+    });
+    let part = call(&buhin, "part_create", input).unwrap()["part"]["id"].take();
+    let part = part.as_str().unwrap();
+    add_offer(&home, part);
+    add_project(&buhin, "lamp");
+    let mut expected = Vec::new();
+    for (op, more, slug) in [
+        (
+            "stock_add",
+            json!({
+                "quantity": 100, "reason": "purchase", "offer_id": OFFER, "unit_cost": "0.0021",
+                "currency": "USD", "note": "n",
+            }),
+            None,
+        ),
+        (
+            "stock_remove",
+            json!({"quantity": 4, "reason": "use", "project": "lamp"}),
+            Some("lamp"),
+        ),
+        (
+            "stock_remove",
+            json!({"quantity": 1, "reason": "lost"}),
+            None,
+        ),
+    ] {
+        let input = with(&json!({"part_id": part}), more);
+        let mut entry = call(&buhin, op, input).unwrap()["movement"].take();
+        entry["part_name"] = json!("Hook-up wire");
+        entry["stock_unit"] = json!("m");
+        if let Some(slug) = slug {
+            entry["project_slug"] = json!(slug);
+        }
+        expected.insert(0, entry);
+    }
+
+    let mut page = log(&buhin, json!({}));
+    assert_eq!(page["total"], 4);
+    let first = page["items"].as_array_mut().unwrap().pop().unwrap();
+    assert_eq!(page["items"], json!(expected));
+    assert_eq!(
+        first,
+        json!({
+            "seq": 1, "id": first["id"], "part_id": part, "quantity": 20, "reason": "adjust",
+            "balance_after": 20, "note": "initial stock", "actor": "tester",
+            "created_at": first["created_at"], "part_name": "Hook-up wire", "stock_unit": "m",
+        })
+    );
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn the_log_is_filtered() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let (a, b) = (add_part(&buhin, "a", 10), add_part(&buhin, "b", 10));
+    let lamp = add_project(&buhin, "lamp")["id"].take();
+    add_project(&buhin, "robot");
+    // The movements 3 to 7; the initial stocks are 1 and 2.
+    for (op, part, reason, project) in [
+        ("stock_remove", &a, "use", Some("lamp")),
+        ("stock_remove", &b, "use", Some("lamp")),
+        ("stock_remove", &a, "use", Some("robot")),
+        ("stock_add", &a, "return", Some("lamp")),
+        ("stock_remove", &a, "lost", None),
+    ] {
+        let input = json!({"part_id": part, "quantity": 1, "reason": reason, "project": project});
+        call(&buhin, op, input).unwrap();
+    }
+    let check = || {
+        for (filter, expected) in [
+            (json!({}), vec![7, 6, 5, 4, 3, 2, 1]),
+            (json!({"part_id": a}), vec![7, 6, 5, 3, 1]),
+            (json!({"project": "lamp"}), vec![6, 4, 3]),
+            (json!({"project": lamp}), vec![6, 4, 3]),
+            (json!({"reason": "use"}), vec![5, 4, 3]),
+            (
+                json!({"part_id": a, "project": "lamp", "reason": "use"}),
+                vec![3],
+            ),
+            (json!({"project": "robot", "reason": "return"}), vec![]),
+        ] {
+            let page = log(&buhin, filter.clone());
+            assert_eq!(seqs(&page), expected, "{filter}");
+            assert_eq!(page["total"], expected.len(), "{filter}");
+        }
+    };
+    check();
+    // The history of what is archived stays readable.
+    sql(
+        &home,
+        "UPDATE parts SET archived_at = created_at; UPDATE projects SET status = 'archived'",
+    );
+    check();
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn the_log_comes_in_pages() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "a", 1);
+    for _ in 0..50 {
+        let input = json!({"part_id": part, "quantity": 1, "reason": "adjust"});
+        call(&buhin, "stock_add", input).unwrap();
+    }
+    let newest_first: Vec<i64> = (1..=51).rev().collect();
+    let mut seen = Vec::new();
+    for offset in [0, 20, 40, 60] {
+        let page = log(&buhin, json!({"limit": 20, "offset": offset}));
+        assert_eq!(page["total"], 51);
+        seen.extend(seqs(&page));
+    }
+    assert_eq!(seen, newest_first);
+    assert_eq!(seqs(&log(&buhin, json!({}))), newest_first[..50]);
+    assert_eq!(seqs(&log(&buhin, json!({"limit": 500}))), newest_first);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn the_log_rejects_bad_filters() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    for (field, input) in [
+        ("offset", json!({"offset": -1})),
+        ("reason", json!({"reason": "stolen"})),
+        ("part_id", json!({"part_id": "1"})),
+    ] {
+        rejects(&buhin, "stock_log", input, field);
+    }
+    for (kind, input) in [
+        ("part", json!({"part_id": UNKNOWN})),
+        ("project", json!({"project": "unknown"})),
+    ] {
+        let error = fails(&buhin, "stock_log", input, "not_found");
+        assert_eq!(error.details()["kind"], kind);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn an_archived_project_takes_and_returns_nothing() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "a", 10);
+    add_project(&buhin, "lamp");
+    let input =
+        |reason| json!({"part_id": part, "quantity": 1, "reason": reason, "project": "lamp"});
+    call(&buhin, "stock_remove", input("use")).unwrap();
+    let archive = json!({"project": "lamp", "patch": {"status": "archived"}});
+    call(&buhin, "project_update", archive).unwrap();
+    for (op, reason) in [("stock_remove", "use"), ("stock_add", "return")] {
+        let error = fails(&buhin, op, input(reason), "conflict");
+        assert_eq!(error.details()["reason"], "archived");
+    }
+    assert_eq!(on_hand(&buhin, &part), 9);
+    assert_store_consistent(home.home());
+}

@@ -1,5 +1,6 @@
 //! Stock.
 
+use rusqlite::{Row, ToSql, params_from_iter};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +10,7 @@ use crate::model::{Movement, MovementReason};
 use crate::money::{Currency, Money};
 use crate::op::{Idempotency, Op, OpKind, Paths, Tx};
 use crate::store::ledger;
+use crate::store::parts::load_summary;
 use crate::store::projects::resolve_project;
 use crate::text::text_enum;
 use crate::validate;
@@ -169,6 +171,133 @@ impl Op for StockRemove {
             },
         )
     }
+}
+
+/// Reads the ledger.
+pub struct StockLog;
+
+/// Which movements to list. Every filter given has to match.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StockLogInput {
+    /// Only movements of this part.
+    #[serde(default)]
+    pub part_id: Option<PartId>,
+    /// Only movements for the project with this id or slug.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Only movements with this reason.
+    #[serde(default)]
+    pub reason: Option<MovementReason>,
+    /// The largest number of movements to return.
+    #[serde(default = "super::default_limit")]
+    #[schemars(range(min = 1, max = 500))]
+    pub limit: u32,
+    /// The number of movements to skip.
+    #[serde(default)]
+    pub offset: u32,
+}
+
+/// A page of the ledger.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StockLogOutput {
+    /// The movements, newest first.
+    pub items: Vec<StockLogEntry>,
+    /// The number of movements that match, on all pages.
+    pub total: i64,
+}
+
+/// A movement with what its ids stand for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StockLogEntry {
+    /// The movement.
+    #[serde(flatten)]
+    pub movement: Movement,
+    /// The name of the part.
+    pub part_name: String,
+    /// The unit the part is counted in.
+    pub stock_unit: String,
+    /// The slug of the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_slug: Option<String>,
+}
+
+impl Op for StockLog {
+    const NAME: &'static str = "stock_log";
+    const DESCRIPTION: &'static str = "Read the audit trail of the stock, newest first: who took \
+        or added how many of which part, when, why and for which project. Filter by part, project \
+        and reason. `quantity` is negative when stock was taken; `balance_after` is the stock \
+        after the movement. To see only what a project still holds, use `project_get`.";
+    const KIND: OpKind = OpKind::Read;
+    const PATHS: Paths = Paths::None;
+    type Input = StockLogInput;
+    type Output = StockLogOutput;
+    type Prepared = ();
+
+    fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
+        if let Some(part_id) = input.part_id {
+            load_summary(tx, part_id)?;
+        }
+        let project_id = project_id(tx, input.project.as_deref())?;
+
+        // Only the filters given, so that the indexes on part and project are used.
+        let mut filter = "WHERE true".to_owned();
+        let mut values: Vec<&dyn ToSql> = Vec::new();
+        if let Some(part_id) = &input.part_id {
+            filter += " AND m.part_id = ?";
+            values.push(part_id);
+        }
+        if let Some(project_id) = &project_id {
+            filter += " AND m.project_id = ?";
+            values.push(project_id);
+        }
+        if let Some(reason) = &input.reason {
+            filter += " AND m.reason = ?";
+            values.push(reason);
+        }
+        let total = tx
+            .conn()
+            .prepare_cached(&format!("SELECT count(*) FROM stock_movements m {filter}"))?
+            .query_row(params_from_iter(&values), |row| row.get(0))?;
+        values.extend([&input.limit as &dyn ToSql, &input.offset]);
+        let items = tx
+            .conn()
+            .prepare_cached(&format!(
+                "SELECT m.*, parts.name AS part_name, parts.stock_unit, projects.slug AS project_slug
+                 FROM stock_movements m
+                 JOIN parts ON parts.id = m.part_id
+                 LEFT JOIN projects ON projects.id = m.project_id
+                 {filter} ORDER BY m.seq DESC LIMIT ? OFFSET ?"
+            ))?
+            .query_map(params_from_iter(&values), log_entry)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(StockLogOutput { items, total })
+    }
+}
+
+fn log_entry(row: &Row<'_>) -> rusqlite::Result<StockLogEntry> {
+    let unit_cost: Option<i64> = row.get("unit_cost_micros")?;
+    Ok(StockLogEntry {
+        movement: Movement {
+            seq: row.get("seq")?,
+            id: row.get("id")?,
+            part_id: row.get("part_id")?,
+            quantity: row.get("delta")?,
+            reason: row.get("reason")?,
+            project_id: row.get("project_id")?,
+            offer_id: row.get("offer_id")?,
+            // The schema keeps the cost at zero or more.
+            unit_cost: unit_cost.and_then(Money::from_micros),
+            currency: row.get("currency")?,
+            balance_after: row.get("balance_after")?,
+            note: row.get("note")?,
+            actor: row.get("actor")?,
+            created_at: row.get("created_at")?,
+        },
+        part_name: row.get("part_name")?,
+        stock_unit: row.get("stock_unit")?,
+        project_slug: row.get("project_slug")?,
+    })
 }
 
 fn project_id(tx: &Tx<'_>, id_or_slug: Option<&str>) -> Result<Option<ProjectId>> {
