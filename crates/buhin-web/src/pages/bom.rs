@@ -300,7 +300,8 @@ pub(super) fn part_link(line: &CostedLine) -> Html {
     link(&href, recorded_text::line(&line.name))
 }
 
-fn selected_offer(line: &CostedLine) -> Html {
+/// The offer that a line names, which is empty when its part has none in use.
+pub(super) fn selected_offer(line: &CostedLine) -> Html {
     let Some(supplier) = &line.supplier else {
         return join(&[]);
     };

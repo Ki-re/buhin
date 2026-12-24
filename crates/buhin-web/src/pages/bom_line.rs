@@ -5,10 +5,11 @@ use axum::response::Response;
 use buhin_core::Error;
 use buhin_core::bom::CostedLine;
 use buhin_core::model::{Offer, Project};
+use buhin_core::money::Money;
 use buhin_core::ops::bom::{BomLineInput, BomRemoveLines, BomRemoveLinesInput};
 use maud::Html;
 
-use super::bom::{Figures, part_link};
+use super::bom::{Figures, part_link, selected_offer};
 use super::line_form::{
     Entered, NOT_SAVED, NOTES, OFFER, Options, QUANTITY, REFS, line, part, save, with_gone_choice,
 };
@@ -155,11 +156,18 @@ fn edit_form(
 /// The part and the values of the row that are no fields.
 fn figures(line: &CostedLine) -> Vec<(Html, Html)> {
     let figures = Figures::of(line);
+    // Where to look for the price that is missing.
+    let supplier = if line.unpriced {
+        selected_offer(line)
+    } else {
+        join(&[])
+    };
     let items = [
         ("Part", part_link(line)),
         ("On hand", figures.on_hand),
         ("Short", figures.short),
         ("Allocated", figures.allocated),
+        ("Supplier", supplier),
         ("Unit price", figures.unit_price),
         ("Line cost", figures.line_cost),
         ("Buy", figures.buy),
@@ -196,15 +204,19 @@ fn alternatives(line: &CostedLine) -> Option<Html> {
             let supplier = recorded_text::line(&quote.supplier);
             let listing = quote.url.as_deref();
             let listing = listing.and_then(|url| external_link(url, supplier.clone()));
+            let amount = |amount: Option<Money>| match amount {
+                Some(amount) => join(&[&money(amount, &quote.currency)]),
+                None => join(&[]),
+            };
             let mut cells = vec![
                 listing.unwrap_or(supplier),
                 quote.sku.as_deref().map_or_else(|| join(&[]), code),
-                join(&[&money(quote.unit_price, &quote.currency)]),
-                join(&[&money(quote.line_cost, &quote.currency)]),
+                amount(quote.unit_price),
+                amount(quote.line_cost),
             ];
             if quote.buy_qty > 0 {
                 cells.push(join(&[&quantity(quote.buy_qty, &line.stock_unit)]));
-                cells.push(join(&[&money(quote.buy_cost, &quote.currency)]));
+                cells.push(amount(quote.buy_cost));
             }
             cells
         })
