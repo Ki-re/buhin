@@ -95,6 +95,44 @@ fn a_project_shows_its_costed_bom() {
     assert_eq!(row[1], "8 pcs");
 }
 
+/// The page of a project also answers for addresses that have no filter (DESIGN section 4.13).
+#[test]
+fn only_the_project_and_its_downloads_have_a_filter() {
+    let lamp = Lamp::new();
+    let assert_unfiltered = |page: &Answer| {
+        assert_eq!(page.attribute("#filter-builds", "value"), "1");
+        assert_eq!(page.attribute("#filter-currency", "value"), "");
+        assert!(page.texts("#filter-form a").is_empty());
+        assert_eq!(names(page), ["10k resistor", "LED", "Wire"]);
+    };
+    let query = "?builds=x&currency=usd&sort=part&dir=desc";
+    let mut take = take_form(&lamp).with(&[("builds", "0")]);
+    take.action += query;
+    let page = lamp.send(&take, 422);
+    assert_unfiltered(&page);
+    assert_eq!(texts(&page, ERRORS).len(), 1);
+    assert_eq!(Sheet::of(&page, TAKE).get("builds"), "0");
+
+    let edit = format!("{PROJECT}/edit");
+    let mut edit = Sheet::of(&lamp.open(&edit, 200), PROJECT);
+    edit.action += query;
+    let remove = format!("{}/remove", lamp.line_page(&lamp.led));
+    lamp.archive("lamp");
+    assert_unfiltered(&lamp.send(&edit, 409));
+    for page in [
+        &format!("{PROJECT}/edit"),
+        &format!("{PROJECT}/archive"),
+        ADD,
+        &remove,
+    ] {
+        assert_unfiltered(&lamp.open(&format!("{page}{query}"), 409));
+    }
+    let restore = format!("{PROJECT}/restore");
+    let mut restore = Sheet::of(&lamp.open(PROJECT, 200), &restore).with(&[("csrf", "x")]);
+    restore.action += query;
+    assert_unfiltered(&lamp.send(&restore, 403));
+}
+
 #[test]
 fn an_empty_bom_says_how_to_start() {
     let web = Web::new();
@@ -421,6 +459,14 @@ fn a_search_that_is_too_long_is_an_error_at_the_search() {
     assert!(errors[0].starts_with("Search: this value "), "{errors:?}");
     assert!(page.text().contains("the parts are not shown."));
     assert!(page.texts("#line-form").is_empty());
+
+    // The address of the form has no search, so nothing in it can take the form away.
+    lamp.part("Switch", json!({}));
+    let mut form = Sheet::of(&lamp.open(ADD, 200), LINES).with(&[("notes", "Kept")]);
+    form.action += &format!("?query={}", "x".repeat(5000));
+    let page = lamp.send(&form, 422);
+    assert_eq!(page.attribute("#filter-query", "value"), "");
+    assert_eq!(Sheet::of(&page, LINES).get("notes"), "Kept");
 }
 
 #[test]

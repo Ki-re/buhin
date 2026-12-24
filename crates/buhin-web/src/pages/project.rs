@@ -40,6 +40,9 @@ enum Failed<'a> {
 /// What the page shows besides the project.
 #[derive(Default)]
 struct Shown<'a> {
+    /// The filter and the order of the BOM. Empty when the page answers for another address, whose
+    /// query is not about the BOM.
+    query: Values,
     /// The status and the error summary of a write that failed.
     refused: Option<(StatusCode, Html)>,
     failed: Option<Failed<'a>>,
@@ -48,7 +51,11 @@ struct Shown<'a> {
 }
 
 pub(super) fn show(request: &PageRequest) -> Page {
-    page(request, Shown::default())
+    let shown = Shown {
+        query: request.query().clone(),
+        ..Shown::default()
+    };
+    page(request, shown)
 }
 
 /// The page after a write that an archived project refused.
@@ -63,6 +70,7 @@ pub(super) fn refused_page(request: &PageRequest, status: StatusCode, alert: Htm
 /// The page after a download that was not possible.
 pub(super) fn export_page(request: &PageRequest, error: Option<Error>) -> Page {
     let shown = Shown {
+        query: request.query().clone(),
         export: error,
         ..Shown::default()
     };
@@ -73,7 +81,7 @@ fn page(request: &PageRequest, shown: Shown<'_>) -> Page {
     let found = load(request)?;
     let project = &found.project;
     let is_archived = is_archived(project);
-    let (view, bom) = bom::read(request, shown.export)?;
+    let (view, bom) = bom::read(request, &shown.query, shown.export)?;
     let invalid = bom.as_ref().err();
     let error = shown
         .refused
@@ -264,7 +272,7 @@ pub(super) fn restore_again(request: &PageRequest, _: &Values, failure: &Failure
             Shown {
                 refused: Some((status, alert)),
                 failed: Some(Failed::Restore),
-                export: None,
+                ..Shown::default()
             },
         ),
         Answer::Page(response) => Ok(response),
@@ -367,7 +375,7 @@ pub(super) fn take_again(request: &PageRequest, values: &Values, failure: &Failu
             Shown {
                 refused: Some((problem.status, problem.alert.clone())),
                 failed: Some(Failed::Take(values, problem)),
-                export: None,
+                ..Shown::default()
             },
         )
     })

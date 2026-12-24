@@ -95,13 +95,14 @@ fn costing(query: &Values) -> Result<(i64, Option<Currency>), Vec<Error>> {
     builds.zip(currency).ok_or(errors)
 }
 
-/// Reads the BOM as the address asks for it. `more` is another thing that is wrong with the
+/// Reads the BOM as the query asks for it. `more` is another thing that is wrong with the
 /// address.
 pub(super) fn read(
     request: &PageRequest,
+    query: &Values,
     more: Option<Error>,
 ) -> Result<(View, Result<CostedBom, Problem>), Failure> {
-    let found = match (costing(request.query()), more) {
+    let found = match (costing(query), more) {
         (Ok((builds, currency)), None) => request
             .run::<BomGet>(BomGetInput {
                 project: request.param("slug").to_owned(),
@@ -121,7 +122,7 @@ pub(super) fn read(
             Err(problem)
         }
     };
-    Ok((View::of(request.query()), bom))
+    Ok((View::of(query), bom))
 }
 
 /// `12 lines, 2 short, 1 without a price`

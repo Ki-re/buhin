@@ -38,7 +38,7 @@ pub(super) fn add_page(request: &PageRequest) -> Page {
             values: &Values::default(),
             problem: None,
         };
-        add_form(request, &found.project, &entered)
+        add_form(request, &found.project, request.query(), &entered)
     })
 }
 
@@ -99,13 +99,20 @@ pub(super) fn add_again(request: &PageRequest, values: &Values, failure: &Failur
     let failure = gone.as_ref().unwrap_or(failure);
     again(request, Some(&project), failure, form, |problem| {
         let problem = Some(problem);
-        add_form(request, &project, &Entered { values, problem })
+        let entered = Entered { values, problem };
+        add_form(request, &project, &Values::default(), &entered)
     })
 }
 
-fn add_form(request: &PageRequest, project: &Project, entered: &Entered<'_>) -> Page {
+/// `search` is the query that finds the parts to choose from.
+fn add_form(
+    request: &PageRequest,
+    project: &Project,
+    search: &Values,
+    entered: &Entered<'_>,
+) -> Page {
     let action = format!("{}/bom", address(project));
-    let query = request.query().get(SEARCH.name);
+    let query = search.get(SEARCH.name);
     let found = request.run::<PartSearch>(matching(query));
     let (found, refused) = match found {
         Ok(reply) => (Some(reply.output), None),
@@ -117,7 +124,7 @@ fn add_form(request: &PageRequest, project: &Project, entered: &Entered<'_>) -> 
     };
     let new = format!("{action}/new");
     let search = Entered {
-        values: request.query(),
+        values: search,
         problem: refused.as_ref(),
     };
     let search = filter_form(&FilterForm {
