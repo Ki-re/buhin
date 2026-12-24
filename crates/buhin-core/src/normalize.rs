@@ -186,7 +186,14 @@ fn is_device_name(name: &str) -> bool {
     }
     strip_prefix_ignore_case(base, "COM")
         .or_else(|| strip_prefix_ignore_case(base, "LPT"))
-        .is_some_and(|number| matches!(number.as_bytes(), [b'0'..=b'9']))
+        .is_some_and(|number| {
+            // Windows reads the superscript digits of Latin-1 as digits here.
+            let mut chars = number.chars();
+            matches!(
+                chars.next(),
+                Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}')
+            ) && chars.next().is_none()
+        })
 }
 
 /// Unicode general category Cf (Unicode 15.1), which the standard library does not expose.
@@ -390,6 +397,14 @@ mod tests {
             ("COM9.log", "_COM9.log"),
             ("Lpt1", "_Lpt1"),
             ("C\u{200b}ON", "_CON"),
+            ("COM\u{b9}", "_COM\u{b9}"),
+            ("com\u{b2}.txt", "_com\u{b2}.txt"),
+            ("Com\u{b3}", "_Com\u{b3}"),
+            ("lpt\u{b9}.a.b", "_lpt\u{b9}.a.b"),
+            ("LPT\u{b2}", "_LPT\u{b2}"),
+            ("lPt\u{b3}", "_lPt\u{b3}"),
+            ("com\u{b9}\u{b2}", "com\u{b9}\u{b2}"),
+            ("com\u{2074}", "com\u{2074}"),
             ("com10", "com10"),
             ("COMA", "COMA"),
             ("console.txt", "console.txt"),
@@ -416,6 +431,13 @@ mod tests {
         let name = safe_filename(&format!("{} .{}", "a".repeat(118), "b".repeat(40)));
         assert_eq!(name, "a".repeat(118));
 
+        // An extension of 32 bytes with its dot is kept, one of 33 is not.
+        let kept = format!(".{}", "b".repeat(31));
+        let name = safe_filename(&format!("{}{kept}", "a".repeat(100)));
+        assert_eq!(name, format!("{}{kept}", "a".repeat(88)));
+        let name = safe_filename(&format!("{}{kept}b", "a".repeat(100)));
+        assert_eq!(name, format!("{}.{}", "a".repeat(100), "b".repeat(19)));
+
         // The cut can leave a device name behind.
         let gap = " ".repeat(130);
         assert_eq!(safe_filename(&format!("con{gap}x")), "_con");
@@ -439,7 +461,7 @@ mod tests {
             4 => "[a-zA-Z0-9]",
             8 => prop::sample::select(vec![
                 "http://", "HTTPS://", "www.", "m.", "/", "\\", ":", ".", "?", "&", "=", "#", "-",
-                "_", " ", "\t", "id", "sku", "itemID", "CON", "nul", "com1", "n/a", "none", "\u{200b}",
+                "_", " ", "\t", "id", "sku", "itemID", "CON", "nul", "com1", "lpt\u{b2}", "n/a", "none", "\u{200b}",
                 "\u{202e}", "\u{0}", "\u{a0}", "İ", "ß", "Σ", "K", "ŉ",
             ])
             .prop_map(String::from),

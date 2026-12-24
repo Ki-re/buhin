@@ -359,7 +359,7 @@ no database) and `bom/` (costing and rendering, no database).
 | Placeholders | `-`, `?`, `n/a`, `na`, `none`, `unknown`, `generic`, in any letter case |
 | `url_key` | Host lowercased, a port kept; every leading `www.` or `m.` label is dropped while a dot remains in the host (`m.com` stays); then the path without trailing slashes; then the query parameters named `id`, `pid`, `item`, `itemid`, `item_id`, `product`, `productid`, `product_id`, `sku`, `p`, `v` or `variant`, matched in any letter case, written in lowercase and sorted by name; values keep their case. Scheme, all other parameters and the fragment are dropped |
 | `slug` | Lowercase ASCII letters and digits; every other run becomes `-`; trimmed of `-`; at most 64 characters; empty becomes `project` |
-| `safe_filename` | Keep the text after the last `/` or `\`. Remove control and format characters (Unicode Cc, Cf). Replace `< > : " \| ? *` with `_`. Trim leading and trailing spaces and dots. If the text before the first dot is `CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9` or `LPT0`–`LPT9` in any letter case, prefix `_`. Cut to 120 UTF-8 bytes keeping the extension. An empty result becomes `file` |
+| `safe_filename` | Keep the text after the last `/` or `\`. Remove control and format characters (Unicode Cc, Cf). Replace `< > : " \| ? *` with `_`. Trim leading and trailing spaces and dots. If the text before the first dot is `CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, or `COM` or `LPT` followed by a superscript `¹`, `²` or `³`, in any letter case, prefix `_`. Cut to 120 UTF-8 bytes, keeping the extension when it is at most 32 bytes including its dot, and apply the device-name check again after the cut. An empty result becomes `file` |
 
 ### Limits
 
