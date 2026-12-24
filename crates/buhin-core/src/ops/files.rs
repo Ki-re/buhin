@@ -15,6 +15,8 @@ const CHECK_SOURCE: &str = "Check that the path names an existing file that you 
 const NO_DIRECTORY: &str = "Create the directory first, or choose an existing one.";
 const CHECK_DEST: &str =
     "Check that you may write to this directory and that no program has the file open.";
+/// The start of the names that the web view gives its temporary files.
+const DOWNLOAD: &[u8] = b"upload-";
 
 /// Opens a regular file of at most 256 MiB for reading, but none of the store's database.
 pub(super) fn open_source(home: &Home, field: &str, path: &str) -> Result<File> {
@@ -76,14 +78,17 @@ pub(super) fn write_dest(
     }
     let root = home.root().canonicalize().map_err(unwritable)?;
     let directory = parent.canonicalize().map_err(unwritable)?;
-    if directory.starts_with(root) {
+    // The web view exports to a file of its own, which it removes when it was sent.
+    let is_download =
+        name.starts_with(DOWNLOAD) && home.tmp().canonicalize().is_ok_and(|tmp| tmp == directory);
+    if directory.starts_with(root) && !is_download {
         return Err(inside_store());
     }
 
     let temp_name = format!(".buhin-{}.tmp", Uuid::now_v7());
     let temp = parent.join(&temp_name);
     let mut file = File::create_new(&temp).map_err(unwritable)?;
-    let written = if shows_in_store(home, &directory, &temp_name) {
+    let written = if !is_download && shows_in_store(home, &directory, &temp_name) {
         Err(inside_store())
     } else {
         // Only now, so that a file of the store is not reported as one that can be replaced.

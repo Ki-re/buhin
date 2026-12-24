@@ -532,7 +532,9 @@ Idempotency rows are kept forever in version 1.
   `invalid_input` as a source and are never opened, because on Unix closing them would
   drop SQLite's locks. The directory of a destination must exist (`io` otherwise),
   also when the path ends in a separator, and must not be inside the store
-  (`invalid_input`), whichever path leads there. On Windows a file name that contains
+  (`invalid_input`), whichever path leads there. The one exception is a new file
+  `tmp/upload-…`, which the web view makes for a download and removes when it was
+  sent. On Windows a file name that contains
   a colon or ends with a dot or a space is `invalid_input`. A destination that exists
   and is neither a file nor a link is `io`, with `overwrite` too.
 - Non-fatal findings go in a `warnings: [string]` output field.
