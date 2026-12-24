@@ -526,6 +526,7 @@ mod tests {
             let distinct: HashSet<_> = first.iter().chain(&second).collect();
             assert_eq!(distinct.len(), 20_000);
         }
+        assert_store_consistent(home.home());
     }
 
     #[test]
