@@ -116,9 +116,12 @@ Each requirement is verified by an automated test unless marked (manual).
   derived.
 - R13. An offer that a stock movement or a BOM line refers to is never deleted:
   `offer_remove` retires it. Retired offers stay visible on the part and in the
-  ledger, and are not selected for costing. `offer_set` addresses an offer by
-  `offer_id`, else by (part, supplier, SKU) when a SKU is given, else it creates
-  one; setting a retired offer makes it active again.
+  ledger, and are not selected for costing. Within a part, an offer's identity
+  is its supplier plus its SKU; without a SKU, its supplier plus its normalized
+  listing URL; without either, its supplier alone. A part never has two offers
+  with the same identity. `offer_set` addresses an offer by `offer_id`, else by
+  identity, else it creates one, so sending the same listing again updates it;
+  setting a retired offer makes it active again.
 - R14. Listing URLs must be `http` or `https` without user information.
 
 ### Stock

@@ -85,8 +85,8 @@ An existing blob is never replaced or deleted: version 1 never deletes a blob
 file (`attachment_remove` removes the row only). A blob is always written before
 the row that refers to it; a failed transaction may leave an orphan blob, never a
 dangling row. Temp files are swept only when older than 24 hours. `store_check`
-reports orphan blobs and attachment rows whose blob is missing or has the wrong
-size or hash.
+reports as violations the attachment rows whose blob is missing or has the wrong
+size or hash; orphan blobs are expected, and it only counts them.
 
 ## 3. Schema (version 1)
 
@@ -158,6 +158,7 @@ CREATE TABLE offers (
   sku_key     TEXT CHECK (sku_key <> ''),
   url         TEXT,
   url_key     TEXT,
+  ident_key   TEXT NOT NULL,   -- normalize::offer_key: the offer's identity within its part and supplier
   currency    TEXT NOT NULL CHECK (length(currency) = 3),
   pack_qty    INTEGER NOT NULL DEFAULT 1 CHECK (pack_qty >= 1),
   moq         INTEGER NOT NULL DEFAULT 1 CHECK (moq >= 1),
@@ -168,10 +169,8 @@ CREATE TABLE offers (
   updated_at  TEXT NOT NULL,
   UNIQUE (id, part_id)
 ) STRICT;
-CREATE UNIQUE INDEX offers_part_supplier_sku ON offers (part_id, supplier_id, sku_key)
-  WHERE sku_key IS NOT NULL;
+CREATE UNIQUE INDEX offers_identity ON offers (part_id, supplier_id, ident_key);
 CREATE INDEX offers_sku ON offers (sku_key, supplier_id) WHERE sku_key IS NOT NULL;
-CREATE INDEX offers_part ON offers (part_id);
 CREATE INDEX offers_url_key ON offers (url_key) WHERE url_key IS NOT NULL;
 
 CREATE TABLE price_breaks (
@@ -278,8 +277,11 @@ CREATE VIRTUAL TABLE parts_fts USING fts5 (body, tokenize = 'trigram');
 ```
 
 Notes:
-- `parts.on_hand` is written only by the `stock_movements_apply` trigger, and
-  stock changes do not bump `parts.revision` (revision guards descriptive edits).
+- `parts.on_hand` is written only by the `stock_movements_apply` trigger.
+- `revision` guards descriptive edits: `part_update`, `part_archive` and an
+  import that replaces the part bump `parts.revision` and set `updated_at`
+  (`project_update` does the same for a project). Changes to a part's stock,
+  offers and attachments touch neither.
 - Ledger order is `seq`, never `id` or `created_at`.
 - The composite foreign keys guarantee that an offer named by a BOM line or a
   movement belongs to the same part, and they block the deletion of a referenced
@@ -306,13 +308,22 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | `Home` | `home.rs` | Resolves `BUHIN_HOME`; knows every path in the store |
 | Store | `store/mod.rs` | Open protocol, migrations, read and write transactions (section 2) |
 | Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2) |
-| Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock` |
-| Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). The query builder for `part_search`: each whitespace-separated term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; shorter terms are applied as `body LIKE '%term%' ESCAPE '\'`; a part matches when any term matches; order is matched-term count, then rank |
+| Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock`. `net_use(tx, project, part)` — what a project has used of a part minus what it returned |
+| Project lookup | `store/projects.rs` | `resolve_project(tx, id or slug)` — every operation that accepts a project uses it |
+| Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). The query builder for `part_search`: one subquery per whitespace-separated term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq` |
 | Part loading | `store/parts.rs` | `load_part`, `load_summary`, duplicate lookup by hard and soft keys — one implementation, used by every group |
 | Idempotency | `store/idempotency.rs` | Applied by the registry to every mutating operation; operations never implement it themselves |
 | `Op`, `Tx`, `Env`, `Registry` | `op.rs` | Section 5 |
 | `Buhin` | `buhin.rs` | The public facade: `open`, `registry`, `call`, `run`. `Send`, not `Sync`: one handle per thread |
-| `testkit` | `testkit.rs` (feature `testkit`) | `TestHome`, `assert_store_consistent` (everything `store_check` verifies) |
+| `testkit` | `testkit.rs` (feature `testkit`) | `TestHome`, `assert_store_consistent` (every violation `store_check` reports; orphan blobs are not violations) |
+
+Row writers that more than one group needs live in `store/` beside the loaders
+and exist once: inserting a part and writing its parameters (`store/parts.rs`),
+writing an offer with its price breaks, finding or creating its supplier by
+name (`store/offers.rs`),
+attaching a stored blob (`store/attachments.rs`). `part_create`, `part_update`,
+`offer_set`, `attachment_add` and `package_import` call the same functions; an
+operation never copies another group's SQL.
 
 Feature code lives in `ops/<group>.rs` (one file per group in SPEC section 6:
 `catalog`, `parts`, `offers`, `stock`, `projects`, `bom`, `attachments`,
@@ -328,7 +339,7 @@ no database) and `bom/` (costing and rendering, no database).
 | `Supplier` | `id`, `name` |
 | `ParamValue` | output: `{text, num, unit}`; input: a string, number or boolean |
 | `Dimensions` | `length_mm`, `width_mm`, `height_mm`, `diameter_mm`, `pin_pitch_mm`, `pin_count`, `row_spacing_mm`, `weight_g`, `mounting_holes: [{x_mm, y_mm, diameter_mm}]`, `notes` |
-| `Offer` | `id`, `supplier`, `sku`, `url`, `currency`, `pack_qty`, `moq`, `prices: [PriceBreak]`, `notes`, `checked_at`, `retired` |
+| `Offer` | `id`, `supplier`, `sku`, `url`, `currency`, `pack_qty`, `moq`, `prices: [PriceBreak]`, `notes`, `checked_at`, `retired`. A part's offers are always listed by creation time, then id; that order is the tie-break of every price rule |
 | `PriceBreak` | `min_qty`, `pack_price`; output also `unit_price` (derived); input takes either |
 | `Attachment` | `id`, `kind`, `filename`, `media_type`, `size`, `sha256`, `notes`, `created_at` |
 | `Movement` | `seq`, `id`, `part_id`, `quantity` (signed), `reason`, `project_id`, `offer_id`, `unit_cost`, `currency`, `balance_after`, `note`, `actor`, `created_at` |
@@ -342,6 +353,7 @@ no database) and `bom/` (costing and rendering, no database).
 | `name_key`, supplier `name_key`, `mfr_key` | Lowercase, whitespace runs collapsed to one space, trimmed. A placeholder gives `''` for `mfr_key` |
 | `mpn_key`, `sku_key` | Uppercase, all whitespace removed. Empty or a placeholder gives `NULL` |
 | `package_key` (not stored) | Uppercase; whitespace, `-` and `_` removed (`SOT-23` = `SOT23`) |
+| `offer_key` | `s:` + `sku_key` when the offer has a SKU; else `u:` + `url_key` when it has a URL; else `''`. Unique per part and supplier: it is what makes `offer_set` and import update a listing instead of adding it twice |
 | Placeholders | `-`, `?`, `n/a`, `na`, `none`, `unknown`, `generic`, in any letter case |
 | `url_key` | Host lowercased without a leading `www.` or `m.`; then the path without a trailing `/`; then the query parameters named `id`, `pid`, `item`, `itemid`, `item_id`, `product`, `productid`, `product_id`, `sku`, `p`, `v` or `variant`, sorted by name. Scheme, all other parameters and the fragment are dropped |
 | `slug` | Lowercase ASCII letters and digits; every other run becomes `-`; trimmed of `-`; at most 64 characters; empty becomes `project` |
@@ -521,7 +533,7 @@ buhin ops                 list operations
 buhin schema <op>         input and output JSON Schema
 buhin batch               JSON Lines on stdin → JSON Lines on stdout, one transaction per line
 buhin mcp                 MCP stdio server
-buhin serve               web view and HTTP API (feature `web`)
+buhin serve               web view and HTTP API (feature `web`; arrives with v0.2)
 buhin guide               how an agent should use Buhin
 ```
 
@@ -542,28 +554,56 @@ buhin guide               how an agent should use Buhin
 ### MCP (`buhin-cli`, module `mcp`)
 
 A tools-only stdio server written directly on JSON-RPC; no SDK and no async
-runtime. It serves both protocol eras that clients use:
+runtime. It is *dual-era*, as the specification calls it
+(<https://modelcontextprotocol.io/specification>), because current clients use
+either form:
 
-- **Current revision** (`2026-07-28` at the time of writing): `server/discover`,
-  `tools/list`, `tools/call`; protocol version and client identity are read from
-  each request's `params._meta`; results carry the fields that revision requires.
-- **Earlier handshake** (`2025-11-25`, `2025-06-18`, `2025-03-26`): `initialize`
-  (answering with the requested revision when it is one of these, else the newest
-  of them), `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
+- **Modern** (`2026-07-28`): no handshake. A request is modern when its
+  `params._meta` carries `io.modelcontextprotocol/protocolVersion`; it must also
+  carry `io.modelcontextprotocol/clientCapabilities` (else `-32602`). Methods:
+  `server/discover`, `tools/list`, `tools/call`, `subscriptions/listen`
+  (acknowledged with an empty filter and left open). Every result has
+  `resultType: "complete"` and the server identity in
+  `_meta["io.modelcontextprotocol/serverInfo"]`; `server/discover` and
+  `tools/list` results also have `ttlMs` and `cacheScope: "public"`. Another
+  version is `-32022` with `data.supported` and `data.requested`. There is no
+  `ping` and no `initialize` in this form.
+- **Legacy** (`2025-11-25`, `2025-06-18`): `initialize` answers with the
+  requested revision when it is one of these two, else with `2025-11-25` (never
+  an error); then `notifications/initialized`, `ping`, `tools/list`,
+  `tools/call`, with none of the modern result fields. `2025-03-26` and older
+  are not served (they require JSON-RPC batches).
 
-Rules for both: an unknown request that has an `id` is answered at once with
-`-32601`; notifications are never answered; a missing `arguments` is `{}`; a
-success is one text content item holding the compact JSON result; an operation
-error is a tool result with `isError: true` and the error object as text; one
-JSON message per line and nothing else on stdout. One tool per operation, same
-name, the registry's input schema; `readOnlyHint` is `KIND == Read && PATHS !=
-Writes`. The store is opened on the first `tools/call`, so discovery answers from
-the static registry. The agent instructions (SPEC R37) open with the
-search-before-asking rule. The actor defaults to the client's name.
+Rules for both:
 
-The implementer checks every method name and result field against the published
-specification (modelcontextprotocol.io), pins the served revisions as constants
-with a link, and writes the protocol test for both eras.
+- One JSON message per line, compact, UTF-8, flushed, and nothing else on
+  stdout, ever (diagnostics go to stderr). The server exits when stdin closes.
+  An input line longer than 8 MiB is answered with `-32600` and skipped.
+- A line that is not JSON is `-32700`; JSON that is not a request object, or an
+  array, is `-32600`; both without an `id`, and the server keeps reading.
+  Notifications are never answered. An unknown method with an `id` is `-32601`.
+  The `id` is echoed with its JSON type.
+- The process keeps no state except the legacy revision chosen by `initialize`,
+  takes no lock and touches no file until the first `tools/call`: discovery
+  answers from the static registry in milliseconds, and a client may start the
+  server twice or share it between conversations.
+- One tool per operation, same name, `description` and the registry's input
+  schema. Annotations on every tool: `readOnlyHint` is `KIND == Read && PATHS !=
+  Writes`; `destructiveHint` is true only for operations named `*_remove`;
+  `idempotentHint` is true; `openWorldHint` is false. The list is one page; any
+  `cursor` is `-32602`.
+- `tools/call`: an unknown tool or `arguments` that is not an object is
+  `-32602`; a missing `arguments` is `{}`. A success is one text content item
+  holding the compact JSON result. Every operation error, input validation
+  included, is a tool result with `isError: true` and the error object as text.
+  No `structuredContent` and no `outputSchema`.
+- The agent instructions (SPEC R37) open with the search-before-asking rule, fit
+  in 2 000 characters and say what matters in the first 500. Tool descriptions
+  stay under 2 000 characters.
+- The actor defaults to the client's name when the client gives one.
+
+The served revisions are constants with a link to the specification, and the
+protocol test covers both forms.
 
 ### HTTP and web (`buhin-web`)
 

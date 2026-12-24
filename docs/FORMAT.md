@@ -126,7 +126,7 @@ the JSON pointer of the offending value:
   hex characters).
 - Every id is a UUID. Part ids, offer ids and attachment ids are each unique
   inside the package, and so are `(manufacturer, MPN)` pairs. Within one part,
-  `(supplier, SKU)` pairs and attachment filenames are unique.
+  offer identities (SPEC R13) and attachment filenames are unique.
 - Every attachment refers to a blob that is present.
 
 Tolerated, with a warning: a category the reader does not know is imported as
@@ -159,14 +159,15 @@ every local part that shares its hard key (manufacturer + MPN).
    `skip` (default): untouched, reported under `skipped`. `replace`: the target's
    descriptive fields, tags, dimensions, parameters, `extra` and notes are
    replaced by the package's; offers and attachments are merged. An incoming
-   offer updates the target's offer with the same supplier and SKU, else the
+   offer updates the target's offer with the same identity (SPEC R13), else the
    target's offer with the same id, and is added otherwise; an updated offer
    that was retired becomes active again. An incoming attachment replaces the
    target's attachment with the same filename and is added otherwise. Local
    offers and attachments the package does not mention are kept. The target
    keeps its local id. Each local offer is matched by at most one incoming
    offer; a later incoming offer that would match an already matched local
-   offer is added instead. Under `replace`, a target that is archived is not
+   offer is left out and reported in `warnings`, so that repeating the import
+   never adds a copy. Under `replace`, a target that is archived is not
    changed; the part is reported under `conflicts`.
 4. **Anything else** (two targets, or two incoming parts with one target). Not
    imported under either mode; reported under `conflicts` with all ids involved.

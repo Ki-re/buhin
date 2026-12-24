@@ -46,7 +46,11 @@ The same operations are available three ways:
 |---|---|
 | Command line | `buhin part_search query=esp32 in_stock=true` |
 | MCP server | `buhin mcp` exposes one tool per operation |
-| HTTP | `POST /api/v1/ops/part_search` from `buhin serve` |
+| HTTP (v0.2) | `POST /api/v1/ops/part_search` from `buhin serve` |
+
+Operations that read or write a local file (attachments, `.buhin` packages)
+exist on the command line and the MCP server only; the web view offers upload
+and download instead.
 
 `buhin ops` lists every operation and `buhin schema <op>` prints its input and
 output schema.
