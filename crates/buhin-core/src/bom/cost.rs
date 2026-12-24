@@ -639,6 +639,28 @@ mod tests {
     }
 
     #[test]
+    fn prices_are_for_all_builds() {
+        let case = Case {
+            quantity: 4,
+            offers: vec![
+                offer(1, "USD", 1, 1, &[(1, "1"), (10, "0.8")]),
+                // Cheaper for the 4 of one build, not for the 12 of three.
+                offer(2, "USD", 1, 1, &[(1, "0.9")]),
+            ],
+            ..Case::default()
+        };
+        let bom = try_cost(&[case], Some(3), None, None).unwrap();
+        let line = &bom.lines[0];
+        assert_eq!(line.required, 12);
+        assert!(selected(line, 1));
+        let expected = ("0.8".to_owned(), "9.6".to_owned(), 12, "9.6".to_owned());
+        assert_eq!(amounts(line), expected);
+        assert_eq!(line.alternatives[0].line_cost, money("10.8"));
+        assert_eq!(totals(&bom.material_cost), json!({"USD": "9.6"}));
+        assert_eq!(totals(&bom.buy_cost), json!({"USD": "9.6"}));
+    }
+
+    #[test]
     fn the_shortage_is_priced_at_its_own_break() {
         let offers = vec![offer(1, "USD", 1, 1, &[(1, "1"), (100, "0.5")])];
         let case = Case {
