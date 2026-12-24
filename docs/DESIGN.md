@@ -127,6 +127,7 @@ colour or a size. Dark mode follows the system setting; there is no switch.
   --size-term: 12rem;
   --size-stat: 10rem;
   --size-cell: 24rem;
+  --size-cell-min: 6rem;
   --size-dialog: 30rem;
   --size-preview: 10rem;
   --size-logo: 1.75rem;
@@ -324,11 +325,11 @@ into a focused field. Italic text and any other weight are not used.
 
 | Token | Use |
 |---|---|
-| `--space-1` | Table cell block padding; label to hint, hint to control |
+| `--space-1` | Table cell block padding; label to hint, hint to control; between the list items of an alert |
 | `--space-2` | Table cell inline padding; between buttons; badge inline padding |
 | `--space-3` | Button inline padding; input inline padding; alert padding |
-| `--space-4` | Panel padding; between form fields; page side margin below 48rem |
-| `--space-5` | Between the blocks of a stack; page side margin from 48rem |
+| `--space-4` | Panel padding; between form fields; above and below the footer text; page side margin below 48rem |
+| `--space-5` | Between the blocks of a page and of a stack; above the main content; page side margin from 48rem |
 | `--space-6` | Below the main content |
 
 ### 2.7 Breakpoints
@@ -338,7 +339,7 @@ out, exactly in this form, wherever they are needed:
 
 | Condition | Effect |
 |---|---|
-| `@media (width < 48rem)` | Narrow: larger text and targets, optional table columns hidden, description lists and form rows in one column |
+| `@media (width < 48rem)` | Narrow: larger text and targets, optional columns of the parts list hidden, description lists and form rows in one column |
 | `@media (width < 72rem)` | `split` becomes one column |
 
 Content must be usable without loss at a width of 320 CSS pixels, which is also
@@ -391,8 +392,9 @@ Rules for all of them:
   `readonly` are never used.
 - **Loading** exists only for lists (section 3.12). A form post uses the browser's
   own progress indication, and a double submit is harmless (section 5.2).
-- **Long text** wraps with `overflow-wrap: anywhere`. Text is never truncated or
-  ended with an ellipsis.
+- **Long text** wraps with `overflow-wrap: anywhere`, except in table cells, where
+  section 3.11 sets the wrapping. Text is never truncated or ended with an
+  ellipsis.
 - **Ids** in the examples are the ids to use, unless they contain an example
   value.
 
@@ -442,6 +444,7 @@ content of `<main>`. A page never writes its own frame.
 - The title is `<h1 text> · Buhin`. On a page that shows an error summary it
   starts with `Error: `.
 - The order inside `<main>` is fixed: breadcrumbs, alert, page header, content.
+  `page` puts the same gap between all of them.
 - `aria-current="page"` is on the entry whose section contains the page, so a part
   detail page marks "Parts". Pages outside every section mark none.
 - The logo has an empty `alt` because the word "Buhin" beside it names the link.
@@ -456,7 +459,9 @@ content of `<main>`. A page never writes its own frame.
 | `skip-link` | Visually hidden (section 3.19) until focused; then at the top left with bg `--color-surface`, `--space-2` padding, `--layer-skip-link` |
 | `site-header` | bg `--color-surface`, bottom border `--border-width` `--color-divider`, inline padding as the page margin; name and navigation in one wrapping row, gap `--space-5` |
 | `site-name` | `--text-heading`, text `--color-text`, no underline; logo `--size-logo` square, gap `--space-2` |
-| `page`, content of `site-footer` | Max width `--size-page`, centred, side margin per section 2.6; footer text `--text-small`, `--color-text-muted` |
+| `page`, content of `site-footer` | Max width `--size-page`, centred, side margin per section 2.6 |
+| `page` | One column of blocks with the gap `--space-5`; top padding `--space-5`, bottom padding `--space-6` |
+| `site-footer` | Text `--text-small`, `--color-text-muted`; block padding `--space-4` |
 
 | Navigation entry | Tokens |
 |---|---|
@@ -590,24 +595,26 @@ Visited links look like other links.
 
 ### 3.7 Form and field — `form.rs`
 
-`form` is the only way to change data; `field` is the only way to place a control
-in it. The order inside a field is fixed: label, hint, error, control.
+`form` is the only way to change data. A control is placed in it with `field`; the
+only exceptions are the checkbox (`choice`) and the radio group (`choices`) of
+section 3.8. The order inside a field is fixed: label, hint, stored value (after a
+revision conflict), error, control.
 
 ```html
 <form class="form" id="part-form" method="post" action="/parts" novalidate>
   <input type="hidden" name="csrf" value="example">
   <input type="hidden" name="idempotency_key" value="example">
   <div class="field">
-    <label for="name">Name (required)</label>
-    <p class="field-hint" id="name-hint">What you would search for, for example “10k 0805 1% resistor”.</p>
-    <p class="field-error" id="name-error">Error: enter a name.</p>
-    <input class="input" id="name" name="name" type="text" value="" required aria-invalid="true" aria-describedby="name-hint name-error">
+    <label for="part-name">Name (required)</label>
+    <p class="field-hint" id="part-name-hint">What you would search for, for example “10k 0805 1% resistor”.</p>
+    <p class="field-error" id="part-name-error">Error: enter a name.</p>
+    <input class="input" id="part-name" name="name" type="text" value="" required autocomplete="off" aria-invalid="true" aria-describedby="part-name-hint part-name-error">
   </div>
   <fieldset class="field-group">
     <legend>Dimensions</legend>
     <div class="field">
-      <label for="length_mm">Length in mm</label>
-      <input class="input input-number" id="length_mm" name="length_mm" type="text" inputmode="decimal" value="2.0">
+      <label for="part-dimensions-length_mm">Length in mm</label>
+      <input class="input input-number" id="part-dimensions-length_mm" name="dimensions-length_mm" type="text" inputmode="decimal" value="2.0" autocomplete="off">
     </div>
   </fieldset>
   <div class="actions">
@@ -623,16 +630,94 @@ in it. The order inside a field is fixed: label, hint, error, control.
   `required`. Optional fields are not marked.
 - Forms that change data have `novalidate`: the server is the only validator, so
   every error looks the same and appears in the same place.
-- `id` and `name` of a control are the operation's input field name. A page with
-  two forms prefixes the ids, not the names, with the form's name and `-`.
-- `aria-describedby` lists the ids of the hint and the error that exist, in this
-  order. `aria-invalid="true"` is present only together with an error.
+- Names and ids follow "Names, ids and error paths" below.
+- `aria-describedby` lists the ids of the hint, the stored value and the error that
+  exist, in this order. `aria-invalid="true"` is present only together with an
+  error.
 - `field-group` is for controls that belong together under one name. Its fields
   sit in a wrapping row. It is not nested.
 - Forms are never nested. A dialog with a form is placed after the page's form.
 - **Tokens:** max width `--size-prose`, `--space-4` between fields, `--space-1`
   inside a field; label and legend `--text-strong`; hint `--text-small`
   `--color-text-muted`; error `--text-small` `--color-danger`.
+
+**Names, ids and error paths.** The prefix is an argument that `form` and
+`filter_form` require. Every form with a visible control has one of these, and no
+page contains the same prefix twice:
+
+| Prefix | Form |
+|---|---|
+| `filter` | Every filter form, also the search on the dashboard and on the BOM line page |
+| `part`, `offer`, `project`, `line` | Part, offer, project and BOM line form |
+| `stock`, `file` | "Change stock" and "Add file" on the part page |
+| `take` | "Take parts from stock" on the project page |
+| `import`, `export` | The two forms of the import and export page |
+| `login` | Login |
+
+- **Name.** The path of the value in the operation's input, without a leading
+  `patch.` or `lines[0].`, with `-` in place of each further dot: `notes`,
+  `dimensions-notes`, `dimensions-mounting_holes`. The names that differ:
+
+  | Name | Form | Operation input |
+  |---|---|---|
+  | `change` | `stock` | The operation and its `reason`. Values: section 4.3 |
+  | `file` | `file`, `import` | `path`, which the server sets to the uploaded file |
+  | `parts` | `export` | Which parts to select. Values `all` and `project` |
+  | `token` | `login` | None |
+  | Names of a filter form | `filter` | Section 4.13 |
+
+- **Value.** A checkbox sends `true`; only `stock` on the import form sends `apply`.
+  A checkbox that is not ticked sends nothing, which means false.
+- **Id.** The form has the id prefix plus `-form`. A control has the id prefix, `-`,
+  name; a radio adds `-` and its value: `part-dimensions-notes`,
+  `import-on_conflict-skip`. Its hint, stored value, error and `<datalist>` add
+  `-hint`, `-stored`, `-error` and `-options`. For a radio group these follow the
+  name, not a value. Hidden inputs have no id.
+- **From an error to its control.** Take `details.field`, remove a leading `patch.`
+  or `lines[0].`, and look for the control that supplied the value at this path, by
+  the rules above. If there is none, remove the last segment (`.key` or `[2]`) and
+  look again. If nothing is left, the error is shown in the summary without a link.
+
+  | `details.field` | Control | Text |
+  |---|---|---|
+  | `patch.dimensions.length_mm` | `part-dimensions-length_mm` | The message |
+  | `params.resistance` | `part-params` | Starts with the line whose key is `resistance` |
+  | `prices[2].pack_price` | `offer-prices` | Starts with the line of the third entry |
+  | `extra.reel` | `part-extra` | The message, with the key |
+
+  In a line list the server remembers the line of each entry while it splits the
+  text, so blank lines are counted.
+
+**After a revision conflict** each field whose stored value differs from the
+submitted one shows the stored value between its hint and its error. The control
+keeps the submitted value and has no `aria-invalid`, because nothing is wrong with
+it. The error summary links to each of these controls.
+
+```html
+<div class="field">
+  <label for="part-location">Location</label>
+  <div class="field-hint" id="part-location-stored">Now stored: <span dir="auto">Drawer B1</span></div>
+  <input class="input" id="part-location" name="location" type="text" value="Drawer A3" autocomplete="off" aria-describedby="part-location-stored">
+</div>
+```
+
+The value is recorded text: a `<span>`, or the block of section 3.18 when the
+control is a textarea. A stored value that is empty reads "Now stored: nothing".
+
+**Form with one button.** A write that needs neither a field nor a dialog is a form
+that holds the hidden fields and one secondary button, and nothing else. It has no
+class, no prefix and no id. Its place is an `actions` row, beside other buttons.
+"Restore part" and "Restore project" are the only ones.
+
+```html
+<div class="actions">
+  <form method="post" action="/parts/0193f1c0-0000-7000-8000-000000000001/restore">
+    <input type="hidden" name="csrf" value="example">
+    <input type="hidden" name="idempotency_key" value="example">
+    <button class="button" type="submit">Restore part</button>
+  </form>
+</div>
+```
 
 ### 3.8 Controls — `controls.rs`
 
@@ -654,9 +739,9 @@ still accepted, because an offer creates its supplier.
 
 ```html
 <div class="field">
-  <label for="supplier">Supplier (required)</label>
-  <input class="input" id="supplier" name="supplier" type="text" value="" required autocomplete="off" list="supplier-options">
-  <datalist id="supplier-options"><option value="Example Parts"></option></datalist>
+  <label for="offer-supplier">Supplier (required)</label>
+  <input class="input" id="offer-supplier" name="supplier" type="text" value="" required autocomplete="off" list="offer-supplier-options">
+  <datalist id="offer-supplier-options"><option value="Example Parts"></option></datalist>
 </div>
 ```
 
@@ -687,22 +772,28 @@ textarea with `input-lines`.
 
 ```html
 <div class="field">
-  <label for="params">Parameters</label>
-  <p class="field-hint" id="params-hint">One per line, for example “resistance: 4k7”.</p>
-  <textarea class="input input-lines" id="params" name="params" rows="4" aria-describedby="params-hint">resistance: 10 kΩ
+  <label for="part-params">Parameters</label>
+  <p class="field-hint" id="part-params-hint">One per line, for example “resistance: 4k7”.</p>
+  <textarea class="input input-lines" id="part-params" name="params" rows="4" aria-describedby="part-params-hint">resistance: 10 kΩ
 tolerance: 1 %</textarea>
 </div>
 ```
 
-**Select.** One choice out of a known list of more than four. `class="input"`.
-The first option is the neutral one with an empty value: "Choose a category" when
-the field is required, "Any category" in a filter, "None" otherwise. Multiple
-selection is not used.
+**Select.** One choice out of a known list. `class="input"`. In a form that changes
+data, a fixed list of two to four options is a radio group instead; a list that
+comes from the store (projects, offers, suppliers) is a select at any length. In a
+filter form every choice is a select at any length, to save space.
+
+The first option has an empty value. In a filter it names what the list shows
+without this filter: "Any category", or "Active" for the status of projects.
+Elsewhere it reads "Choose a" and the name of the field ("Choose a category") when
+the field is required, and otherwise "None", or the words that section 4 gives. The one select without an empty option is
+"Stock unit", which starts at `pcs`. Multiple selection is not used.
 
 ```html
 <div class="field">
-  <label for="category">Category (required)</label>
-  <select class="input" id="category" name="category" required>
+  <label for="part-category">Category (required)</label>
+  <select class="input" id="part-category" name="category" required>
     <option value="">Choose a category</option>
     <option value="resistor" selected>resistor</option>
   </select>
@@ -712,31 +803,42 @@ selection is not used.
 **Checkbox.** One independent yes or no. The label follows the box and states
 what a tick means. Not for a choice between two named things: use radios.
 
-**Radio group.** One choice out of two to four, all visible. Always in a
-`<fieldset>` with a `<legend>`, and always with one radio checked. A hint about
-one option is part of its label.
+**Radio group.** One choice out of a fixed list of two to four, all visible. Always
+in a `<fieldset>` with a `<legend>`, and always with one radio checked. A hint
+about one option is part of its label.
+
+The order is legend, error, options in `choices`, and error, box, label in a
+`choice` with a checkbox. The error of a radio group is named by the
+`aria-describedby` of the `<fieldset>`, and its radios have no `aria-invalid`,
+which radios do not support. Such an error occurs only when a request sends a value
+that the form does not offer; the page then shows the default state again. The
+example shows both errors:
 
 ```html
-<fieldset class="choices">
+<fieldset class="choices" aria-describedby="import-on_conflict-error">
   <legend>Parts that already exist</legend>
+  <p class="field-error" id="import-on_conflict-error">Error: this value is not one of the options. Choose one of them.</p>
   <div class="choice">
-    <input id="on_conflict-skip" name="on_conflict" type="radio" value="skip" checked>
-    <label for="on_conflict-skip">Keep my version</label>
+    <input id="import-on_conflict-skip" name="on_conflict" type="radio" value="skip" checked>
+    <label for="import-on_conflict-skip">Keep my version</label>
   </div>
   <div class="choice">
-    <input id="on_conflict-replace" name="on_conflict" type="radio" value="replace">
-    <label for="on_conflict-replace">Replace the description, parameters and notes with those in the file. This cannot be undone.</label>
+    <input id="import-on_conflict-replace" name="on_conflict" type="radio" value="replace">
+    <label for="import-on_conflict-replace">Replace the description, parameters and notes with those in the file. This cannot be undone.</label>
   </div>
 </fieldset>
 <div class="choice">
-  <input id="partial" name="partial" type="checkbox" value="true">
-  <label for="partial">Take what is available when stock is short</label>
+  <p class="field-error" id="take-partial-error">Error: this value is not valid. Tick the box or leave it empty.</p>
+  <input id="take-partial" name="partial" type="checkbox" value="true" aria-invalid="true" aria-describedby="take-partial-error">
+  <label for="take-partial">Take what is available when stock is short</label>
 </div>
 ```
 
 **Tokens** of checkbox and radio: box `--size-check` square, `accent-color`
-`--color-accent-border`; `choice` is a row with min height `--size-target-min`
-and gap `--space-2`; the label is clickable.
+`--color-accent-border`; `choice` is a wrapping row with min height `--size-target-min`
+and gap `--space-2`, in which an error takes a line of its own and the label the
+rest of the line of the box; `choices` has `--space-1` between its items; the label
+is clickable.
 
 **File upload.** One file. `class="input"`, `type="file"`; the form has
 `enctype="multipart/form-data"`. The hint states the size limit. `accept` is
@@ -746,9 +848,9 @@ ends with "Choose the file again."
 
 ```html
 <div class="field">
-  <label for="file">File (required)</label>
-  <p class="field-hint" id="file-hint">Any type, at most 256 MiB.</p>
-  <input class="input" id="file" name="file" type="file" required aria-describedby="file-hint">
+  <label for="file-file">File (required)</label>
+  <p class="field-hint" id="file-file-hint">Any type, at most 256 MiB.</p>
+  <input class="input" id="file-file" name="file" type="file" required aria-describedby="file-file-hint">
 </div>
 ```
 
@@ -764,8 +866,8 @@ nested, and used only in the two places of section 4 that name it.
 <details class="disclosure">
   <summary>More filters (none active)</summary>
   <div class="field">
-    <label for="min">From</label>
-    <input class="input" id="min" name="min" type="text" value="">
+    <label for="filter-min">From</label>
+    <input class="input" id="filter-min" name="min" type="text" value="">
   </div>
 </details>
 ```
@@ -780,10 +882,10 @@ Changes what a list shows. It is always a GET form, carries no hidden CSRF field
 and its values are in the URL. Not for changing data.
 
 ```html
-<form class="filter-form" method="get" action="/parts" hx-get="/parts" hx-target="#list" hx-select="#list" hx-select-oob="#list-count:innerHTML" hx-swap="outerHTML" hx-push-url="true" hx-indicator="#list-loading">
+<form class="filter-form" id="filter-form" method="get" action="/parts" hx-get="/parts" hx-target="#list" hx-select="#list" hx-select-oob="#list-count:innerHTML" hx-swap="outerHTML" hx-push-url="true" hx-indicator="#list-loading">
   <div class="field">
-    <label for="query">Search</label>
-    <input class="input" id="query" name="query" type="search" value="10k 0805">
+    <label for="filter-query">Search</label>
+    <input class="input" id="filter-query" name="query" type="search" value="10k 0805">
   </div>
   <div class="field">
     <label for="filter-category">Category</label>
@@ -801,10 +903,12 @@ and its values are in the URL. Not for changing data.
   select changes.
 - The submit button is secondary and reads "Search" when the form has a search
   field, "Apply" otherwise.
-- "Clear filters" is present only when a filter is active.
+- "Clear filters" is present only when a filter is active, that is, has a value that
+  is not empty.
 - Submitting starts at the first page. A current sort is kept in hidden inputs
   `sort` and `dir`.
-- An empty value means the filter is not set.
+- An empty value means the filter is not set, and the list shows what the first
+  option of the select says. Names and values are those of section 4.13.
 - **Tokens:** a wrapping row aligned to the bottom, gap `--space-3`. Narrow: the
   search field takes the whole row, the other fields share rows of two.
 
@@ -821,7 +925,7 @@ rows is not rendered; the empty state takes its place.
     <thead>
       <tr>
         <th scope="col" aria-sort="ascending"><a id="sort-part" href="/projects/lamp?sort=part&amp;dir=desc" hx-get="/projects/lamp?sort=part&amp;dir=desc" hx-target="#list" hx-select="#list" hx-select-oob="#list-count:innerHTML" hx-swap="outerHTML" hx-push-url="true" hx-indicator="#list-loading">Part <span aria-hidden="true">▲</span></a></th>
-        <th scope="col" class="cell-optional">References</th>
+        <th scope="col">References</th>
         <th scope="col" class="cell-number">Short</th>
         <th scope="col"><span class="visually-hidden">Actions</span></th>
       </tr>
@@ -829,7 +933,7 @@ rows is not rendered; the empty state takes its place.
     <tbody>
       <tr>
         <th scope="row"><a href="/parts/0193f1c0-0000-7000-8000-000000000001"><span dir="auto">10k 0805 1% resistor</span></a></th>
-        <td class="cell-optional"><span dir="auto">R1, R2</span></td>
+        <td><span dir="auto">R1, R2</span></td>
         <td class="cell-number">4 pcs</td>
         <td class="cell-actions"><a href="/projects/lamp/bom/0193f1c0-0000-7000-8000-000000000001">Edit<span class="visually-hidden"> 10k 0805 1% resistor</span></a></td>
       </tr>
@@ -840,13 +944,27 @@ rows is not rendered; the empty state takes its place.
 
 | Column kind | Class | Rule |
 |---|---|---|
-| Text | none | Start-aligned, wraps, max width `--size-cell` |
+| Row header | none (`<th scope="row">`) | Start-aligned, min width `--size-cell-min`, max width `--size-cell`, `overflow-wrap: anywhere` |
+| Text | none | Start-aligned, max width `--size-cell`, `overflow-wrap: break-word`: it wraps between words, and inside a word only when the word is wider than the maximum |
 | Number, money, quantity | `cell-number` | End-aligned like its header, `--text-code`, never wraps |
-| Optional | `cell-optional` | Hidden below 48rem. Allowed only when the same value is on the page the row links to |
+| Optional | `cell-optional` | Hidden below 48rem. Allowed only in the parts list, because the part page shows the same values at every width and also when the part is archived. Every other table keeps all its columns, and its region scrolls |
 | Actions | `cell-actions` | Last column, end-aligned, never wraps, header "Actions" visually hidden |
 
-- The first cell of a row is `<th scope="row">` and holds the link to the row's
-  page. The row itself is not clickable.
+- `anywhere` lets a column shrink to one character, so no cell uses it without a
+  minimum width. Column headers wrap between words only.
+- The first cell of a row is `<th scope="row">`. It holds a link only where this
+  table says so. The row itself is not clickable.
+
+  | Table | Row header | Link in it |
+  |---|---|---|
+  | Parts list; BOM; stock movements on the dashboard; allocated parts | Name of the part | The part page |
+  | Projects | Name of the project | The project page |
+  | Stock movements on `/stock` and on the part page | When | None: a movement has no page. The cell "Part" links to the part |
+  | Offers | Supplier | The listing (section 3.6) when the URL is valid: `Example Parts on example.com` |
+  | Suppliers | Name of the supplier | None: a supplier has no page |
+  | Outcomes of an import or check (section 5.3) | Name of the part | The part page when the part is in the store |
+
+  In the column "Project" the project's slug links to its page.
 - A row has at most two actions, both links. A row never holds a form, a button or
   a dialog: removing happens on the page behind "Edit". Each action repeats the
   row's name as visually hidden text.
@@ -856,9 +974,12 @@ rows is not rendered; the empty state takes its place.
   newest first").
 - **Sortable headers** are links, and are allowed only in a table that shows the
   complete result on one page. A sorted page of a longer list would mislead, and
-  no list operation takes a sort order. The first activation sorts ascending, the
+  no list operation takes a sort order. Without a sort the rows keep the order of
+  the operation and no column is marked. The first activation sorts ascending, the
   next one descending. The current column has `aria-sort` and the arrow; the other
   columns have neither. Rows without a value come last in both directions.
+  Text is compared by the code points of `normalize::name_key`, numbers by value.
+  Rows that compare equal keep the order of the operation in both directions.
   Amounts are never sorted, because currencies are never compared. A sort link has
   the id `sort-` plus the column name, so focus returns to it.
 - The `region` with `tabindex="0"` is always present, so a keyboard can scroll the
@@ -920,19 +1041,20 @@ free text, and not for numbers alone. Tags are recorded text separated by commas
 not badges.
 
 ```html
-<p><span class="badge badge-success">In stock</span> <span class="badge">resistor</span></p>
+<p><span class="badge badge-danger">Out of stock</span> <span class="badge">resistor</span></p>
 ```
 
 | Text | Variant | When |
 |---|---|---|
-| In stock | `badge-success` | `on_hand` is greater than 0 |
-| Out of stock | `badge-danger` | `on_hand` is 0 |
+| Out of stock | `badge-danger` | `on_hand` is 0: in the column "Stock" of the parts list and in the stock panel of the part page, in place of the quantity |
 | Short | `badge-warning` | A BOM line has a shortage; the number is in its own column |
 | No price | `badge-warning` | A BOM line is unpriced |
 | Archived, Retired | neutral | Part or project; offer |
-| Category id, attachment kind (section 6.1) | neutral | Always |
+| Category id | neutral | The column "Category" of the parts list and the specifications of a part |
 
-This list is complete. There is no "low stock" state, because the store has no
+This list is complete. What is normal has no badge: a stock above 0 is its
+quantity, and the status "Active" of a project is plain text. The kind of a file is
+plain text too. There is no "low stock" state, because the store has no
 threshold. **Tokens:** text and bg are the pair of the variant (neutral:
 `--color-text` on `--color-subtle`), `--text-small`, inline padding `--space-2`,
 `--radius-control`, never wraps. A neutral badge has the border `--border-width`
@@ -1022,7 +1144,7 @@ for errors of one field alone: the error summary points to those.
 <div class="alert alert-danger" id="alert" role="alert" tabindex="-1" autofocus>
   <p class="alert-title">Error: the part was not saved.</p>
   <ul>
-    <li><a href="#name">Name: enter a name.</a></li>
+    <li><a href="#part-name">Name: enter a name.</a></li>
   </ul>
 </div>
 ```
@@ -1037,12 +1159,17 @@ for errors of one field alone: the error summary points to those.
 - `autofocus` moves focus to the alert when the page loads and when htmx swaps it
   in, without a script. No other element on any page has `autofocus`.
 - The list of an error summary has one link per invalid field, in form order, to
-  the control's id. For a radio group it is the id of the first radio.
+  the control's id. For a radio group it is the id of the first radio. After a
+  revision conflict it has one link per field that shows a stored value.
+- Warnings that a **read** returns are not alerts. Each is a sentence (section 3.25)
+  that starts with "Warning: ", in the panel whose content it concerns. So a page
+  can show them together with the one alert of a write.
 - Precedence when several apply: error, warning, success, info.
 - An alert has no close button and does not disappear by itself.
 - **Tokens:** bg of the status, text `--color-text`, title `--text-strong` in the
   status colour, left border `--border-width-strong` in the status colour, padding
-  `--space-3`, `--radius-control`.
+  `--space-3`, `--radius-control`; `--space-1` between the items of its list, so
+  that the links in them are at least 24 pixels apart.
 
 ### 3.21 Empty state — `empty_state.rs`
 
@@ -1093,7 +1220,8 @@ details.
   returns to the opening button. A click on the backdrop does nothing.
 - **Tokens:** bg `--color-surface`, text `--color-text`, border `--border-width`
   `--color-divider`, `--radius-panel`, `--shadow-dialog`, width `--size-dialog`
-  but at most 100 % of the screen, padding `--space-5`, `::backdrop`
+  but at most 100 % of the screen, padding `--space-5`, `margin: auto`, which
+  centres it and which the reset would otherwise remove, `::backdrop`
   `--color-backdrop`.
 
 ### 3.23 Attachment list — `attachment_list.rs`
@@ -1103,15 +1231,15 @@ The files of a part.
 ```html
 <ul class="attachment-list">
   <li>
-    <img class="attachment-preview" src="/attachments/0193f1c3-0000-7000-8000-000000000001" alt="Preview of reel-label.png" loading="lazy">
+    <img class="attachment-preview" src="/parts/0193f1c0-0000-7000-8000-000000000001/attachments/0193f1c3-0000-7000-8000-000000000001" alt="Preview of reel-label.png" loading="lazy">
     <div>
-      <p><a href="/attachments/0193f1c3-0000-7000-8000-000000000001" download><span dir="auto">reel-label.png</span></a></p>
+      <p><a href="/parts/0193f1c0-0000-7000-8000-000000000001/attachments/0193f1c3-0000-7000-8000-000000000001" download><span dir="auto">reel-label.png</span></a></p>
       <p class="attachment-meta">Image, 18.2 kB, added <time datetime="2026-12-24T10:00:00.000Z">2026-12-24</time></p>
       <button class="button button-small" type="button" commandfor="remove-0193f1c3-dialog" command="show-modal">Remove file<span class="visually-hidden"> reel-label.png</span></button>
       <dialog class="dialog" id="remove-0193f1c3-dialog" aria-labelledby="remove-0193f1c3-title">
         <h2 id="remove-0193f1c3-title">Remove “<span dir="auto">reel-label.png</span>”?</h2>
         <p>The file is no longer attached to this part. To undo this you need the original file.</p>
-        <form method="post" action="/attachments/0193f1c3-0000-7000-8000-000000000001/remove">
+        <form method="post" action="/parts/0193f1c0-0000-7000-8000-000000000001/attachments/0193f1c3-0000-7000-8000-000000000001/remove">
           <input type="hidden" name="csrf" value="example">
           <input type="hidden" name="idempotency_key" value="example">
           <div class="actions">
@@ -1159,8 +1287,9 @@ with `::before` from the second item on, with empty alternative text (`content:
 ### 3.25 Sentence — `sentence.rs`
 
 One or two sentences that the interface itself says: an instruction, a reason why
-something cannot be done, or a value in words such as "250 pcs in Drawer A3". Not
-for hints of a field, results of a request or stored text on its own.
+something cannot be done, a value in words such as "250 pcs in Drawer A3", or a
+warning that a read returned (section 3.20). Not for hints of a field, results of a
+write or stored text on its own.
 
 ```html
 <p class="sentence">250 pcs in <span dir="auto">Drawer A3</span></p>
@@ -1191,12 +1320,24 @@ URL with one complete HTML document.
 | `/parts/{id}/offers/new`, `/parts/{id}/offers/{offer_id}` | Offer form | Parts |
 | `/stock` | Stock movements | Stock |
 | `/projects` | Projects list | Projects |
-| `/projects/new`, `/projects/{slug}/edit` | Project form | Projects |
+| `/new-project`, `/projects/{slug}/edit` | Project form | Projects |
 | `/projects/{slug}` | Project detail with BOM | Projects |
 | `/projects/{slug}/bom/new`, `/projects/{slug}/bom/{part_id}` | BOM line form | Projects |
 | `/suppliers` | Suppliers | Suppliers |
 | `/sharing` | Import and export | Import and export |
 | `/login` | Login (only with a token, ARCHITECTURE section 7) | none |
+
+The form for a new project is not under `/projects/`, because a project named "New"
+has the slug `new`. Part, offer and attachment ids are UUIDs and collide with
+nothing. Section 4.12 lists the addresses of writes and downloads, section 4.13 the
+query parameters.
+
+**Archived records.** A page of an archived part or project contains no write except
+the restore. In the offers and BOM tables "View" takes the place of "Edit". It leads
+to the same address, which then shows the info alert and all values of the form as a
+description list, without a form or a button. The part form, the project form and the
+"new" pages of an archived record answer like a refused write (section 5.3,
+`conflict`, `archived`).
 
 ### 4.1 Dashboard
 
@@ -1205,20 +1346,16 @@ URL with one complete HTML document.
 [filter form]  Search [______________________] (Search)     → GET /parts, without htmx
 [stats]        Parts 128   Out of stock 9   Active projects 3
 [panel: Recent stock movements]            link: All movements
-  [table]  Part | Change | Reason | Project° | By° | When
+  [table]  Part | Change | Reason | When | Project | By
 [panel: Active projects]                   link: All projects
   [table]  Project | Updated
 ```
-
-`°` marks an optional column (`cell-optional`) in all wireframes; the link in a
-row then leads to the value.
 
 - **Primary:** the search field. There is no primary button.
 - **Operations:** `store_info` (number of parts), `part_search` (`in_stock` false,
   its `total`), `project_list` (first 10 active projects and `total`), `stock_log`
   (10 newest).
-- **Narrow:** the stats wrap; part, change, reason and when remain, and project and
-  updated.
+- **Narrow:** the stats wrap; the tables keep their columns and scroll.
 - **Review of agents' work:** the "By" column shows the actor of each movement, so
   initial stock, purchases and uses that agents recorded are visible here. No
   operation lists recently added parts, so the dashboard does not claim to.
@@ -1242,13 +1379,15 @@ row then leads to the value.
   [pagination]
 ```
 
+`°` marks an optional column (`cell-optional`). No other page has one.
+
 - **Primary:** the search field; "Add part" is the primary button.
 - **Stock column:** quantity with unit; when it is 0, the badge "Out of stock"
   instead. A badge "Archived" follows the name of an archived part.
 - **Best price column:** one line per currency, amount and code.
-- **Stock filter:** Any, In stock, Out of stock. **Parameter filter:** one key of
-  the catalog; "From" and "To" take electronics notation. A range without a key is
-  an error on the "Parameter" field.
+- **Stock filter:** "Any stock", "In stock", "Out of stock". **Parameter
+  filter:** one key of the catalog; "From" and "To" take electronics notation. A
+  range without a key is an error on the "Parameter" field.
 - SKU and MPN need no field, because the free text covers them.
 - **Empty:** section 3.21; without any part and without a filter: "The inventory is
   empty. Add a part or import a .buhin file."
@@ -1260,7 +1399,7 @@ row then leads to the value.
 
 ```
 [breadcrumbs]  Parts / 10k 0805 1% resistor
-[page header]  10k 0805 1% resistor  [Archived]    (Edit part) (Download .buhin file) (Archive part)
+[page header]  10k 0805 1% resistor  [Archived]    (Edit part) (Download .buhin file) (Archive part | Restore part)
 [split]
   main                                        aside
   [panel: Stock]        (Change stock)        [panel: Change stock]
@@ -1273,39 +1412,43 @@ row then leads to the value.
   [panel: Notes]                                [attachment list]
     [recorded text]                             Kind [v]  File [choose]  Notes [__]  (Add file)
 [panel: Offers]                                   (Add offer)
-  [table]  Supplier | Pack price | Unit price (calculated)° | From quantity° | SKU° | Checked° | Actions
+  [table]  Supplier | From quantity | Pack price | Unit price (calculated) | SKU | Checked | Actions
 [panel: Stock movements]                          link: All movements of this part
-  [table]  When | Change | Reason | On hand after | Project° | By° | Note°
+  [table]  When | Change | Reason | On hand after | Project | By | Note
 ```
 
 - **Primary:** what is it, how many, where. "Record change" is the primary button.
 - **Specifications** holds category, manufacturer, MPN, package, tags,
-  description, then the parameters. Extra data is a code block below the notes,
+  description, then the parameters. **Dimensions** includes the mounting holes and
+  the notes on dimensions. Extra data is a code block below the notes,
   with the panel title "Extra data".
-- **Change stock** is one form. "What happened" selects the operation:
+- **Change stock** is one form. "What happened" (`change`, first option "Choose what
+  happened") selects the operation:
 
-  | Option | Operation and reason |
-  |---|---|
-  | Bought | `stock_add`, `purchase` |
-  | Came back from a project | `stock_add`, `return` |
-  | Used in a project | `stock_remove`, `use` |
-  | Broken | `stock_remove`, `broken` |
-  | Lost | `stock_remove`, `lost` |
-  | Counted | `stock_set` with the counted quantity |
+  | Option | Value | Operation and reason |
+  |---|---|---|
+  | Bought | `purchase` | `stock_add`, `purchase` |
+  | Came back from a project | `return` | `stock_add`, `return` |
+  | Used in a project | `use` | `stock_remove`, `use` |
+  | Broken | `broken` | `stock_remove`, `broken` |
+  | Lost | `lost` | `stock_remove`, `lost` |
+  | Counted | `count` | `stock_set` with the counted quantity |
 
   The hint of "Quantity" is "For a count, enter the number you counted." The hint
   of "Project" is "Needed when the part was used in or came back from a project."
   The reason `adjust` is not offered separately; a count records it.
 - **Offers:** one row per price break; the supplier cell is repeated so each row
   stands alone. An offer without a price has one row with an empty price. The
-  supplier links to the listing (section 3.6) when there is one, and "Edit" leads
+  supplier links to the listing (section 3.11) when there is one, and "Edit" leads
   to the offer form. Retired offers come last, with the badge "Retired".
 - **Stock movements:** the 10 newest.
 - **Empty:** a description list, notes or extra panel without content is not
   rendered. "No offers yet. Add an offer to record a supplier and price." "No
   files yet." "No stock movements yet."
 - **Archived:** info alert "This part is archived. Restore it to change it." The
-  only write on the page is "Restore part", in the place of "Archive part".
+  only write on the page is "Restore part" (section 3.7, form with one button), in
+  the place of "Archive part". "Edit part", "Change stock" with its panel, "Add
+  offer", "Add file" and "Remove file" are not rendered; both downloads remain.
 - **Narrow:** one column in source order: stock, specifications, dimensions,
   notes, then change stock, files, offers, movements. The link-button "Change
   stock" in the header of the stock panel jumps to the form
@@ -1340,7 +1483,8 @@ row then leads to the value.
   `part_update` with `expected_revision` and only the changed fields. Saving
   leads to the part detail page.
 - **Possible duplicate:** the error summary lists the candidates as links to their
-  pages with their stock, instead of fields. Below the category field the form then
+  pages with their stock, instead of fields, and after them a link to the checkbox
+  that follows. Below the category field the form then
   shows the checkbox "This is a different component. Save it anyway."
   (`allow_duplicate`). It is never shown before.
 - **Offer form:** Supplier (required), SKU, Listing URL, Currency (required), Pack
@@ -1358,7 +1502,7 @@ row then leads to the value.
 [list region]
   [filter form]  Part (only when set, with its name)   Project [v]   (Apply)  Clear filters
   [table: Stock movements, newest first]
-    When | Part | Change | Reason | On hand after° | Project° | By° | Note°
+    When | Part | Change | Reason | On hand after | Project | By | Note
   [pagination]
 ```
 
@@ -1368,7 +1512,7 @@ row then leads to the value.
 - The part filter comes from a link on the part page and stays as a hidden input
   until "Clear filters".
 - **Empty:** "No stock movements yet." or "No movement matches. Clear the filters."
-- **Narrow:** when, part, change and reason remain. The rest is on the part page.
+- **Narrow:** no change; the table scrolls inside its region.
 - **Operations:** `stock_log`; `project_list` (select); `part_get` (name of the
   filtered part).
 
@@ -1379,13 +1523,14 @@ row then leads to the value.
                3 projects
 [list region]
   [filter form]  Status [v]  (Apply)
-  [table]  Name | Status | Currency° | Updated°
+  [table]  Name | Status | Currency | Updated
   [pagination]
 ```
 
 - **Primary:** the table; "Add project" is the primary button. On the form, the name.
-- **Narrow:** name and status remain; the form's fields take the full width.
-- **Status filter:** Active (default), Archived, All.
+- **Narrow:** the table keeps its columns; the form's fields take the full width.
+- **Status filter:** "Active" (the empty value), "Archived", "All". **Status column:**
+  the plain text "Active", or the badge "Archived".
 - **Empty:** "No projects yet. Add a project to plan its parts."
 - **Project form:** Name (required), Slug (hint: "Used in links and commands. Left
   empty, it is made from the name."), Costing currency, Description. Primary "Save
@@ -1397,14 +1542,15 @@ row then leads to the value.
 
 ```
 [breadcrumbs]  Projects / Desk lamp
-[page header]  Desk lamp  [Archived]      (Add BOM line: primary) (Edit project) (Archive project)
+[page header]  Desk lamp  [Archived]      (Add BOM line: primary) (Edit project) (Archive project | Restore project)
                12 lines, 2 short, 1 without a price
 [recorded text: description]
 [panel: Bill of materials]
   [list region]
     [filter form]  Builds [1]  Currency [__]  (Apply)
-    [description list: totals]  Parts cost 14.20 USD   To buy 3.10 USD, 2.40 EUR
-    [table]  Part | Required | On hand | Short | References° | Allocated° | Offer° | Unit price° | Line cost° | Buy° | Buy cost° | Actions
+    [description list: totals]  Parts cost 14.2 USD   To buy 3.1 USD, 2.4 EUR
+    [sentence per warning]
+    [table]  Part | Required | On hand | Short | References | Allocated | Offer | Unit price | Line cost | Buy | Buy cost | Actions
     [actions]  (Download CSV) (Download Markdown) (Download JSON)
 [panel: Take parts from stock]
   Builds [1]   [ ] Take what is available when stock is short   (Take from stock)
@@ -1417,6 +1563,10 @@ row then leads to the value.
   complete on one page.
 - **Short:** quantity plus the badge "Short"; empty when nothing is missing. An
   unpriced line has the badge "No price" in the "Unit price" cell.
+- **Warnings:** each entry of `warnings` from `bom_get`, for example that a pinned
+  offer is retired and was ignored, is a sentence "Warning: " followed by the entry
+  as recorded text. They are between the totals and the table, inside the list
+  region, so they change with it. `?notice=` still shows its alert at the top.
 - **Totals:** one amount per currency, separated by commas, never added up.
 - The download links carry the current builds and currency, so they are inside the
   list region and change with it.
@@ -1429,9 +1579,11 @@ row then leads to the value.
   `/projects/{slug}/bom/new`; it lists the first 50 matches in the select.
 - **Empty:** "This project has no parts yet. Add a BOM line." replaces the content
   of the BOM panel; the "Take parts from stock" panel is then not rendered.
-- **Archived:** info alert and "Restore project" as in section 4.3; no writes.
-- **Narrow:** part, required, on hand, short and actions remain. All other values
-  are on the BOM line page.
+- **Archived:** info alert and "Restore project" as in section 4.3. "Add BOM line",
+  "Edit project" and the panel "Take parts from stock" are not rendered; the filter
+  form and the downloads remain.
+- **Narrow:** the table keeps its columns and scrolls. Part, required, on hand and
+  short come first for this reason.
 - **Operations:** `project_get`, `bom_get`, `bom_export`, `bom_set_lines`,
   `bom_remove_lines`, `bom_allocate`, `project_update`, and `part_search` and
   `part_get` for the line form.
@@ -1446,7 +1598,7 @@ row then leads to the value.
   [pagination]
 ```
 
-- **Primary:** the table. "Show parts" links to `/parts?supplier=…`. The supplier
+- **Primary:** the table. "Show parts" links to `/parts?supplier=<name>`. The supplier
   name in the first cell is plain recorded text, because there is no supplier page.
 - A supplier is created by its first offer and cannot be edited; the page says so
   in one sentence below the header.
@@ -1500,11 +1652,74 @@ compute it: the operation is changed first.
 
 | Operation | Needed |
 |---|---|
-| `part_search` | Filters for supplier, tag, one parameter range, stock state and "include archived"; a stable order when there is no text; `limit`, `offset`, `total` |
+| `part_search` | Filters for supplier (by name), tag, one parameter range, stock state and "include archived"; a stable order when there is no text; `limit`, `offset`, `total` |
 | `stock_log` | Newest first; the part's name and the project's slug in each row, because `Movement` holds only ids; `limit`, `offset`, `total` |
 | `project_list` | Filter by status; `total` |
 | `project_get` | The part's name in each allocation |
-| `bom_get` | The part's name in each line |
+| `bom_get` | The part's name in each line; the same order of lines on every call |
+
+### 4.12 Addresses of writes and downloads
+
+These are all addresses besides the pages above and the three files under
+`/static/`. "The form again" in section 5.3 means the page that contains the form.
+The last column is the target of the redirect after a success, with its notice
+code; section 5.3 says when a result page comes instead.
+
+| Method and URL | Operation | After success |
+|---|---|---|
+| `POST /parts` | `part_create` | `/parts/{id}`, `saved` |
+| `POST /parts/{id}` | `part_update` | `/parts/{id}`, `saved` |
+| `POST /parts/{id}/archive`, `POST /parts/{id}/restore` | `part_archive` | `/parts/{id}`, `archived` or `restored` |
+| `POST /parts/{id}/stock` | `stock_add`, `stock_remove`, `stock_set` | `/parts/{id}`, `stock-recorded` or `stock-unchanged` |
+| `POST /parts/{id}/attachments` | `attachment_add` | `/parts/{id}`, `saved` |
+| `POST /parts/{id}/attachments/{attachment_id}/remove` | `attachment_remove` | `/parts/{id}`, `removed` |
+| `POST /parts/{id}/offers`, `POST /parts/{id}/offers/{offer_id}` | `offer_set` | `/parts/{id}`, `saved` |
+| `POST /parts/{id}/offers/{offer_id}/remove` | `offer_remove` | `/parts/{id}`, `removed` or `retired` |
+| `POST /projects` | `project_create` | `/projects/{slug}`, `saved` |
+| `POST /projects/{slug}` | `project_update` | `/projects/{slug}`, `saved` |
+| `POST /projects/{slug}/archive`, `POST /projects/{slug}/restore` | `project_update` | `/projects/{slug}`, `archived` or `restored` |
+| `POST /projects/{slug}/bom`, `POST /projects/{slug}/bom/{part_id}` | `bom_set_lines` | `/projects/{slug}`, `saved` |
+| `POST /projects/{slug}/bom/{part_id}/remove` | `bom_remove_lines` | `/projects/{slug}`, `removed` |
+| `POST /projects/{slug}/take` | `bom_allocate` | `/projects/{slug}`, `allocated` |
+| `POST /sharing/import` | `package_import` | Always a result page |
+| `POST /sharing/check` | `package_inspect` | Always a result page |
+| `POST /login` | None | `/`, no notice |
+| `GET /parts/{id}/attachments/{attachment_id}` | `attachment_export` | The file |
+| `GET /parts/{id}/package` | `package_export` with this part | The `.buhin` file |
+| `GET /projects/{slug}/bom/export` | `bom_export` | The file, in the `format` of section 4.13 |
+| `GET /sharing/export` | `package_export` | The `.buhin` file |
+
+A project is changed under its old slug and the redirect uses the new one.
+
+### 4.13 Query parameters
+
+Every parameter is optional, and an empty value is the same as none. A name that is
+not listed for the page is ignored.
+
+| URL | Name | Value |
+|---|---|---|
+| `/parts` | `query` | Free text |
+| | `category` | A category id |
+| | `in_stock` | Empty: any stock. `true`: in stock. `false`: out of stock |
+| | `supplier` | The name of a supplier |
+| | `tag` | One tag |
+| | `param` | A parameter key |
+| | `min`, `max` | The range of `param`, in electronics notation |
+| | `archived` | `true`: archived parts are included |
+| `/stock` | `part` | A part id |
+| | `project` | A project slug |
+| `/projects` | `status` | Empty: active. `archived`: archived. `all`: both |
+| `/parts`, `/stock`, `/projects`, `/suppliers` | `page` | A number from 1 (section 3.13) |
+| `/projects/{slug}` | `sort` | `part`, `required`, `on_hand`, `short` or `allocated` |
+| | `dir` | `asc` (also when empty) or `desc` |
+| `/projects/{slug}`, `/projects/{slug}/bom/export` | `builds` | A whole number from 1; empty: 1 |
+| | `currency` | A currency code; empty: chosen by the costing rule |
+| `/projects/{slug}/bom/export` | `format` | `csv`, `markdown` or `json` |
+| `/projects/{slug}/bom/new` | `query` | Free text that finds the part to add |
+| `/sharing/export` | `parts` | `all` (also when empty) or `project` |
+| | `project` | A project slug, needed with `parts=project` |
+| | `include_stock` | `true`: stock and location are included |
+| Every redirect target of section 4.12 | `notice` | A code of section 5.3 |
 
 ## 5. Interaction rules
 
@@ -1517,8 +1732,7 @@ compute it: the operation is changed first.
    each invalid control has its message, and every entered value is still there
    except files and the login token.
 3. All errors that the page can find are shown at once. An operation reports its
-   first error only; that one is placed by `details.field`. An error whose field
-   has no control on the page is shown in the summary without a link.
+   first error only; that one is placed by `details.field` as section 3.7 says.
 4. The first submit button in the source is the primary one, because Enter
    activates it.
 
@@ -1534,7 +1748,7 @@ Because of the key, submitting twice has the effect of submitting once.
 
 ### 5.3 Feedback after a write
 
-- **Success:** status 303 to the page of the changed record with `?notice=<code>`.
+- **Success:** status 303 to the target of section 4.12 with `?notice=<code>`.
   The page shows the success alert for the code. The URL never carries message
   text; an unknown code shows nothing.
 
@@ -1578,7 +1792,7 @@ Because of the key, submitting twice has the effect of submitting once.
 | `conflict`, `archived` | 409 | The record's page with "Error: this part is archived. Restore it to change it." |
 | `conflict`, `return_exceeds_use` | 409 | The form again: error at "Quantity" |
 | `conflict`, `file_exists` | 500 | Error page; the web view never exports onto an existing file |
-| `revision_conflict` | 409 | The form again with the entered values, the current `expected_revision`, and at each field that differs "Now stored: …". Saving again replaces the stored value |
+| `revision_conflict` | 409 | The form again with the entered values, the current `expected_revision`, and "Now stored: …" at each field that differs (section 3.7). "Error: this record was changed while the form was open, and nothing was saved. Compare the fields below. Saving again replaces the stored values." |
 | `idempotency_conflict` | 409 | "Error: this form was already saved with other values. Open the record to see it." with the link |
 | `insufficient_stock` | 409 | The form again: error at "Quantity" with the stock on hand; for a BOM, one summary line per short part |
 | `not_found` | 404 | Error page |
@@ -1598,9 +1812,10 @@ The confirmation dialog is used for exactly these actions:
 | Remove line | `bom_remove_lines` | No; stock already taken stays with the project |
 | Remove file | `attachment_remove` | No |
 
-All other writes run at once. Stock changes are not confirmed, because the ledger
-records them and an opposite change or a count corrects them. Restoring needs no
-dialog. An import that replaces needs the explicit radio of section 3.8.
+All other writes run at once. Stock changes are not confirmed, because the
+ledger records them and an opposite change or a count corrects them. Restoring
+needs no dialog (section 3.7, form with one button). An import that replaces
+needs the explicit radio of section 3.8.
 
 ### 5.5 htmx
 
@@ -1643,8 +1858,8 @@ htmx 2.0.11 is the only script. It is stored in the repository and served from
 
 ### 5.7 Lists
 
-- Filters, sort order and page are query parameters: `query`, one name per filter,
-  `sort`, `dir` (`asc` or `desc`), `page`. Copying the URL copies the view.
+- Filters, sort order and page are the query parameters of section 4.13. Copying the
+  URL copies the view.
 - An invalid filter value is an `invalid_input` error at its field; the list is
   not shown until it is corrected. An unknown `sort` or `dir` is ignored.
 
@@ -1714,7 +1929,7 @@ motion input, dragging and flashing do not apply, because nothing here uses them
 | 1.3.5 Identify input purpose | The login token has `autocomplete="current-password"`; no other field asks for data about the user |
 | 1.4.1 Use of colour | Badges, errors, sort order and the current entry are also words, weight or a border |
 | 1.4.3, 1.4.11 Contrast | Only the pairs of section 2.4 are used |
-| 1.4.4, 1.4.10 Resize and reflow | Works at 200 % text size and at 320 CSS pixels; only tables and code blocks scroll sideways, inside their region |
+| 1.4.4, 1.4.10 Resize and reflow | Works at 200 % text size and at 320 CSS pixels; only tables and code blocks scroll sideways, inside their region. Only the parts list hides columns, and the part page shows their values |
 | 1.4.12 Text spacing | No fixed heights around text: controls, rows and badges have minimum heights |
 | 1.4.13 Content on hover or focus | There is none |
 | 2.1.1, 2.1.2 Keyboard | Everything works with the keyboard; no trap |
@@ -1726,7 +1941,7 @@ motion input, dragging and flashing do not apply, because nothing here uses them
 | 2.4.6 Headings and labels | They name their content |
 | 2.4.7, 2.4.11 Focus visible, not obscured | Section 2.9; nothing is sticky or fixed |
 | 2.5.3 Label in name | The visible label starts the accessible name |
-| 2.5.8 Target size | Buttons and controls are at least 24 by 24 CSS pixels, and 44 high below 48rem. Links in table rows have rows of at least 28 pixels around them, so targets do not crowd |
+| 2.5.8 Target size | Buttons and controls are at least 24 by 24 CSS pixels, and 44 high below 48rem. Links in table rows have rows of at least 28 pixels around them, so targets do not crowd. Links in the list of an alert are smaller than 24 pixels and meet the spacing exception: the gap of section 3.20 puts their centres at least 24 pixels apart |
 | 3.1.1 Language of page | `lang="en"`; stored text has no known language and is not marked |
 | 3.2.1, 3.2.2 On focus, on input | Nothing happens until a button or link is activated |
 | 3.2.3, 3.2.4 Consistency | One shell, one component per purpose, one name per thing |
@@ -1744,7 +1959,8 @@ motion input, dragging and flashing do not apply, because nothing here uses them
 
 The test reads the source files under `crates/buhin-web/src/` and renders every
 page of section 4 against a temporary home in these situations, where they apply:
-empty, with data, with an archived record, with a form error, and with hostile
+empty, with data, with an archived record, with a form error, after a revision
+conflict, with a retired pinned offer, with a project named "New", and with hostile
 text (every free text field holds `<b title="x">&'`).
 
 **Source files**
@@ -1776,7 +1992,11 @@ text (every free text field holds `<b title="x">&'`).
   literal with `<` directly followed by a letter, `/` or `!`. Test code is exempt.
   Pages therefore cannot write an element or a `class`; they call component
   functions and pass their results to `stack` or `split`.
-- S9. Inside `ui/`, `PreEscaped` occurs nowhere; the document type comes from
+- S9. `ui/components.css` contains `margin: auto` in the rule for `.dialog`,
+  `min-width: var(--size-cell-min)` in a rule for row headers of `.table`, a `gap`
+  in the rules for `.page` and for the list of `.alert`, and `overflow-wrap:
+  break-word` in a rule for the cells of `.table`.
+- S10. Inside `ui/`, `PreEscaped` occurs nowhere; the document type comes from
   `maud::DOCTYPE`.
 
 **Rendered pages**
@@ -1829,6 +2049,19 @@ text (every free text field holds `<b title="x">&'`).
 - P20. The page has at most one element with the class `button-primary` and at
   most one with the class `alert`. `button-danger` occurs only inside a
   `<dialog>`.
+- P21. Every form with a control, meaning an `input` other than hidden, a `select` or
+  a `textarea`, has an id that is a prefix of section 3.7 plus `-form`. The id of
+  each control is that prefix, `-` and its
+  `name`, for a radio followed by `-` and its `value`.
+- P22. Every `action` and `formaction` with its method, and the path of every `href`
+  that starts with `/`, is in the tables of sections 4, 4.12 or under `/static/`.
+  Every query parameter in an `href`, and every `name` in a GET form, is listed for
+  its URL in section 4.13.
+- P23. `cell-optional` occurs only on `/parts`.
+- P24. Every element with the class `field-error` is named by the
+  `aria-describedby` of a control with `aria-invalid="true"` or of a `<fieldset
+  class="choices">`; for the latter the alert links to its first radio.
+- P25. A page of an archived record has no POST form except the one to `/restore`.
 
 The response of every page has the Content-Security-Policy of ARCHITECTURE
 section 7.
@@ -1837,7 +2070,7 @@ section 7.
 
 `actions`, `alert`, `alert-danger`, `alert-info`, `alert-success`, `alert-title`,
 `alert-warning`, `attachment-list`, `attachment-meta`, `attachment-preview`,
-`badge`, `badge-danger`, `badge-success`, `badge-warning`, `breadcrumbs`,
+`badge`, `badge-danger`, `badge-warning`, `breadcrumbs`,
 `button`, `button-danger`, `button-primary`, `button-small`, `cell-actions`,
 `cell-number`, `cell-optional`, `choice`, `choices`, `code-block`,
 `description-list`, `dialog`, `disclosure`, `empty-state`, `field`,
