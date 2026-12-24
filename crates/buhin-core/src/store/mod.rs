@@ -18,6 +18,7 @@ pub(crate) mod blobs;
 pub(crate) mod check;
 pub(crate) mod idempotency;
 pub(crate) mod ledger;
+pub(crate) mod offers;
 pub(crate) mod parts;
 pub(crate) mod projects;
 pub(crate) mod search;
