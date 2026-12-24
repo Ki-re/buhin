@@ -1,4 +1,5 @@
 use buhin_core::error::{ConflictReason, StoreReason};
+use buhin_core::validate;
 use serde_json::{Value, json};
 
 use super::*;
@@ -132,6 +133,20 @@ fn an_error_is_shown_at_the_control_that_supplied_the_value() {
         assert_eq!(links[0].0, href);
         assert!(links[0].1.ends_with(&format!(": {shown}")), "{links:?}");
     }
+}
+
+#[test]
+fn a_message_at_a_control_does_not_name_the_path_of_the_input() {
+    for field in ["quantity", "patch.quantity", "lines[0].quantity"] {
+        let error = validate::quantity(field, 0).unwrap_err();
+        let shown = problem("/parts", error, &FORM);
+        let expected = "this value must be from 1 to 1000000000.";
+        assert_eq!(error_at(&shown, "quantity"), expected, "{field}");
+    }
+    // Without a control the path is all that says which value it is.
+    let error = validate::quantity("other", 0).unwrap_err();
+    let shown = problem("/parts", error, &FORM);
+    assert!(text(&shown.alert, "li").starts_with("`other` must"));
 }
 
 #[test]
@@ -434,6 +449,17 @@ fn a_shortage_names_the_stock_or_the_parts() {
         "Error: there is not enough stock, and nothing was taken."
     );
     assert_eq!(text(&bom.alert, "li"), "“Resistor”: 2\u{a0}pcs short");
+
+    // An error that names its parts needs nothing from the page.
+    let named = Error::insufficient_stock(json!([
+        { "part_id": PART, "name": "Wire", "stock_unit": "m", "on_hand": 4, "shortage": 2 }
+    ]));
+    let none = FormPlace {
+        not_done: "nothing was taken",
+        ..FormPlace::default()
+    };
+    let named = problem("/projects/lamp/take", named, &none);
+    assert_eq!(text(&named.alert, "li"), "“Wire”: 2\u{a0}m short");
 }
 
 #[test]
