@@ -311,7 +311,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2) |
 | Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock`. `net_use(tx, project, part)` — what a project has used of a part minus what it returned |
 | Project lookup | `store/projects.rs` | `resolve_project(tx, id or slug)` — every operation that accepts a project uses it |
-| Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). The query builder for `part_search`: one subquery per whitespace-separated term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. Repeated terms count once. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq` |
+| Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). The query builder for `part_search`: one subquery per whitespace-separated term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. Terms that differ only in letter case are one term. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq` |
 | Part loading | `store/parts.rs` | `load_part`, `load_summary`, duplicate lookup by hard and soft keys — one implementation, used by every group |
 | Idempotency | `store/idempotency.rs` | Applied by the registry to every mutating operation; operations never implement it themselves |
 | `Op`, `Tx`, `Env`, `Registry` | `op.rs` | Section 5 |
@@ -615,7 +615,8 @@ Rules for both:
   stay under 2 000 characters.
 - The actor defaults to the client's name when the client gives one: from
   `initialize` in the legacy form, from the request's
-  `_meta["io.modelcontextprotocol/clientInfo"]` in the modern form.
+  `_meta["io.modelcontextprotocol/clientInfo"]` in the modern form. A name that
+  breaks the `actor` limit is ignored.
 
 The implementer checks every method name and field against the published
 specification, pins the revisions as constants with a link to it, and writes
