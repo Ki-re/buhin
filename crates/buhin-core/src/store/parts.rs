@@ -178,7 +178,9 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Part> {
 fn load_params(tx: &Tx<'_>, part: PartId) -> Result<BTreeMap<String, ParamValue>> {
     let params = tx
         .conn()
-        .prepare_cached("SELECT key, text, num, unit FROM part_params WHERE part_id = ?1")?
+        .prepare_cached(
+            "SELECT key, text, num, nullif(unit, '') FROM part_params WHERE part_id = ?1",
+        )?
         .query_map([part], |row| {
             let value = ParamValue {
                 text: row.get(1)?,
@@ -419,6 +421,13 @@ mod tests {
             let id = add_part(tx, "10k");
             add_param(tx, id, "resistance", "10 kΩ", Some(1e4));
             add_param(tx, id, "color", "blue", None);
+            tx.conn()
+                .execute(
+                    "INSERT INTO part_params (part_id, key, text, num, unit)
+                     VALUES (?1, 'channels', '5', 5.0, '')",
+                    [id],
+                )
+                .unwrap();
 
             let later = add_offer(tx, id, "LCSC", "C1");
             set_offer(
@@ -460,6 +469,7 @@ mod tests {
             assert_eq!(
                 json!(part.params),
                 json!({
+                    "channels": {"text": "5", "num": 5.0},
                     "color": {"text": "blue"},
                     "resistance": {"text": "10 kΩ", "num": 10000.0, "unit": "Ω"},
                 })
@@ -496,7 +506,7 @@ mod tests {
                 json!({
                     "id": id, "name": "10k", "category": "other", "stock_unit": "pcs",
                     "on_hand": 6, "archived": false,
-                    "params": {"color": "blue", "resistance": "10 kΩ"},
+                    "params": {"channels": "5", "color": "blue", "resistance": "10 kΩ"},
                     "best_prices": [
                         {"unit_price": "0.333333", "currency": "USD", "supplier": "LCSC"},
                     ],
