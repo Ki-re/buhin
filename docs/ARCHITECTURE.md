@@ -299,7 +299,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | `Error`, `ErrorCode`, `Result` | `error.rs` | Stable codes (section 6); `message`, `hint`, `details`, `retryable` |
 | Typed ids | `id.rs` | `PartId`, `OfferId`, `SupplierId`, `ProjectId`, `AttachmentId`, `MovementId`; UUIDv7; a malformed id is `invalid_input` |
 | `Timestamp` | `time.rs` | RFC 3339 UTC, millisecond precision; supplied by the transaction, never read from the clock inside an operation |
-| `Money`, `Currency` | `money.rs` | `i64` micro-units; decimal string in JSON; a JSON number is accepted through its shortest decimal text; more than six fractional digits or overflow is `invalid_input`; checked arithmetic; half-up rounding helper for derived values |
+| `Money`, `Currency` | `money.rs` | `i64` micro-units; decimal string in JSON; a JSON number is accepted through its shortest decimal text; more than six fractional digits or overflow is `invalid_input`; checked arithmetic; half-up rounding helper for derived values; every amount, given or computed, stays within the amount limit: arithmetic whose result exceeds it is an error, so any amount that was written can be read back |
 | `Quantity` | `units.rs` | Parse and format electronics notation to SI. The SI value is built from one decimal conversion of mantissa digits and exponent (never by multiplying floats), so equal quantities are equal numbers; the canonical text re-parses to the same number; total, never panics |
 | Catalog, `UnitKind` | `catalog.rs` | SPEC Appendix A and B as static data: categories with identity parameter, stock units, parameter keys with kind and aliases |
 | Normalization | `normalize.rs` | The only place keys are computed (table below) |
@@ -357,9 +357,9 @@ no database) and `bom/` (costing and rendering, no database).
 | `package_key` (not stored) | Uppercase; whitespace, `-` and `_` removed (`SOT-23` = `SOT23`) |
 | `offer_key` | `s:` + `sku_key` when the offer has a SKU; else `u:` + `url_key` when it has a URL; else `''`. Unique per part and supplier: it is what makes `offer_set` and import update a listing instead of adding it twice |
 | Placeholders | `-`, `?`, `n/a`, `na`, `none`, `unknown`, `generic`, in any letter case |
-| `url_key` | Host lowercased without a leading `www.` or `m.`; then the path without a trailing `/`; then the query parameters named `id`, `pid`, `item`, `itemid`, `item_id`, `product`, `productid`, `product_id`, `sku`, `p`, `v` or `variant`, sorted by name. Scheme, all other parameters and the fragment are dropped |
+| `url_key` | Host lowercased, a port kept; every leading `www.` or `m.` label is dropped while a dot remains in the host (`m.com` stays); then the path without trailing slashes; then the query parameters named `id`, `pid`, `item`, `itemid`, `item_id`, `product`, `productid`, `product_id`, `sku`, `p`, `v` or `variant`, matched in any letter case, written in lowercase and sorted by name; values keep their case. Scheme, all other parameters and the fragment are dropped |
 | `slug` | Lowercase ASCII letters and digits; every other run becomes `-`; trimmed of `-`; at most 64 characters; empty becomes `project` |
-| `safe_filename` | Keep the text after the last `/` or `\`. Remove control and format characters (Unicode Cc, Cf). Replace `< > : " \| ? *` with `_`. Trim leading and trailing spaces and dots. If the text before the first dot is `CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9` or `LPT0`–`LPT9` in any letter case, prefix `_`. Cut to 120 UTF-8 bytes keeping the extension. An empty result becomes `file` |
+| `safe_filename` | Keep the text after the last `/` or `\`. Remove control and format characters (Unicode Cc, Cf). Replace `< > : " \| ? *` with `_`. Trim leading and trailing spaces and dots. If the text before the first dot is `CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, or `COM` or `LPT` followed by a superscript `¹`, `²` or `³`, in any letter case, prefix `_`. Cut to 120 UTF-8 bytes, keeping the extension when it is at most 32 bytes including its dot, and apply the device-name check again after the cut. An empty result becomes `file` |
 
 ### Limits
 
@@ -368,17 +368,18 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 
 | Field | Limit |
 |---|---|
-| `name`, `manufacturer`, `mpn`, `package`, `location`, `sku`, supplier name, `media_type`, `actor`, package `author` and `generator` | 200 characters (`name` at least 1), single line: no control characters |
+| `name`, `manufacturer`, `mpn`, `package`, `location`, `sku`, supplier name, `media_type`, `actor`, package `author` and `generator` | 200 characters (`name` at least 1 and not blank), single line: no control characters |
 | `description`, `notes`, `refs`, movement `note`, package `description` | 10 000 characters |
 | `mounting_holes` | 200 entries |
 | `tags` | 50 tags of at most 50 characters |
 | Parameters | 100 per part; key `[a-z][a-z0-9_]{0,63}`; text 200 characters |
 | `extra` | 64 KiB serialized |
-| URL | 2 000 characters, `http` or `https`, no user information |
+| URL | 2 000 characters, `http` or `https`, no user information; no white space, control characters or backslashes; a host; a numeric port if any |
 | Offers per part, price breaks per offer, attachments per part | 100, 50, 200 |
 | Any quantity | 1 to 1 000 000 000 (`stock_set`, `initial_stock` and a manifest's `stock.on_hand` from 0) |
 | Any amount | 0 to 1 000 000 000 currency units |
 | `idempotency_key` | 1 to 128 printable ASCII characters |
+| `sha256` | 64 lowercase hexadecimal characters |
 | `part_search` `query` | 500 characters and 20 distinct terms |
 | Attachment file | 256 MiB |
 
