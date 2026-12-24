@@ -4,10 +4,11 @@
 mod common;
 
 use buhin_core::Buhin;
+use buhin_core::op::CallMeta;
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use serde_json::{Value, json};
 
-use common::{add_part, add_project, call, fails, number, on_hand, rejects, sql};
+use common::{add_part, add_project, call, fails, keyed, number, on_hand, rejects, sql};
 
 const UNKNOWN: &str = "0193f1c0-0000-7000-8000-000000000001";
 const OFFER: &str = "0193f1c0-0000-7000-8000-00000000000a";
@@ -220,6 +221,98 @@ fn stock_remove_rejects_what_the_ledger_cannot_hold() {
     assert_store_consistent(home.home());
 }
 
+#[test]
+fn a_count_records_the_difference() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "a", 0);
+    let mut stock = 0;
+    let mut movements = 0;
+    for count in [0, 12, 5, 5, 0, 0, 1_000_000_000] {
+        let input = json!({"part_id": part, "quantity": count, "note": "shelf"});
+        let output = call(&buhin, "stock_set", input).unwrap();
+        let mut expected = json!({"on_hand": count, "changed": count != stock});
+        if count != stock {
+            movements += 1;
+            let movement = &output["movement"];
+            expected["movement"] = json!({
+                "seq": movements, "id": movement["id"], "part_id": part, "quantity": count - stock,
+                "reason": "adjust", "balance_after": count, "note": "shelf", "actor": "tester",
+                "created_at": movement["created_at"],
+            });
+        }
+        assert_eq!(output, expected);
+        stock = count;
+        assert_eq!(on_hand(&buhin, &part), stock);
+        let rows = number(&home, "SELECT count(*) FROM stock_movements");
+        assert_eq!(rows, movements);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn a_count_is_replayed() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "a", 5);
+    let set = |quantity: i64, key: &str| {
+        let input = json!({"part_id": part, "quantity": quantity});
+        buhin.call("stock_set", input, &keyed(key))
+    };
+    // The first count changes something, the second does not.
+    for key in ["k1", "k2"] {
+        let mut first = set(7, key).unwrap();
+        assert_eq!(first.get("replayed"), None);
+        assert_eq!(first["changed"], key == "k1");
+        let input = json!({"part_id": part, "quantity": 1, "reason": "lost"});
+        call(&buhin, "stock_remove", input).unwrap();
+        first["replayed"] = json!(true);
+        assert_eq!(set(7, key).unwrap(), first);
+        assert_eq!(on_hand(&buhin, &part), 6);
+        let error = set(8, key).unwrap_err();
+        assert_eq!(error.code().as_str(), "idempotency_conflict");
+        assert_eq!(on_hand(&buhin, &part), 6);
+        set(7, &format!("{key} again")).unwrap();
+    }
+    let input = json!({"part_id": part, "quantity": 1});
+    let error = buhin
+        .call("stock_set", input, &CallMeta::default())
+        .unwrap_err();
+    assert_eq!(error.code().as_str(), "idempotency_key_required");
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn stock_set_rejects_what_it_cannot_record() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "a", 5);
+    // A count that equals the stock is checked like any other.
+    for quantity in [5, 6] {
+        let valid = json!({"part_id": part, "quantity": quantity});
+        for (field, more) in [
+            ("quantity", json!({"quantity": -1})),
+            ("quantity", json!({"quantity": 1_000_000_001})),
+            ("quantity", json!({"quantity": 1.5})),
+            ("note", json!({"note": "a".repeat(10_001)})),
+            ("part_id", json!({"part_id": "1"})),
+            ("reason", json!({"reason": "adjust"})),
+        ] {
+            rejects(&buhin, "stock_set", with(&valid, more), field);
+        }
+        let input = with(&valid, json!({"part_id": UNKNOWN}));
+        let error = fails(&buhin, "stock_set", input, "not_found");
+        assert_eq!(error.details()["kind"], "part");
+        sql(&home, "UPDATE parts SET archived_at = created_at");
+        let error = fails(&buhin, "stock_set", valid, "conflict");
+        assert_eq!(error.details()["reason"], "archived");
+        sql(&home, "UPDATE parts SET archived_at = NULL");
+    }
+    assert_eq!(on_hand(&buhin, &part), 5);
+    assert_eq!(number(&home, "SELECT count(*) FROM stock_movements"), 1);
+    assert_store_consistent(home.home());
+}
+
 /// A page of the ledger, which has to be readable.
 #[track_caller]
 fn log(buhin: &Buhin, input: Value) -> Value {
@@ -365,6 +458,8 @@ fn the_log_rejects_bad_filters() {
     let home = TestHome::new();
     let buhin = home.open();
     for (field, input) in [
+        ("limit", json!({"limit": 0})),
+        ("limit", json!({"limit": 501})),
         ("offset", json!({"offset": -1})),
         ("reason", json!({"reason": "stolen"})),
         ("part_id", json!({"part_id": "1"})),

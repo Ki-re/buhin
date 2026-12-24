@@ -176,6 +176,28 @@ fn one_of_many_equal_slugs_is_created() {
 }
 
 #[test]
+fn many_counts_leave_the_last_one() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    for round in 0..ROUNDS {
+        let part = add_part(&buhin, &format!("part {round}"), 100);
+        let results = race(&home, THREADS, |buhin, index| {
+            // Some counts are more and some are less than the stock.
+            let input = json!({"part_id": part, "quantity": 93 + index});
+            call(buhin, "stock_set", input)
+        });
+        for (index, result) in results.into_iter().enumerate() {
+            assert_eq!(result.unwrap()["on_hand"], 93 + index);
+        }
+        let stock = on_hand(&buhin, &part);
+        assert!((93..109).contains(&stock), "{stock}");
+        let ledger = format!("SELECT sum(delta) FROM stock_movements WHERE part_id = '{part}'");
+        assert_eq!(number(&home, &ledger), stock);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn one_of_many_edits_of_a_revision_wins() {
     let home = TestHome::new();
     let buhin = home.open();

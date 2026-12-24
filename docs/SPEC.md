@@ -142,7 +142,8 @@ Each requirement is verified by an automated test unless marked (manual).
 - R18. `return` cannot exceed what the project has net used of that part; it
   fails with `conflict` (`details.reason = "return_exceeds_use"`).
 - R19. `stock_set` records the difference between the counted quantity (zero or
-  more) and the stock as one `adjust` movement, or nothing when they are equal.
+  more) and the stock as one `adjust` movement, or nothing when they are equal;
+  a note is then not kept.
 - R20. These operations require an `idempotency_key`: `part_create`, `stock_add`,
   `stock_remove`, `stock_set`, `bom_allocate`.
 

@@ -173,6 +173,83 @@ impl Op for StockRemove {
     }
 }
 
+/// Sets the stock to a count.
+pub struct StockSet;
+
+/// The count.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StockSetInput {
+    /// The part.
+    pub part_id: PartId,
+    /// The number of stock units counted.
+    #[schemars(range(min = 0, max = 1_000_000_000))]
+    pub quantity: i64,
+    /// A remark for the ledger. Not kept when the count equals the stock.
+    #[serde(default)]
+    pub note: String,
+}
+
+/// What the count changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StockSetOutput {
+    /// The stock on hand now.
+    pub on_hand: i64,
+    /// Whether the count differed from the stock.
+    pub changed: bool,
+    /// The new entry of the ledger, if the count differed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub movement: Option<Movement>,
+}
+
+impl Op for StockSet {
+    const NAME: &'static str = "stock_set";
+    const DESCRIPTION: &'static str = "Set the stock of a part to what was counted. The \
+        difference is recorded as one `adjust` movement, or nothing when the count equals the \
+        stock. Use it after counting, when you know the total. When you know how many came or \
+        went and why, use `stock_add` or `stock_remove`: a count records no purchase, project or \
+        loss.";
+    const KIND: OpKind = OpKind::Write {
+        idempotency: Idempotency::Required,
+    };
+    const PATHS: Paths = Paths::None;
+    type Input = StockSetInput;
+    type Output = StockSetOutput;
+    type Prepared = ();
+
+    fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
+        validate::quantity_or_zero("quantity", input.quantity)?;
+        validate::long_text("note", &input.note)?;
+        let on_hand = ledger::writable_stock(tx, input.part_id)?;
+        let difference = input.quantity - on_hand;
+        if difference == 0 {
+            return Ok(StockSetOutput {
+                on_hand,
+                changed: false,
+                movement: None,
+            });
+        }
+        let StockChangeOutput { movement, on_hand } = post(
+            tx,
+            ledger::Movement {
+                part_id: input.part_id,
+                quantity: difference,
+                reason: MovementReason::Adjust,
+                project_id: None,
+                offer_id: None,
+                unit_cost: None,
+                currency: None,
+                note: input.note.clone(),
+            },
+        )?;
+        Ok(StockSetOutput {
+            on_hand,
+            changed: true,
+            movement: Some(movement),
+        })
+    }
+}
+
 /// Reads the ledger.
 pub struct StockLog;
 
@@ -191,7 +268,7 @@ pub struct StockLogInput {
     pub reason: Option<MovementReason>,
     /// The largest number of movements to return.
     #[serde(default = "super::default_limit")]
-    #[schemars(range(min = 1, max = 500))]
+    #[schemars(range(min = 1, max = validate::MAX_LIMIT))]
     pub limit: u32,
     /// The number of movements to skip.
     #[serde(default)]
@@ -235,6 +312,7 @@ impl Op for StockLog {
     type Prepared = ();
 
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
+        validate::limit("limit", input.limit)?;
         if let Some(part_id) = input.part_id {
             load_summary(tx, part_id)?;
         }

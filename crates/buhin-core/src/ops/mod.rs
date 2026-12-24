@@ -17,6 +17,7 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
         Operation::of::<parts::PartCreate>(),
         Operation::of::<stock::StockAdd>(),
         Operation::of::<stock::StockRemove>(),
+        Operation::of::<stock::StockSet>(),
         Operation::of::<stock::StockLog>(),
         Operation::of::<projects::ProjectCreate>(),
         Operation::of::<projects::ProjectList>(),
