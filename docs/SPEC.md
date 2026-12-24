@@ -81,6 +81,18 @@ Each requirement is verified by an automated test unless marked (manual).
   whitespace; a part matches when **any** term matches as a substring of its
   searchable text; results are ordered by the number of matched terms, then by
   relevance. Terms of one or two characters (`5V`, `M3`, `1k`) match too.
+  Without a term the order is by name, in any letter case, then by age, oldest
+  first. All filters that are given must hold. Archived parts are left out
+  unless asked for. A parameter filter is `eq`, or `min`, `max` or both with the
+  ends included; its values are read like parameter input (R3), and a part
+  without the parameter does not match. Each stored key stands for itself:
+  `supply_voltage` does not look at `supply_voltage_max`. A key that is not in
+  the dictionary is no error and finds the parts saved with it; for such a key a
+  string is compared with the text and a number with the number. Parameter texts, tags and suppliers are
+  compared in any letter case and spacing. Supplier, SKU and URL must hold for
+  one offer that is not retired; free text also finds the SKUs and suppliers of
+  retired offers, which the part still shows. An MPN or SKU that stands for
+  "unknown" (`n/a`) is `invalid_input`.
   A search result row carries enough (section 6, `PartSummary`) to decide without
   a second call.
 - R6. Parts and projects are never hard-deleted; they are archived and can be
@@ -98,6 +110,9 @@ Each requirement is verified by an automated test unless marked (manual).
   4. the same normalized name;
   5. the same category, the same value of that category's identity parameter
      (Appendix A) and the same package, when both parts state one.
+
+  Keys 2 and 3 compare the offers given to `part_create` with every offer of
+  another part, retired ones too.
 - R9. Errors for R7 and R8 return the existing parts as `PartSummary` (at most 20
   of them), and a hint. The hint of R8 states both ways forward: reuse the existing
   part's id, or resend with `allow_duplicate: true` only for a different component.
@@ -131,6 +146,8 @@ Each requirement is verified by an automated test unless marked (manual).
   `offer_id` that would give the offer the identity of another offer of the
   part, retired or not, fails with `conflict` (`details.reason = "unique_key"`); two offers
   with one identity in the input of `part_create` are `invalid_input`.
+  `part_create` takes `offers` with the fields of `offer_set` except the ids,
+  and writes them together with the part or not at all.
 - R14. Listing URLs must be `http` or `https` without user information.
 
 ### Stock
@@ -157,9 +174,17 @@ Each requirement is verified by an automated test unless marked (manual).
 - R22. A BOM line links a project to a part with a quantity, reference
   designators, an optional pinned offer (of that part) and notes. One line per
   part per project. Several lines can be set in one call, atomically.
+  A line that is set replaces the stored one as a whole: a field that is not sent
+  returns to its default, so a line without an offer loses its pin. A line equal to
+  the stored one writes nothing and does not count as changed. A retired offer is
+  accepted only when the line is already pinned to it. The line of an archived part
+  can be removed; removing lines leaves the stock the project took with it.
 - R23. The BOM view reports per line: required, allocated, on hand, shortage,
   selected offer, unit price, line cost, buy quantity and buy cost, plus all
   alternative offers; and totals per currency. The costing rule is section 7.
+  The pin is reported as stored (`pinned_offer_id`), apart from the selected offer
+  and also when it is retired. Lines are ordered by part name in any letter case,
+  then by part id.
 - R24. BOM export formats: JSON, CSV, Markdown, returned as text. CSV cells that
   start with `=`, `+`, `-`, `@`, tab or carriage return are prefixed with `'`;
   Markdown cells escape `|`, `\` and `<`, and line breaks become a space.
@@ -167,7 +192,11 @@ Each requirement is verified by an automated test unless marked (manual).
   transaction: per line `max(0, quantity × builds − allocated)` as `use`
   movements (`builds` defaults to 1; a fully allocated BOM moves nothing).
   All-or-nothing by default; with `partial: true` it moves what is available and
-  reports the shortages.
+  reports the shortages. The error and the partial result list every short part
+  alike: id, name, stock unit, requested (what the project still needed), on hand
+  and shortage. A movement names the line's pinned offer unless that is retired. An
+  archived project is refused always, an archived part when something is needed of
+  it, before any shortage is reported. An empty BOM is fully allocated.
 
 ### Attachments
 - R26. A part has zero or more attachments of kind `model3d`, `source`,

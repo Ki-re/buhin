@@ -4,7 +4,7 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::parts::load_part;
+use super::parts::{OfferKeys, load_part};
 use crate::error::{ConflictReason, Error, Result};
 use crate::id::{OfferId, PartId, SupplierId};
 use crate::money::{Currency, Money};
@@ -27,6 +27,17 @@ pub(crate) struct NewOffer {
     pub(crate) prices: Vec<NewPrice>,
     pub(crate) notes: String,
     pub(crate) checked_at: Option<Timestamp>,
+}
+
+impl NewOffer {
+    /// The keys it is stored under and compared by.
+    pub(crate) fn keys(&self) -> OfferKeys {
+        OfferKeys {
+            supplier_key: name_key(&self.supplier),
+            sku_key: self.sku.as_deref().and_then(sku_key),
+            url_key: self.url.as_deref().map(url_key),
+        }
+    }
 }
 
 /// A price break to be stored.
@@ -64,7 +75,8 @@ pub(crate) fn set_offer(
     id: Option<OfferId>,
     offer: &NewOffer,
 ) -> Result<SetOffer> {
-    let supplier = supplier_id(tx, &offer.supplier)?;
+    let keys = offer.keys();
+    let supplier = supplier_id(tx, &offer.supplier, &keys.supplier_key)?;
     let sku = offer.sku.as_deref().filter(|sku| !sku.trim().is_empty());
     let url = offer.url.as_deref();
     let ident_key = offer_key(sku, url);
@@ -99,9 +111,9 @@ pub(crate) fn set_offer(
         part,
         supplier,
         sku,
-        sku.and_then(sku_key),
+        keys.sku_key,
         url,
-        url.map(url_key),
+        keys.url_key,
         ident_key,
         offer.currency,
         offer.pack_qty,
@@ -160,12 +172,11 @@ pub(crate) fn remove_offer(tx: &Tx<'_>, id: OfferId) -> Result<RemoveOutcome> {
 }
 
 /// The supplier with this name, created when there is none. The first spelling stays.
-fn supplier_id(tx: &Tx<'_>, name: &str) -> Result<SupplierId> {
-    let key = name_key(name);
+fn supplier_id(tx: &Tx<'_>, name: &str, key: &str) -> Result<SupplierId> {
     let known = tx
         .conn()
         .prepare_cached("SELECT id FROM suppliers WHERE name_key = ?1")?
-        .query_row([&key], |row| row.get(0))
+        .query_row([key], |row| row.get(0))
         .optional()?;
     if let Some(id) = known {
         return Ok(id);
@@ -186,7 +197,7 @@ fn check_offer_count(tx: &Tx<'_>, part: PartId) -> Result<()> {
         .conn()
         .prepare_cached("SELECT count(*) FROM offers WHERE part_id = ?1")?
         .query_row([part], |row| row.get(0))?;
-    validate::offer_count("offers", usize::from(count) + 1).map_err(|error| {
+    validate::offer_count("part_id", usize::from(count) + 1).map_err(|error| {
         error.with_hint(
             "Retired offers count too. Update an offer of the part by its offer_id, or remove \
              one with offer_remove.",

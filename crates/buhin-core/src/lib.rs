@@ -30,3 +30,4 @@ pub mod validate;
 pub use buhin::Buhin;
 pub use error::{Error, ErrorCode, Result};
 pub use store::blobs::BlobStore;
+pub use store::search::hits_sql;
