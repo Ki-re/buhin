@@ -64,6 +64,9 @@ pub trait Op: 'static {
     const KIND: OpKind;
     /// Whether it takes a local path.
     const PATHS: Paths;
+    /// Whether it reaches another machine or manages which ones are reached. Such an operation is
+    /// not served over HTTP.
+    const NETWORK: bool = false;
     /// A struct with `deny_unknown_fields`.
     type Input: DeserializeOwned + Serialize + JsonSchema;
     /// A struct that can be read back from its own JSON.
@@ -71,8 +74,8 @@ pub trait Op: 'static {
     /// What `prepare` hands to `run`.
     type Prepared: Default;
 
-    /// Slow, lock-free work for a write: hash files, write blobs, read archives.
-    /// Must be idempotent. Runs before the transaction.
+    /// Slow, lock-free work: hash files, write blobs and read archives for a write, and the
+    /// network I/O of a read or a write. Must be idempotent. Runs before the transaction.
     fn prepare(_env: &Env, _input: &Self::Input) -> Result<Self::Prepared> {
         Ok(Self::Prepared::default())
     }
@@ -197,7 +200,7 @@ impl Registry {
 }
 
 /// An operation as interfaces see it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Operation {
     /// Its name.
     pub name: &'static str,
@@ -207,6 +210,8 @@ pub struct Operation {
     pub kind: OpKind,
     /// Whether it takes a local path.
     pub paths: Paths,
+    /// Whether it reaches another machine or manages which ones are reached.
+    pub network: bool,
     /// The JSON Schema of its input, with the idempotency key of a write.
     pub input_schema: Value,
     /// The JSON Schema of its output, with the replay marker of a write.
@@ -242,6 +247,7 @@ impl Operation {
             description: O::DESCRIPTION,
             kind: O::KIND,
             paths: O::PATHS,
+            network: O::NETWORK,
             input_schema,
             output_schema,
             call: call::<O>,
@@ -491,6 +497,29 @@ mod tests {
             }
             Ok(ToyOutput { prepared })
         }
+    }
+
+    struct NetworkToy;
+
+    impl Op for NetworkToy {
+        const NAME: &'static str = "registry_toy";
+        const DESCRIPTION: &'static str = "";
+        const KIND: OpKind = OpKind::Read;
+        const PATHS: Paths = Paths::None;
+        const NETWORK: bool = true;
+        type Input = ToyInput;
+        type Output = ToyOutput;
+        type Prepared = u32;
+
+        fn run(_: &Tx<'_>, _: &ToyInput, prepared: u32) -> Result<ToyOutput> {
+            Ok(ToyOutput { prepared })
+        }
+    }
+
+    #[test]
+    fn an_entry_says_whether_the_operation_uses_the_network() {
+        assert!(Operation::of::<NetworkToy>().network);
+        assert!(!Operation::of::<Toy>().network);
     }
 
     fn toy(buhin: &Buhin, slug: &str) -> Result<Reply<ToyOutput>> {

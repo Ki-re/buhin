@@ -14,6 +14,7 @@ pub mod ops;
 pub mod package;
 pub mod params;
 pub mod patch;
+pub mod registry;
 mod store;
 #[cfg(any(test, feature = "testkit"))]
 #[allow(
@@ -29,5 +30,5 @@ pub mod validate;
 
 pub use buhin::Buhin;
 pub use error::{Error, ErrorCode, Result};
-pub use store::blobs::BlobStore;
+pub use store::blobs::{BlobStore, retry_transient};
 pub use store::search::hits_sql;

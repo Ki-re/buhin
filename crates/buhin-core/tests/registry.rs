@@ -145,6 +145,26 @@ fn operations_have_the_kind_and_paths_the_specification_gives() {
     }
 }
 
+/// Exactly the group `registry` uses the network.
+fn has_the_right_network_flag(operation: &Operation) -> bool {
+    operation.network == operation.name.starts_with("registry_")
+}
+
+#[test]
+fn only_registry_operations_use_the_network() {
+    for operation in Buhin::registry().iter() {
+        assert!(has_the_right_network_flag(operation), "{}", operation.name);
+    }
+    // The rule finds both mistakes, whether or not there is an operation of that group.
+    let local = Buhin::registry().get("part_get").unwrap();
+    let mut flagged = local.clone();
+    flagged.network = true;
+    assert!(!has_the_right_network_flag(&flagged));
+    let mut unflagged = local.clone();
+    unflagged.name = "registry_toy";
+    assert!(!has_the_right_network_flag(&unflagged));
+}
+
 #[test]
 fn the_rules_reject_a_bad_schema() {
     let good = json!({

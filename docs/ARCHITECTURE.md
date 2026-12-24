@@ -317,7 +317,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | `Patch<T>`, `non_null` | `patch.rs` | `Patch<T>`: three-state field for updates (absent = keep, `null` = clear, value = set) with its JSON Schema. `non_null`: deserializer for an optional update field that cannot be cleared (absent = keep, value = set, `null` = error) |
 | `Home` | `home.rs` | Resolves `BUHIN_HOME`; knows every path in the store |
 | Store | `store/mod.rs` | Open protocol, migrations, read and write transactions (section 2) |
-| Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2) |
+| Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2). `retry_transient(access)`, public: repeats a file access that Windows denies for a moment |
 | Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock`. `net_use(tx, project, part)` — what a project has used of a part minus what it returned |
 | Project lookup | `store/projects.rs` | `resolve_project(tx, id or slug)` — every operation that accepts a project uses it |
 | Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). `hits_sql(query) → Option<(sql, parameters)>`, public: the term queries of free text over a table named `parts_fts`, giving `(seq, score)`; `None` for a query without terms, which filters nothing. Terms are split at white space or NUL. It has one subquery per term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. Terms that differ only in letter case are one term. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq`. Without a term the order is `name_key`, then `seq` |
@@ -326,6 +326,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Idempotency | `store/idempotency.rs` | Applied by the registry to every mutating operation; operations never implement it themselves |
 | `Op`, `Tx`, `Env`, `Registry` | `op.rs` | Section 5 |
 | `Buhin` | `buhin.rs` | The public facade: `open`, `registry`, `call`, `run`. `Send`, not `Sync`: one handle per thread |
+| Registry wire types | `registry/mod.rs` | What the client and the server of a registry send each other (SERVER section 5), the notice about texts of strangers, and the checks of a search request and of a page `limit` that both sides make. Always compiled. The cargo feature `registry` is declared for the client and has no code yet |
 | `testkit` | `testkit.rs` (feature `testkit`) | `TestHome`, `assert_store_consistent` (every violation `store_check` reports; orphan blobs are not violations) |
 
 Row writers that more than one group needs live in `store/` beside the loaders
@@ -347,7 +348,7 @@ no database) and `bom/` (costing and rendering, no database).
 | Type | Fields |
 |---|---|
 | `Part` | `id`, `name`, `category`, `description`, `manufacturer`, `mpn`, `package`, `stock_unit`, `location`, `tags`, `dimensions`, `params`, `extra`, `notes`, `on_hand`, `revision`, `archived`, `created_at`, `updated_at`, `offers`, `attachments`, `allocations: [{project_id, slug, quantity}]` |
-| `PartSummary` | `id`, `name`, `category`, `manufacturer`, `mpn`, `package`, `stock_unit`, `on_hand`, `location`, `archived`, `tags`, `params` (key → text), `dimensions`, `best_prices: [{unit_price, currency, supplier}]` (one per currency, SPEC section 6), `attachments: [{id, kind, filename}]` |
+| `PartSummary` | `id`, `name`, `category`, `manufacturer`, `mpn`, `package`, `stock_unit`, `on_hand`, `location`, `archived`, `tags`, `params` (key → text), `dimensions`, `best_prices: [{unit_price, currency, supplier}]` (one per currency, SPEC section 6), `attachments: [{id, kind, filename}]`. Reading one drops the fields it does not know, also inside `dimensions`, which is strict as input |
 | `Supplier` | `id`, `name` |
 | `ParamValue` | output: `{text, num, unit}`; input: a string, number or boolean |
 | `Dimensions` | `length_mm`, `width_mm`, `height_mm`, `diameter_mm`, `pin_pitch_mm`, `pin_count`, `row_spacing_mm`, `weight_g`, `mounting_holes: [{x_mm, y_mm, diameter_mm}]`, `notes` |
@@ -423,12 +424,13 @@ pub trait Op: 'static {
     const DESCRIPTION: &'static str;  // written for an agent: what it does, when to use it
     const KIND: OpKind;
     const PATHS: Paths;               // no default: every operation states it
+    const NETWORK: bool = false;      // reaches another machine, or manages which ones are reached
     type Input: serde::de::DeserializeOwned + serde::Serialize + schemars::JsonSchema;
     type Output: serde::Serialize + serde::de::DeserializeOwned + schemars::JsonSchema;
     type Prepared: Default;           // `()` for most operations
 
-    /// Slow, lock-free work for a write: hash files, write blobs, read archives.
-    /// Must be idempotent. Runs before the transaction.
+    /// Slow, lock-free work: hash files, write blobs and read archives for a write, and the
+    /// network I/O of a read or a write. Must be idempotent. Runs before the transaction.
     fn prepare(_env: &Env, _input: &Self::Input) -> Result<Self::Prepared> {
         Ok(Self::Prepared::default())
     }
@@ -445,7 +447,7 @@ pub trait Op: 'static {
 ```rust
 impl Buhin {
     pub fn open(home: &Home) -> Result<Buhin>;
-    pub fn registry() -> &'static Registry;   // name, description, kind, paths, input and output JSON Schema
+    pub fn registry() -> &'static Registry;   // name, description, kind, paths, network, input and output JSON Schema
     pub fn call(&self, op: &str, input: serde_json::Value, meta: &CallMeta) -> Result<serde_json::Value>;
     pub fn run<O: Op>(&self, input: O::Input, meta: &CallMeta) -> Result<Reply<O::Output>>;
 }
@@ -549,12 +551,14 @@ Every interface returns the same error object:
 | `unknown_op` | No such operation in this interface | 2 |
 | `idempotency_key_required` | The operation requires a key | 2 |
 | `not_found` | `details.kind`, `details.id` | 3 |
-| `conflict` | The request conflicts with current state; `details.reason` is `unique_key` (with `details.existing`), `archived`, `return_exceeds_use` or `file_exists` | 4 |
+| `conflict` | The request conflicts with current state; `details.reason` is `unique_key` (with `details.existing`), `archived`, `return_exceeds_use`, `file_exists` or `quota` (an account at a registry is full; `details.limit`, `details.max`) | 4 |
 | `possible_duplicate` | Soft key; `details.candidates` | 4 |
 | `revision_conflict` | `details.expected`, `details.actual` | 4 |
 | `idempotency_conflict` | Key reused with a different input | 4 |
 | `insufficient_stock` | `details.shortages`: `part_id`, `requested`, `on_hand` and `shortage` of each short part; from `bom_allocate` also `name` and `stock_unit` | 4 |
 | `busy` | Store locked for too long; retryable | 5 |
+| `unavailable` | A registry cannot be reached, gives no usable answer or limits requests; `details.reason` is `network`, `response`, `timeout`, `rate` or `busy`; `details.retry_after_s` when known; retryable, except with the reason `response` | 5 |
+| `unauthorized` | A registry needs a token, or refuses this one; `details.reason` is `token`, `scope` or `owner` | 1 |
 | `package_invalid` | Malformed or oversized `.buhin`; `details.pointer`, and for an exceeded limit of the reader `details.limit` and `details.max` | 1 |
 | `io` | A path given by the caller, or a file of the store, could not be read or written | 1 |
 | `store` | The store cannot be used; `details.reason` is `not_a_buhin_store`, `too_new`, `upgraded` or `corrupt` | 1 |
@@ -656,7 +660,7 @@ Rules for both:
   Writes`; `destructiveHint` is false only for read-only tools and for
   operations named `*_create` or `*_add`, which only add (everything else can
   replace or remove something); `idempotentHint` is true; `openWorldHint` is
-  false. The list is one page; any `cursor` is `-32602`.
+  `NETWORK`. The list is one page; any `cursor` is `-32602`.
 - `tools/call`: an unknown tool, a missing `name` or `arguments` that is not an object is
   `-32602`; a missing `arguments` is `{}`. A success is one text content item
   holding the compact JSON result. Every operation error, input validation
@@ -701,8 +705,8 @@ running requests 10 seconds and store work whose client is gone at most 10 more.
 - `POST /api/v1/ops/<op>` takes the input object as its body, `{}` when there is none.
   Success is 200 with the output of the operation, exactly as `Buhin::call` returns it;
   a replayed write has `replayed: true` in it.
-- Only operations with `PATHS == None` are listed and served; the others answer
-  `unknown_op`.
+- Only operations with `PATHS == None && !NETWORK` are listed and served; the others
+  answer `unknown_op`.
 - An error is the error object of section 6 with this status:
 
   | Error | Status |
@@ -711,7 +715,7 @@ running requests 10 seconds and store work whose client is gone at most 10 more.
   | `unknown_op`, `not_found` | 404 |
   | `conflict`, `possible_duplicate`, `revision_conflict`, `idempotency_conflict`, `insufficient_stock` | 409 |
   | `busy` | 503, with `Retry-After: 1` |
-  | `store`, `io`, `package_invalid`, `internal` | 500 |
+  | `store`, `io`, `package_invalid`, `internal`, and for completeness `unavailable` and `unauthorized`, which no served operation returns | 500 |
   | The token is missing or wrong: `invalid_input`, field `authorization` | 401, with `WWW-Authenticate: Bearer` |
   | Rule 1 or 2 is broken: `invalid_input`, field `host`, `origin` or `sec-fetch-site` | 403 |
   | No such address below `/api/`: `not_found`, kind `address` | 404 |

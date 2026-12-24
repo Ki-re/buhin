@@ -39,10 +39,11 @@ memory: one local inventory that any agent can search, extend and draw stock fro
 ## 4. Interfaces
 
 All interfaces expose the **same operations** (section 6) with the same names,
-inputs, outputs and errors. One exception: operations that take a filesystem path
+inputs, outputs and errors. Two exceptions. Operations that take a filesystem path
 (marked *paths* in section 6) exist only where the caller shares the machine's
 filesystem, that is the CLI and the MCP stdio server. Over HTTP the web view
-offers upload and download for the same purpose.
+offers upload and download for the same purpose. Operations that reach another machine,
+or manage which ones are reached, are not offered over HTTP either.
 
 | Interface | Use |
 |---|---|
