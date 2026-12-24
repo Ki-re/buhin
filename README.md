@@ -44,7 +44,7 @@ The same operations are available three ways:
 
 | Interface | Example |
 |---|---|
-| Command line | `buhin part_search query=esp32 in_stock=true` |
+| Command line | `buhin part_get part_id=<id>` |
 | MCP server | `buhin mcp` exposes one tool per operation |
 | HTTP (v0.2) | `POST /api/v1/ops/part_search` from `buhin serve` |
 

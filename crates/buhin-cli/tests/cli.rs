@@ -283,6 +283,21 @@ fn an_unknown_operation_suggests_the_closest_one() {
 }
 
 #[test]
+fn the_readme_calls_operations_that_exist() {
+    let readme = include_str!("../../../README.md");
+    let called: Vec<_> = readme
+        .split("buhin ")
+        .skip(1)
+        .filter_map(|text| text.split([' ', '`', '\r', '\n']).next())
+        .filter(|word| word.contains('_'))
+        .collect();
+    assert!(!called.is_empty());
+    for name in called {
+        assert!(Buhin::registry().get(name).is_some(), "{name}");
+    }
+}
+
+#[test]
 fn describing_the_operations_opens_no_store() {
     let test = TestHome::new();
     let home = test.home().root().join("none");
