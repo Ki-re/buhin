@@ -303,7 +303,21 @@ mod tests {
         ] {
             assert_eq!(url_key(url), key, "{url}");
         }
-        for param in IDENTITY_PARAMS {
+        // Written out: a loop over the constant would not notice a missing name.
+        for param in [
+            "id",
+            "pid",
+            "item",
+            "itemid",
+            "item_id",
+            "product",
+            "productid",
+            "product_id",
+            "sku",
+            "p",
+            "v",
+            "variant",
+        ] {
             let key = format!("example.com/a?{param}=1");
             assert_eq!(url_key(&format!("https://{key}&ref=2")), key);
         }

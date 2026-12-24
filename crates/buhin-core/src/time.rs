@@ -88,6 +88,15 @@ mod tests {
     }
 
     #[test]
+    fn equal_text_means_equal_time() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
+        assert_eq!(
+            at("2026-12-24T10:00:00.1239999Z"),
+            at("2026-12-24T10:00:00.123Z")
+        );
+    }
+
+    #[test]
     fn rejects_other_forms() {
         for text in [
             "",
