@@ -17,6 +17,7 @@ const MAX_TAG: usize = 50;
 const MAX_PARAM_KEY: usize = 64;
 /// The largest `extra` as JSON text.
 pub(crate) const MAX_EXTRA_BYTES: usize = 64 * 1024;
+const MAX_EXTRA_LEVELS: usize = 32;
 const MAX_URL: usize = 2_000;
 const MAX_QUANTITY: i64 = 1_000_000_000;
 const MAX_IDEMPOTENCY_KEY: usize = 128;
@@ -97,8 +98,15 @@ pub fn param_text(field: &str, text: &str) -> Result<()> {
     max_chars(field, text, MAX_LINE)
 }
 
-/// Free-form data: at most 64 KiB as JSON.
+/// Free-form data: at most 64 KiB as JSON, nested at most 32 levels deep with itself as the first.
 pub fn extra(field: &str, extra: &Map<String, Value>) -> Result<()> {
+    // First, because measuring the size recurses through every level.
+    if extra
+        .values()
+        .any(|value| is_deeper_than(value, MAX_EXTRA_LEVELS - 1))
+    {
+        return Err(invalid(field, "must be nested at most 32 levels deep"));
+    }
     let fits = serde_json::to_vec(extra).is_ok_and(|json| json.len() <= MAX_EXTRA_BYTES);
     if fits {
         return Ok(());
@@ -228,6 +236,18 @@ pub fn sha256(field: &str, hash: &str) -> Result<()> {
         return Ok(());
     }
     Err(invalid(field, "must be 64 lowercase hexadecimal digits"))
+}
+
+/// Whether objects and lists nest in `value` beyond `levels`. Goes no deeper than that itself.
+fn is_deeper_than(value: &Value, levels: usize) -> bool {
+    let Some(below) = levels.checked_sub(1) else {
+        return value.is_object() || value.is_array();
+    };
+    match value {
+        Value::Object(entries) => entries.values().any(|value| is_deeper_than(value, below)),
+        Value::Array(items) => items.iter().any(|value| is_deeper_than(value, below)),
+        _ => false,
+    }
 }
 
 fn invalid(field: &str, rule: &str) -> Error {
@@ -373,6 +393,63 @@ mod tests {
         // {"k":""} is eight bytes.
         check(extra("f", &extra_of(64 * 1024 - 8)), true);
         check(extra("f", &extra_of(64 * 1024 - 7)), false);
+    }
+
+    type Wrap = fn(Value) -> Value;
+
+    fn in_object(value: Value) -> Value {
+        Value::Object(Map::from_iter([("k".to_owned(), value)]))
+    }
+
+    fn in_array(value: Value) -> Value {
+        Value::Array(vec![value])
+    }
+
+    /// An `extra` with `levels` levels, itself included, around `core`.
+    fn nested(levels: usize, core: Value, wrappers: &[Wrap]) -> Map<String, Value> {
+        let value = wrappers
+            .iter()
+            .cycle()
+            .take(levels - 1)
+            .fold(core, |value, wrap| wrap(value));
+        // The shallow neighbours must not hide the deep entry.
+        Map::from_iter([
+            ("a".to_owned(), json!(1)),
+            ("k".to_owned(), value),
+            ("z".to_owned(), json!([])),
+        ])
+    }
+
+    #[test]
+    fn extra_depth() {
+        let shapes: [&[Wrap]; 3] = [&[in_object], &[in_array], &[in_object, in_array]];
+        for wrappers in shapes {
+            check(extra("f", &nested(32, json!(1), wrappers)), true);
+            check(extra("f", &nested(33, json!(1), wrappers)), false);
+        }
+        // An empty object or list is a level too.
+        for empty in [json!({}), json!([])] {
+            check(extra("f", &nested(31, empty.clone(), &[in_array])), true);
+            check(extra("f", &nested(32, empty, &[in_array])), false);
+        }
+    }
+
+    #[test]
+    fn extra_depth_is_checked_before_the_size() {
+        let oversized = json!("a".repeat(64 * 1024));
+        let error = extra("f", &nested(33, oversized, &[in_array])).unwrap_err();
+        assert!(error.message().contains("32 levels"), "{error}");
+    }
+
+    #[test]
+    fn extreme_depth_does_not_exhaust_the_stack() {
+        let mut deep = nested(100_000, json!(1), &[in_array]);
+        check(extra("f", &deep), false);
+        // Dropping it whole would recurse through every level.
+        let mut value = deep.remove("k").unwrap();
+        while let Value::Array(mut items) = value {
+            value = items.pop().unwrap();
+        }
     }
 
     #[test]
