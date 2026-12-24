@@ -601,6 +601,19 @@ fn a_record_that_is_gone_is_an_error_at_its_select() {
 }
 
 #[test]
+fn projects_with_the_same_name_are_told_apart() {
+    let site = Site::new();
+    for slug in ["lamp", "lamp-2"] {
+        site.create("project_create", json!({"name": "Desk lamp", "slug": slug}));
+    }
+    let part = site.add_part(json!({}));
+    let mut texts = options(&site.page(&format!("/parts/{part}")), "stock-project");
+    texts.sort();
+    assert_eq!(texts, ["Desk lamp (lamp)", "Desk lamp (lamp-2)", "None"]);
+    site.assert_consistent();
+}
+
+#[test]
 fn a_project_beyond_the_limit_can_stay_chosen() {
     let stock = Stock::new();
     let site = &stock.site;
