@@ -90,6 +90,7 @@ dependencies = [
  "cssparser",
  "maud",
  "scraper",
+ "sha2",
 ]
 
 [[package]]

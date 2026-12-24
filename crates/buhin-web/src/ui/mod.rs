@@ -45,7 +45,7 @@ pub const STYLESHEET: &str = concat!(
 // The unmodified release file of htmx 2.0.11, licence in `htmx.LICENSE`.
 // Source: https://github.com/bigskysoftware/htmx/releases/download/v2.0.11/htmx.min.js,
 // equal to dist/htmx.min.js of the npm package htmx.org 2.0.11.
-// SHA-256: d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717
+// A test below checks its SHA-256.
 pub const HTMX_JS: &str = include_str!("htmx.min.js");
 
 /// `/static/logo.svg`.
@@ -71,6 +71,8 @@ fn text_id(text: &str, suffix: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use sha2::{Digest, Sha256};
+
     use super::*;
 
     #[test]
@@ -83,8 +85,19 @@ mod tests {
     }
 
     #[test]
-    fn the_other_static_files_are_embedded() {
-        assert!(HTMX_JS.contains(r#"version:"2.0.11""#));
+    fn htmx_is_the_release_file() {
+        let sha256: String = Sha256::digest(HTMX_JS)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            sha256,
+            "d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717"
+        );
+    }
+
+    #[test]
+    fn the_logo_is_embedded() {
         assert!(LOGO_SVG.starts_with("<svg "));
     }
 
