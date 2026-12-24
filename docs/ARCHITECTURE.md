@@ -369,8 +369,8 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 
 ### Approved dependencies
 
-`buhin-core`: `rusqlite` (`bundled`), `serde`, `serde_json`, `serde_path_to_error`,
-`schemars`, `thiserror`, `uuid` (`v7`), `sha2`, `time`, `zip`
+`buhin-core`: `rusqlite` (`bundled`), `serde`, `serde_json` (`float_roundtrip`),
+`serde_path_to_error`, `schemars`, `thiserror`, `uuid` (`v7`), `sha2`, `time`, `zip`
 (`default-features = false`, `deflate`); dev: `tempfile`, `proptest`.
 `buhin-cli`: `clap`. `buhin-web`: `axum`, `tokio`, `maud`, `getrandom`.
 Anything else is a primitive request.

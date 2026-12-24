@@ -483,6 +483,8 @@ pub struct BomLine {
 
 #[cfg(test)]
 mod tests {
+    use proptest::num::f64 as floats;
+    use proptest::prelude::*;
     use serde::de::DeserializeOwned;
     use serde::de::IntoDeserializer;
     use serde::de::value::{Error as ValueError, F64Deserializer};
@@ -644,6 +646,28 @@ mod tests {
         ] {
             let deserializer: F64Deserializer<ValueError> = value.into_deserializer();
             assert_eq!(measure(deserializer).is_ok(), valid, "{value}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn numbers_survive_json_text(
+            value in prop_oneof![
+                0.0..1000.0,
+                floats::POSITIVE | floats::NORMAL | floats::SUBNORMAL | floats::ZERO,
+            ],
+        ) {
+            let dimensions = Dimensions {
+                length_mm: Some(value),
+                mounting_holes: vec![MountingHole { x_mm: value, y_mm: value, diameter_mm: value }],
+                ..Dimensions::default()
+            };
+            let text = serde_json::to_string(&dimensions).unwrap();
+            prop_assert_eq!(serde_json::from_str::<Dimensions>(&text).unwrap(), dimensions);
+
+            let param = ParamValue { text: String::new(), num: Some(value), unit: None };
+            let text = serde_json::to_string(&param).unwrap();
+            prop_assert_eq!(serde_json::from_str::<ParamValue>(&text).unwrap(), param);
         }
     }
 
