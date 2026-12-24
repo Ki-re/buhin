@@ -21,7 +21,12 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
         Operation::of::<offers::OfferRemove>(),
         Operation::of::<stock::StockAdd>(),
         Operation::of::<stock::StockRemove>(),
+        Operation::of::<stock::StockSet>(),
+        Operation::of::<stock::StockLog>(),
         Operation::of::<projects::ProjectCreate>(),
+        Operation::of::<projects::ProjectList>(),
+        Operation::of::<projects::ProjectGet>(),
+        Operation::of::<projects::ProjectUpdate>(),
         Operation::of::<store::StoreInfo>(),
         Operation::of::<store::StoreCheck>(),
     ])
@@ -29,4 +34,9 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
 
 pub(crate) fn registry() -> &'static Registry {
     &REGISTRY
+}
+
+/// How many items a list returns when `limit` is absent.
+fn default_limit() -> u32 {
+    50
 }
