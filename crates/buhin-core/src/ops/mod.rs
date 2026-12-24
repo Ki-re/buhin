@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 
 use crate::op::{Operation, Registry};
 
+pub mod bom;
 pub mod catalog;
 pub mod offers;
 pub mod parts;
@@ -27,6 +28,11 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
         Operation::of::<projects::ProjectList>(),
         Operation::of::<projects::ProjectGet>(),
         Operation::of::<projects::ProjectUpdate>(),
+        Operation::of::<bom::BomSetLines>(),
+        Operation::of::<bom::BomRemoveLines>(),
+        Operation::of::<bom::BomGet>(),
+        Operation::of::<bom::BomExport>(),
+        Operation::of::<bom::BomAllocate>(),
         Operation::of::<store::StoreInfo>(),
         Operation::of::<store::StoreCheck>(),
     ])

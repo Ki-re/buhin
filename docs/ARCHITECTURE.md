@@ -289,7 +289,8 @@ Notes:
   (`project_update` does the same for a project). A patch that changes nothing
   writes nothing: both keep their values. `project_update` reports a stale
   `expected_revision` before it reports that the project is archived. Changes to
-  a part's stock, offers and attachments touch neither.
+  a part's stock, offers and attachments touch neither, and so do changes to a
+  project's BOM and allocations.
 - Ledger order is `seq`, never `id` or `created_at`.
 - The composite foreign keys guarantee that an offer named by a BOM line or a
   movement belongs to the same part, and they block the deletion of a referenced
@@ -528,7 +529,7 @@ Every interface returns the same error object:
 | `possible_duplicate` | Soft key; `details.candidates` | 4 |
 | `revision_conflict` | `details.expected`, `details.actual` | 4 |
 | `idempotency_conflict` | Key reused with a different input | 4 |
-| `insufficient_stock` | `details.shortages` | 4 |
+| `insufficient_stock` | `details.shortages`: `part_id`, `requested`, `on_hand` and `shortage` of each short part; from `bom_allocate` also `name` and `stock_unit` | 4 |
 | `busy` | Store locked for too long; retryable | 5 |
 | `package_invalid` | Malformed or oversized `.buhin`; `details.pointer` | 1 |
 | `io` | A path given by the caller, or a file of the store, could not be read or written | 1 |

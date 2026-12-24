@@ -157,9 +157,17 @@ Each requirement is verified by an automated test unless marked (manual).
 - R22. A BOM line links a project to a part with a quantity, reference
   designators, an optional pinned offer (of that part) and notes. One line per
   part per project. Several lines can be set in one call, atomically.
+  A line that is set replaces the stored one as a whole: a field that is not sent
+  returns to its default, so a line without an offer loses its pin. A line equal to
+  the stored one writes nothing and does not count as changed. A retired offer is
+  accepted only when the line is already pinned to it. The line of an archived part
+  can be removed; removing lines leaves the stock the project took with it.
 - R23. The BOM view reports per line: required, allocated, on hand, shortage,
   selected offer, unit price, line cost, buy quantity and buy cost, plus all
   alternative offers; and totals per currency. The costing rule is section 7.
+  The pin is reported as stored (`pinned_offer_id`), apart from the selected offer
+  and also when it is retired. Lines are ordered by part name in any letter case,
+  then by part id.
 - R24. BOM export formats: JSON, CSV, Markdown, returned as text. CSV cells that
   start with `=`, `+`, `-`, `@`, tab or carriage return are prefixed with `'`;
   Markdown cells escape `|`, `\` and `<`, and line breaks become a space.
@@ -167,7 +175,11 @@ Each requirement is verified by an automated test unless marked (manual).
   transaction: per line `max(0, quantity × builds − allocated)` as `use`
   movements (`builds` defaults to 1; a fully allocated BOM moves nothing).
   All-or-nothing by default; with `partial: true` it moves what is available and
-  reports the shortages.
+  reports the shortages. The error and the partial result list every short part
+  alike: id, name, stock unit, requested (what the project still needed), on hand
+  and shortage. A movement names the line's pinned offer unless that is retired. An
+  archived project is refused always, an archived part when something is needed of
+  it, before any shortage is reported. An empty BOM is fully allocated.
 
 ### Attachments
 - R26. A part has zero or more attachments of kind `model3d`, `source`,
