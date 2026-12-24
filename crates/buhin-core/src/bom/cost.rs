@@ -45,7 +45,8 @@ pub struct LineRequest<'a> {
     pub on_hand: i64,
     /// What the project has used of the part minus what it returned.
     pub allocated: i64,
-    /// All offers of the part by creation time, then id: the first one wins a tie.
+    /// All offers of the part by creation time, then id, with the retired ones last: the first
+    /// one wins a tie.
     pub offers: &'a [Offer],
 }
 

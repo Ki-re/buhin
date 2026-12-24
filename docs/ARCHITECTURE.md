@@ -351,7 +351,7 @@ no database) and `bom/` (costing and rendering, no database).
 | `Supplier` | `id`, `name` |
 | `ParamValue` | output: `{text, num, unit}`; input: a string, number or boolean |
 | `Dimensions` | `length_mm`, `width_mm`, `height_mm`, `diameter_mm`, `pin_pitch_mm`, `pin_count`, `row_spacing_mm`, `weight_g`, `mounting_holes: [{x_mm, y_mm, diameter_mm}]`, `notes` |
-| `Offer` | `id`, `supplier`, `sku`, `url`, `currency`, `pack_qty`, `moq`, `prices: [PriceBreak]`, `notes`, `checked_at`, `retired`. A part's offers are always listed by creation time, then id; that order is the tie-break of every price rule |
+| `Offer` | `id`, `supplier`, `sku`, `url`, `currency`, `pack_qty`, `moq`, `prices: [PriceBreak]`, `notes`, `checked_at`, `retired`. A part's offers are always listed by creation time, then id, with the retired ones last; that order is the tie-break of every price rule, none of which uses a retired offer |
 | `PriceBreak` | `min_qty`, `pack_price`; output also `unit_price` (derived); input takes either |
 | `Attachment` | `id`, `kind`, `filename`, `media_type`, `size`, `sha256`, `notes`, `created_at` |
 | `Movement` | `seq`, `id`, `part_id`, `quantity` (signed), `reason`, `project_id`, `offer_id`, `unit_cost`, `currency`, `balance_after`, `note`, `actor`, `created_at` |

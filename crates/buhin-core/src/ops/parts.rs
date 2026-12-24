@@ -200,7 +200,7 @@ impl Op for PartGet {
     const NAME: &'static str = "part_get";
     const DESCRIPTION: &'static str = "Return everything known about one part: description, \
         dimensions, parameters, offers with prices, attachments, stock on hand and the stock \
-        each project holds.";
+        each project holds. The offers are listed oldest first, with the retired ones last.";
     const KIND: OpKind = OpKind::Read;
     const PATHS: Paths = Paths::None;
     type Input = PartGetInput;

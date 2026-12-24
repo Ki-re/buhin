@@ -615,6 +615,44 @@ fn an_offer_something_refers_to_is_retired() {
     assert_store_consistent(home.home());
 }
 
+/// The SKUs of the offers on the part, in their order.
+fn skus(buhin: &Buhin, part: &str) -> Vec<String> {
+    let offers = offers_of(buhin, part);
+    let skus = offers.as_array().unwrap().iter().map(|offer| &offer["sku"]);
+    skus.map(|sku| sku.as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn retired_offers_come_last() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "a", 0);
+    let ids = ["C5", "C4", "C3", "C2", "C1"].map(|sku| add(&buhin, &part, json!({"sku": sku})));
+    // The time of creation decides, not the id or the time of retiring.
+    let older = format!("UPDATE offers SET created_at = '{PAST}' WHERE sku IN ('C1', 'C3')");
+    sql(&home, &older);
+    for id in [&ids[0], &ids[2]] {
+        buy(&buhin, &part, id);
+        assert_eq!(remove(&buhin, id)["outcome"], "retired");
+    }
+    assert_eq!(skus(&buhin, &part), ["C1", "C4", "C2", "C3", "C5"]);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn an_offer_that_is_active_again_is_back_at_its_place() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "a", 0);
+    let ids = ["C3", "C2", "C1"].map(|sku| add(&buhin, &part, json!({"sku": sku})));
+    buy(&buhin, &part, &ids[1]);
+    assert_eq!(remove(&buhin, &ids[1])["outcome"], "retired");
+    assert_eq!(skus(&buhin, &part), ["C3", "C1", "C2"]);
+    set(&buhin, &part, json!({"sku": "C2"}));
+    assert_eq!(skus(&buhin, &part), ["C3", "C2", "C1"]);
+    assert_store_consistent(home.home());
+}
+
 #[test]
 fn the_best_price_per_currency_follows_the_offers() {
     let home = TestHome::new();

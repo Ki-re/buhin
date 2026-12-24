@@ -1875,6 +1875,7 @@ compute it: the operation is changed first.
 | Operation | Needed |
 |---|---|
 | `part_search` | Filters for supplier (by name), tag, one parameter range, stock state and "include archived"; a stable order when there is no text; `limit`, `offset`, `total` |
+| `part_get` | The part's offers oldest first, with the retired ones last |
 | `stock_log` | Newest first; the part's name and stock unit and the project's slug in each row, because `Movement` holds only ids; `limit`, `offset`, `total` |
 | `project_list` | Filter by status; `total` |
 | `supplier_list` | `total` |
