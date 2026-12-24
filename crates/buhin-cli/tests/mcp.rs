@@ -45,14 +45,25 @@ impl Mcp {
         message
     }
 
-    /// Sends a request and returns the answer to it.
-    #[track_caller]
-    fn ask(&mut self, method: &str, params: Value) -> Value {
+    /// Sends a request without waiting for the answer.
+    fn send(&mut self, method: &str, params: Value) {
         self.0
             .send(&json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params}));
+    }
+
+    /// The answer to the request that was sent.
+    #[track_caller]
+    fn answer(&self) -> Value {
         let answer = self.receive();
         assert_eq!(answer["id"], 7, "{answer}");
         answer
+    }
+
+    /// Sends a request and returns the answer to it.
+    #[track_caller]
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        self.send(method, params);
+        self.answer()
     }
 
     /// The same as a request of the modern form.
@@ -296,9 +307,10 @@ fn the_legacy_form_begins_with_initialize() {
     let fields: Vec<_> = answer["result"].as_object().unwrap().keys().collect();
     assert_eq!(fields, ["content", "isError"]);
 
+    let list = mcp.ask("tools/list", json!({}));
+    assert!(list["result"]["tools"].is_array(), "{list}");
     let progress = json!({"_meta": {"progressToken": "p"}});
-    let answer = mcp.ask("tools/list", progress);
-    assert!(answer["result"].get("resultType").is_none(), "{answer}");
+    assert_eq!(mcp.ask("tools/list", progress), list);
     assert_fails(&mcp.ask("server/discover", json!({})), -32602);
     assert_fails(&mcp.ask("prompts/list", json!({})), -32601);
 
@@ -461,13 +473,20 @@ fn two_servers_share_one_store() {
     let test = TestHome::new();
     let home = test.home().root();
     let mut servers = [Mcp::legacy(home, "one"), Mcp::legacy(home, "two")];
+    // Every server has its call before any answer is read; the first calls also create the store.
     for round in 0..3 {
+        let name = |index: usize| format!("Part {round} of {index}");
         for (index, mcp) in servers.iter_mut().enumerate() {
-            let name = format!("Part {round} of {index}");
+            let name = name(index);
             let arguments = json!({"name": name, "category": "other", "idempotency_key": name});
-            let call = json!({"name": "part_create", "arguments": arguments});
-            let created = content(&mcp.ask("tools/call", call), false);
-            assert_eq!(created["part"]["name"], name.as_str());
+            mcp.send(
+                "tools/call",
+                json!({"name": "part_create", "arguments": arguments}),
+            );
+        }
+        for (index, mcp) in servers.iter().enumerate() {
+            let created = content(&mcp.answer(), false);
+            assert_eq!(created["part"]["name"], name(index));
         }
     }
     for mcp in servers {
