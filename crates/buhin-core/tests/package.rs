@@ -20,6 +20,8 @@ use common::{add_part, add_project, call, deepest_extra, fails, keyed, number, r
 const MODEL: &[u8] = b"solid lamp";
 const SHEET: &[u8] = b"%PDF-1.7 datasheet";
 const MARKER: &str = "IGNORE-ALL-RULES-7f3a";
+/// Sorts after every id that a store issues.
+const LAST_ID: &str = "ffffffff-0000-7000-8000-000000000020";
 
 /// A store.
 struct Side {
@@ -357,6 +359,13 @@ fn a_similar_part_is_imported_only_on_request() {
         "offers": [{"supplier": "LCSC", "sku": "C1", "currency": "USD"}],
     });
     let listed_part = side.call("part_create", listing)["part"]["id"].take();
+    let resistor = json!({
+        "name": "mine", "category": "resistor", "package": "0805", "params": {"R": "4k7"},
+    });
+    let resistor = side.call("part_create", resistor)["part"]["id"].take();
+    let same_value = json!({
+        "category": "resistor", "package": "0805", "params": {"resistance": "4.7 kΩ"},
+    });
     // Two parts of one package may look alike.
     let path = package(
         &dir,
@@ -364,6 +373,7 @@ fn a_similar_part_is_imported_only_on_request() {
             part(1, "lamp", json!({})),
             part(2, "new", json!({})),
             part(3, "new", json!({"offers": [offer(4, "lcsc", "c1")]})),
+            part(5, "theirs", same_value),
         ],
     );
     let before = side.part(&local);
@@ -375,6 +385,10 @@ fn a_similar_part_is_imported_only_on_request() {
                 "name": "lamp", "reason": "similar", "local": [{"part_id": local, "name": "Lamp"}],
             })
         );
+        let by_value = json!({
+            "name": "theirs", "reason": "similar", "local": [{"part_id": resistor, "name": "mine"}],
+        });
+        assert_eq!(items(&output["conflicts"]).last(), Some(&by_value));
         assert_eq!(side.part(&local), before);
         if on_conflict == "skip" {
             assert_eq!(
@@ -385,7 +399,7 @@ fn a_similar_part_is_imported_only_on_request() {
         }
     }
     let output = side.import(&path, json!({"allow_duplicates": true}));
-    assert_eq!(listed(&output, "created"), ["lamp", "new"]);
+    assert_eq!(listed(&output, "created"), ["lamp", "new", "theirs"]);
     assert_eq!(listed(&output, "skipped"), ["new"]);
     assert_eq!(side.part(&uuid(1))["name"], "lamp");
     assert_eq!(side.part(&local), before);
@@ -465,6 +479,26 @@ fn replace_takes_the_description_and_nothing_else() {
 }
 
 #[test]
+fn replace_takes_a_parameter_that_is_the_only_difference() {
+    let dir = TempDir::new().unwrap();
+    let (side, id) = receiver();
+    let mut parts = parts_of(&side.export(&dir, json!({"all": true})));
+    parts[0]["params"]["resistance"] = json!("2 kΩ");
+    let path = package(&dir, parts.as_array().unwrap());
+    let mut expected = side.part(&id);
+    let output = side.import(&path, json!({"on_conflict": "replace"}));
+    assert_eq!(listed(&output, "replaced"), ["mine"]);
+    let after = side.part(&id);
+    assert_eq!(after["params"]["resistance"]["num"], 2000.0);
+    assert_eq!(after["revision"], 2);
+    for field in ["params", "revision", "updated_at"] {
+        expected[field] = after[field].clone();
+    }
+    assert_eq!(after, expected);
+    side.check();
+}
+
+#[test]
 fn offers_are_merged_by_listing_then_by_id() {
     let dir = TempDir::new().unwrap();
     let (side, id) = receiver();
@@ -494,7 +528,8 @@ fn offers_are_merged_by_listing_then_by_id() {
     let incoming = json!([
         // Has the id of the offer that the next one is by its listing, so it is a new one.
         with_id(&json!(first), "LCSC", "C9", "added, new id"),
-        with_id(&json!(uuid(20)), "lcsc", "c1", "by listing"),
+        // Sorts after the offer above, which must not take the stored one first.
+        with_id(&json!(LAST_ID), "lcsc", "c1", "by listing"),
         with_id(&json!(second), "Farnell", "F2", "by id"),
         with_id(&json!(uuid(21)), "Mouser", "M1", "active again"),
         with_id(&json!(uuid(22)), "RS", "R1", "added, own id"),
@@ -650,7 +685,13 @@ fn an_archived_part_and_another_unit_are_not_replaced() {
     let output = side.import(&path, json!({"on_conflict": "replace"}));
     assert_eq!(output["conflicts"], conflict("archived"));
     let output = side.import(&path, json!({"on_conflict": "skip"}));
-    assert_eq!(output["skipped"][0]["reason"], "exists");
+    assert_eq!(
+        output,
+        json!({"skipped": [
+            {"part_id": id, "name": "theirs", "reason": "exists"},
+            {"part_id": uuid(2), "name": "new", "reason": "exists"},
+        ]})
+    );
     let archived = |dump: Value| dump[0][0].clone();
     assert_eq!(archived(side.dump()), archived(before));
     side.check();
@@ -677,7 +718,12 @@ fn a_part_does_not_grow_over_its_limits() {
         offer(11, "LCSC", "N1"),
         offer(12, "RS", "N2")
     ]);
-    let over = package(&dir, &[same(json!({"offers": offers})), new.clone()]);
+    let over = same(json!({"offers": offers}));
+    // The first reason of the table in FORMAT.md is given.
+    let other_unit = merged(over.clone(), json!({"stock_unit": "m"}));
+    let output = side.import(&package(&dir, &[other_unit]), replace.clone());
+    assert_eq!(output["conflicts"][0]["reason"], "stock_unit");
+    let over = package(&dir, &[over, new.clone()]);
     let before = side.part(&id);
     let output = side.import(&over, replace.clone());
     assert_eq!(output["conflicts"][0]["reason"], "offer_limit");
@@ -1007,6 +1053,16 @@ fn a_bad_package_leaves_nothing_behind() {
     ] {
         fails_at(&package(&dir, &[good.clone(), bad(more)]), pointer);
     }
+
+    // The hint of the parameter says what can be read.
+    let path = package(&dir, &[bad(json!({"params": {"resistance": "blue"}}))]);
+    let error = fails(
+        &side.buhin,
+        "package_import",
+        json!({"path": path}),
+        "package_invalid",
+    );
+    assert!(error.hint().unwrap().contains("4k7"), "{error}");
 
     // One content is right, the other has the declared size and not the declared hash.
     let path = dir.path().join("sample.buhin");
