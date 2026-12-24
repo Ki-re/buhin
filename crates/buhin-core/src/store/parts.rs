@@ -35,9 +35,29 @@ pub(crate) struct NewPart {
     pub(crate) notes: String,
 }
 
+impl NewPart {
+    /// The keys the part is stored under and compared by, without identity parameter and offers.
+    pub(crate) fn keys(&self) -> DuplicateKeys {
+        DuplicateKeys {
+            name_key: name_key(&self.name),
+            mfr_key: self
+                .manufacturer
+                .as_deref()
+                .map(mfr_key)
+                .unwrap_or_default(),
+            mpn_key: self.mpn.as_deref().and_then(mpn_key),
+            category: self.category.clone(),
+            package_key: self.package.as_deref().map(package_key).unwrap_or_default(),
+            identity: None,
+            offers: Vec::new(),
+        }
+    }
+}
+
 /// Inserts a part without stock. The caller has checked its keys and reindexes it afterwards.
 pub(crate) fn insert_part(tx: &Tx<'_>, id: PartId, part: &NewPart) -> Result<()> {
     let known = |text: &'_ Option<String>| text.clone().filter(|text| !text.trim().is_empty());
+    let keys = part.keys();
     tx.conn()
         .prepare_cached(
             "INSERT INTO parts (id, name, name_key, category, description, manufacturer, mpn,
@@ -49,16 +69,13 @@ pub(crate) fn insert_part(tx: &Tx<'_>, id: PartId, part: &NewPart) -> Result<()>
         .execute(params![
             id,
             part.name,
-            name_key(&part.name),
+            keys.name_key,
             part.category,
             part.description,
             known(&part.manufacturer),
             known(&part.mpn),
-            part.manufacturer
-                .as_deref()
-                .map(mfr_key)
-                .unwrap_or_default(),
-            part.mpn.as_deref().and_then(mpn_key),
+            keys.mfr_key,
+            keys.mpn_key,
             known(&part.package),
             known(&part.location),
             part.stock_unit,

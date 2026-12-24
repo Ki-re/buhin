@@ -196,6 +196,27 @@ fn a_similar_part_needs_permission() {
 }
 
 #[test]
+fn only_the_first_similar_parts_are_listed() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let input = json!({"name": "a", "category": "other"});
+    let mut allowed = input.clone();
+    allowed["allow_duplicate"] = json!(true);
+    for existing in 1..=21 {
+        call(&buhin, "part_create", allowed.clone()).unwrap();
+        if existing < 20 {
+            continue;
+        }
+        let error = fails(&buhin, "part_create", input.clone(), "possible_duplicate");
+        assert_eq!(error.details()["candidates"].as_array().unwrap().len(), 20);
+        let hint = error.hint().unwrap();
+        assert!(hint.contains("allow_duplicate: true"));
+        assert_eq!(hint.contains("20 oldest of 21"), existing == 21, "{hint}");
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn placeholders_are_no_keys() {
     let home = TestHome::new();
     let buhin = home.open();

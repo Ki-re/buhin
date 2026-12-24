@@ -8,14 +8,16 @@ use crate::catalog::{CATEGORIES, STOCK_UNITS, find_category, is_stock_unit};
 use crate::error::{ConflictReason, Error, Result};
 use crate::id::PartId;
 use crate::model::{Dimensions, MovementReason, Part};
-use crate::normalize::{mfr_key, mpn_key, name_key, package_key};
 use crate::op::{Idempotency, Op, OpKind, Paths, Tx};
 use crate::store::ledger::{self, Movement};
 use crate::store::parts::{
-    DuplicateKeys, MatchedKey, NewPart, find_duplicates, insert_part, load_part, load_summary,
+    MatchedKey, NewPart, find_duplicates, insert_part, load_part, load_summary,
 };
 use crate::store::search::reindex_part;
 use crate::validate;
+
+/// How many similar parts one error returns.
+const MAX_CANDIDATES: usize = 20;
 
 /// Returns a part.
 pub struct PartGet;
@@ -122,9 +124,6 @@ impl Op for PartCreate {
 
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
         check_fields(input)?;
-        check_duplicates(tx, input)?;
-
-        let id = tx.new_id();
         let part = NewPart {
             name: input.name.clone(),
             category: input.category.clone(),
@@ -139,6 +138,9 @@ impl Op for PartCreate {
             extra: input.extra.clone(),
             notes: input.notes.clone(),
         };
+        check_duplicates(tx, &part, input.allow_duplicate)?;
+
+        let id = tx.new_id();
         insert_part(tx, id, &part)?;
         if input.initial_stock > 0 {
             ledger::post(
@@ -198,25 +200,8 @@ fn not_in_catalog(field: &str, value: &str, allowed: &[&str]) -> Error {
         .with_detail("allowed", allowed)
 }
 
-fn check_duplicates(tx: &Tx<'_>, input: &PartCreateInput) -> Result<()> {
-    let keys = DuplicateKeys {
-        name_key: name_key(&input.name),
-        mfr_key: input
-            .manufacturer
-            .as_deref()
-            .map(mfr_key)
-            .unwrap_or_default(),
-        mpn_key: input.mpn.as_deref().and_then(mpn_key),
-        category: input.category.clone(),
-        package_key: input
-            .package
-            .as_deref()
-            .map(package_key)
-            .unwrap_or_default(),
-        identity: None,
-        offers: Vec::new(),
-    };
-    let duplicates = find_duplicates(tx, &keys)?;
+fn check_duplicates(tx: &Tx<'_>, part: &NewPart, allow_duplicate: bool) -> Result<()> {
+    let duplicates = find_duplicates(tx, &part.keys())?;
     if let Some((id, _)) = duplicates.iter().find(|(_, key)| *key == MatchedKey::Hard) {
         return Err(Error::conflict(
             ConflictReason::UniqueKey,
@@ -225,15 +210,25 @@ fn check_duplicates(tx: &Tx<'_>, input: &PartCreateInput) -> Result<()> {
         .with_hint("Use the id of the existing part, or correct the manufacturer or the MPN.")
         .with_detail("existing", load_summary(tx, *id)?));
     }
-    if input.allow_duplicate || duplicates.is_empty() {
+    if allow_duplicate || duplicates.is_empty() {
         return Ok(());
     }
     // One part can share several keys; its entries are neighbours.
     let mut ids: Vec<PartId> = duplicates.into_iter().map(|(id, _)| id).collect();
     ids.dedup();
     let candidates = ids
-        .into_iter()
-        .map(|id| load_summary(tx, id))
+        .iter()
+        .take(MAX_CANDIDATES)
+        .map(|id| load_summary(tx, *id))
         .collect::<Result<Vec<_>>>()?;
-    Err(Error::possible_duplicate(candidates))
+    let error = Error::possible_duplicate(candidates);
+    if ids.len() <= MAX_CANDIDATES {
+        return Err(error);
+    }
+    let hint = format!(
+        "{} Only the {MAX_CANDIDATES} oldest of {} similar parts are listed.",
+        error.hint().unwrap_or_default(),
+        ids.len()
+    );
+    Err(error.with_hint(hint))
 }
