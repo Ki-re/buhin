@@ -78,6 +78,10 @@ fn the_list_shows_the_projects_with_a_status() {
     );
     assert!(page.text().contains("2 projects<"), "{}", page.text());
     assert_eq!(page.attribute("option[selected]", "value"), "all");
+    let clear = "#filter-form .actions a";
+    assert_eq!(texts(&page, clear), ["Clear filters"]);
+    assert_eq!(hrefs(&page, clear), ["/projects"]);
+    assert!(web.open("/projects", 200).texts(clear).is_empty());
 }
 
 #[test]
@@ -133,7 +137,10 @@ fn a_script_gets_the_same_complete_page() {
     let lamp = Lamp::new();
     lamp.archive("lamp");
     lamp.project("Radio", json!({}));
-    for path in ["/projects", "/projects/lamp?builds=2"] {
+    for (path, action, sort_links) in [
+        ("/projects", "/projects", 0),
+        ("/projects/lamp?builds=2", "/projects/lamp", 5),
+    ] {
         let mut request = lamp.site.request(Method::GET, path);
         set(&mut request, "hx-request", "true");
         let partial = lamp.site.send(request);
@@ -147,7 +154,11 @@ fn a_script_gets_the_same_complete_page() {
             }
             text
         };
-        assert_eq!(without_keys(&partial), without_keys(&lamp.open(path, 200)));
+        let page = lamp.open(path, 200);
+        assert_eq!(without_keys(&partial), without_keys(&page));
+        // The checker compares the other attributes of each element that has this one.
+        assert_eq!(page.attribute("#filter-form", "hx-get"), action);
+        assert_eq!(page.texts("thead a[hx-get]").len(), sort_links);
     }
 }
 
@@ -168,6 +179,7 @@ fn a_project_is_added() {
         "Saved.",
     );
     assert_eq!(texts(&page, "h1"), ["Desk lamp"]);
+    assert_eq!(texts(&page, "main .recorded-text"), ["Warm\nlight"]);
     let stored = web.stored("lamp");
     assert_eq!(stored["description"], "Warm\nlight");
     assert_eq!(stored["currency"], "USD");
@@ -378,20 +390,31 @@ fn a_confirmation_changes_nothing_by_itself() {
     let lamp = Lamp::new();
     let line = lamp.line_page(&lamp.led);
     let stored = lamp.stored("lamp");
-    for (page, cancel, question) in [
+    for (page, cancel, question, sentence, path) in [
         (
             "/projects/lamp/archive",
             "/projects/lamp",
             "Archive “Desk lamp”?",
+            "It cannot be changed until you restore it. Its BOM and the parts taken for it are \
+             kept.",
+            &["Projects", "Desk lamp", "Archive project"][..],
         ),
         (
             &format!("{line}/remove"),
             &line,
             "Remove “LED” from the BOM?",
+            "The line is deleted with its references and notes, which cannot be undone. Stock \
+             already taken stays with the project.",
+            &["Projects", "Desk lamp", "Edit BOM line", "Remove line"],
         ),
     ] {
         let answer = lamp.open(page, 200);
         assert_eq!(texts(&answer, "h1"), [question]);
+        assert_eq!(texts(&answer, "main .sentence"), [sentence]);
+        assert_eq!(texts(&answer, ".breadcrumbs li"), path);
+        // The last link leads where "Cancel" does.
+        let links = hrefs(&answer, ".breadcrumbs a");
+        assert_eq!(links.last().map(String::as_str), Some(cancel));
         assert_eq!(answer.texts("main form").len(), 1);
         assert!(hrefs(&answer, "main .actions a").contains(&cancel.to_owned()));
         Sheet::of(&answer, page);

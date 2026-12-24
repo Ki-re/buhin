@@ -95,6 +95,56 @@ fn a_project_shows_its_costed_bom() {
     assert_eq!(row[1], "8 pcs");
 }
 
+#[test]
+fn the_filter_chooses_the_currency_of_the_costs() {
+    let lamp = Lamp::new();
+    lamp.offer(
+        &lamp.led,
+        json!({ "supplier": "Example Dollar" }),
+        "USD",
+        "0.3",
+    );
+    for (currency, offer, unit, cost, sums) in [
+        ("USD", "Example Dollar", "0.3", "0.9", "2.9 USD"),
+        ("EUR", "Example Shop", "0.2", "0.6", "0.6 EUR, 2 USD"),
+    ] {
+        let page = lamp.open(&format!("{PROJECT}?currency={currency}"), 200);
+        let rows = cells(&page, "BOM lines");
+        let row = rows.iter().find(|row| row[0] == "LED").unwrap();
+        let amount = |number: &str| format!("{number} {currency}");
+        assert_eq!(
+            row[6..11],
+            [
+                offer.to_owned(),
+                amount(unit),
+                amount(cost),
+                "3 pcs".to_owned(),
+                amount(cost),
+            ]
+        );
+        assert_eq!(value(&page, "Parts cost").as_deref(), Some(sums));
+
+        // The page shows what the operation answers for the same currency.
+        let input = json!({ "project": "lamp", "currency": currency });
+        let bom = lamp.site.output("bom_get", &input)["bom"].clone();
+        let lines = bom["lines"].as_array().unwrap();
+        let line = lines.iter().find(|line| line["name"] == "LED").unwrap();
+        assert_eq!(line["pinned_offer_id"], Value::Null);
+        assert_eq!(line["supplier"], offer);
+        assert_eq!(line["currency"], currency);
+        assert_eq!(line["unit_price"], unit);
+        assert_eq!(line["line_cost"], cost);
+        assert_eq!(line["buy_cost"], cost);
+        for (term, sums) in [("Parts cost", "material_cost"), ("To buy", "buy_cost")] {
+            let sums = bom[sums].as_object().unwrap().iter();
+            let sums: Vec<_> = sums
+                .map(|(code, sum)| format!("{} {code}", sum.as_str().unwrap()))
+                .collect();
+            assert_eq!(value(&page, term), Some(sums.join(", ")), "{term}");
+        }
+    }
+}
+
 /// The page of a project also answers for addresses that have no filter (DESIGN section 4.13).
 #[test]
 fn only_the_project_and_its_downloads_have_a_filter() {
@@ -207,6 +257,8 @@ fn the_bom_can_be_sorted() {
     ] {
         assert_eq!(sorted(column, "asc"), ascending, "{column}");
         assert_eq!(sorted(column, "desc"), descending, "{column}");
+        // An unknown direction is ignored, and the column is not.
+        assert_eq!(sorted(column, "up"), ascending, "{column}");
     }
 
     let page = lamp.open(
@@ -227,6 +279,15 @@ fn the_bom_can_be_sorted() {
         .map(link)
     );
     assert_eq!(page.hidden("sort"), "short");
+    assert_eq!(page.hidden("dir"), "asc");
+    let page_down = lamp.open("/projects/lamp?sort=short&dir=desc", 200);
+    assert_eq!(page_down.hidden("sort"), "short");
+    assert_eq!(page_down.hidden("dir"), "desc");
+    // Only a filter can be cleared, not the order.
+    let clear = "#filter-form .actions a";
+    assert_eq!(texts(&page, clear), ["Clear filters"]);
+    assert_eq!(hrefs(&page, clear), [PROJECT]);
+    assert!(page_down.texts(clear).is_empty());
     let downloads = hrefs(&page, "#list .actions a");
     let expected = ["csv", "markdown", "json"]
         .map(|format| format!("{LINES}/export?builds=2&currency=USD&format={format}"));
@@ -356,6 +417,13 @@ fn a_line_is_added() {
     });
     let switch = lamp.part("Switch", traits);
     let page = lamp.open(&format!("{ADD}?query=switch"), 200);
+    assert_eq!(page.attribute("#filter-query", "value"), "switch");
+    assert_eq!(hrefs(&page, "#filter-form .actions a"), [ADD]);
+    assert_eq!(
+        texts(&page, ".breadcrumbs li"),
+        ["Projects", "Desk lamp", "Add BOM line"]
+    );
+    assert_eq!(hrefs(&page, ".breadcrumbs a"), ["/projects", PROJECT]);
     let options = texts(&page, "#line-part_id option, #line-part-id option");
     assert_eq!(
         options,
@@ -589,7 +657,11 @@ fn a_line_is_changed() {
 fn saving_a_line_as_it_is_changes_nothing() {
     let lamp = Lamp::new();
     let text = "One\ntwo  \n\nthree";
-    for (part, offer) in [(&lamp.resistor, Some(&lamp.offer)), (&lamp.wire, None)] {
+    for (part, offer) in [
+        (&lamp.resistor, Some(&lamp.offer)),
+        (&lamp.led, None),
+        (&lamp.wire, None),
+    ] {
         lamp.lines(
             "lamp",
             json!([{ "part_id": part, "quantity": 4, "refs": text, "notes": text, "offer_id": offer }]),
@@ -604,6 +676,15 @@ fn saving_a_line_as_it_is_changes_nothing() {
         page
     };
     assert_same(&lamp.wire);
+    // Costs use an offer that the line is not pinned to, and saving does not pin it.
+    let led = lamp.line("lamp", &lamp.led);
+    assert_ne!(led["offer_id"], Value::Null);
+    assert_eq!(led["pinned_offer_id"], Value::Null);
+    let page = assert_same(&lamp.led);
+    assert_eq!(
+        Sheet::of(&page, &lamp.line_page(&lamp.led)).get("offer_id"),
+        ""
+    );
     let page = assert_same(&lamp.resistor);
     assert_eq!(
         texts(&page, "select option"),
@@ -857,12 +938,17 @@ fn parts_are_never_taken_twice() {
 #[test]
 fn a_download_is_the_export_of_the_operation() {
     let lamp = Lamp::new();
+    lamp.offer(&lamp.led, json!({ "supplier": "Dollar" }), "USD", "0.3");
     for format in ["csv", "markdown", "json"] {
-        let url = format!("{LINES}/export?builds=2&currency=USD&format={format}");
+        // Not the currency of the project, which would be used without the parameter.
+        let url = format!("{LINES}/export?builds=2&currency=EUR&format={format}");
         let file = lamp.site.get(&url);
         assert_eq!(file.status, 200);
-        let input = json!({ "project": "lamp", "builds": 2, "currency": "USD", "format": format });
+        let mut input = json!({ "project": "lamp", "builds": 2, "format": format });
+        let default = lamp.site.output("bom_export", &input);
+        input["currency"] = "EUR".into();
         let export = lamp.site.output("bom_export", &input);
+        assert_ne!(export["content"], default["content"], "{format}");
         assert_eq!(file.text(), export["content"], "{format}");
         // No text type, so a browser never opens it as a page.
         assert_eq!(file.header("content-type"), "application/octet-stream");
