@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Serialize, Serializer};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use super::json::Json;
 use crate::catalog;
@@ -22,8 +22,6 @@ pub const VERSION: u32 = 1;
 
 const MAX_PARTS: usize = 10_000;
 const MAX_BLOB_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-/// More values than this cannot fit the 64 KiB that `validate::extra` allows.
-const MAX_EXTRA_VALUES: usize = 64 * 1024;
 
 /// The contents of `manifest.json`. To read one, open the package.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -605,10 +603,8 @@ fn optional_measure(json: &Json) -> Result<Option<f64>> {
 }
 
 fn measure(json: &Json) -> Result<f64> {
-    let value: f64 = json.parse()?;
-    // The rule belongs to the model, which applies it when it reads a measure.
-    serde_json::from_value::<Dimensions>(json!({ "length_mm": value }))
-        .map_err(|error| json.invalid(&format!("cannot be read: {error}")))?;
+    let value = json.parse()?;
+    json.check(|pointer| validate::measure(pointer, value))?;
     Ok(value)
 }
 
@@ -625,8 +621,9 @@ fn read_params(json: &Json) -> Result<BTreeMap<String, String>> {
 }
 
 fn read_extra(json: &Json) -> Result<Extra> {
-    // A few bytes of text can take hundreds in memory, so they are counted first.
-    if count_values(json.text()) > MAX_EXTRA_VALUES {
+    // A few bytes of text can take hundreds in memory, so the values are counted first: more of
+    // them than bytes allowed cannot fit.
+    if count_values(json.text()) > validate::MAX_EXTRA_BYTES {
         return Err(json.invalid("must be at most 64 KiB of JSON"));
     }
     let extra = json.parse_or_default()?;

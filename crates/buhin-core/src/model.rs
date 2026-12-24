@@ -13,6 +13,7 @@ use crate::id::{AttachmentId, MovementId, OfferId, PartId, ProjectId, SupplierId
 use crate::money::{Currency, Money};
 use crate::text::text_enum;
 use crate::time::Timestamp;
+use crate::validate;
 
 /// A component with everything known about it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -274,10 +275,9 @@ pub struct MountingHole {
 
 fn measure<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
     let value = f64::deserialize(deserializer)?;
-    if value.is_finite() && value >= 0.0 {
-        return Ok(value);
-    }
-    Err(D::Error::custom("a measure must be zero or more"))
+    // The deserializer does not know the field; its caller reports the path.
+    validate::measure("measure", value).map_err(D::Error::custom)?;
+    Ok(value)
 }
 
 fn optional_measure<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {

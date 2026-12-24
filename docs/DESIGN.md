@@ -2150,8 +2150,10 @@ binary, and served from Buhin's own origin as `/static/htmx.min.js`.
 | Date and time | ISO to the minute, in UTC and marked so, inside `<time datetime>` | `2026-12-24 10:00 UTC` |
 | File size | One decimal, powers of 1000: B, kB, MB. Limits are written as the specification does | `18.2 kB`, "at most 256 MiB" |
 
-Lists use the date; stock movements use date and time. Relative times ("2 hours
-ago") are not used. A number is entered with a decimal point; a comma is an error
+Lists use the date; stock movements use date and time. The functions `date` and
+`date_time` in `ui/time.rs` render the two `<time>` formats, because a page cannot
+write the element itself (section 8.1, S8). Relative times ("2 hours ago") are not
+used. A number is entered with a decimal point; a comma is an error
 that says so. Prices the store calculated have "(calculated)" in their label.
 
 ### 6.3 Recorded text
@@ -2240,8 +2242,10 @@ hostile text (every free text field holds `<b title="x">&'`).
   `position: sticky`. The at-rules of `components.css` are the two of section 2.7.
 - S7. No `.css` or `.js` file exists outside `ui/`, and `htmx.min.js` is the only
   `.js` file.
-- S8. Outside `ui/`, no `.rs` file contains `html!`, `PreEscaped`, or a string
-  literal with `<` directly followed by a letter, `/` or `!`. Test code is exempt.
+- S8. Outside `ui/`, no `.rs` file contains `html!`, `html_lazy!`, `PreEscaped`,
+  `already_escaped` (the ways `maud` offers to write markup and to skip escaping), or
+  a string literal with `<` directly followed by a letter, `/` or `!`. Test code is
+  exempt.
   Pages therefore cannot write an element or a `class`; they call component
   functions and pass their results to `stack` or `split`.
 - S9. `ui/components.css` contains `minmax(0, 1fr)` in the rules for `.page`,
@@ -2252,8 +2256,8 @@ hostile text (every free text field holds `<b title="x">&'`).
   `width: 100%` in the rule for `.input`, `max-width: 100%` in the rule for
   `.input-number`, and `min-width: 0` in a rule for the fields of `.filter-form` and
   of `.field-group`.
-- S10. Inside `ui/`, `PreEscaped` occurs nowhere; the document type comes from
-  `maud::DOCTYPE`.
+- S10. Inside `ui/`, `PreEscaped` and `already_escaped` occur nowhere; the document
+  type comes from `maud::DOCTYPE`.
 - S11. In the narrow block of `ui/tokens.css`, `--text-body` and `--text-code` have the
   size `1rem`. In `ui/components.css` the text of `.input`, `.input-number` and
   `.input-lines` is one of these two tokens, or inherited from `body`.

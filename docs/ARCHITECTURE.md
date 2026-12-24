@@ -54,9 +54,11 @@ Tests never use the default home. They create a temporary one (`testkit::TestHom
 
 - Reads run in a deferred transaction (one consistent snapshot per operation).
 - Writes run in `BEGIN IMMEDIATE`. Never upgrade a read transaction to a write.
-- `SQLITE_BUSY` on `BEGIN IMMEDIATE` is retried with jittered backoff for up to
-  30 s, then surfaces as `busy` (retryable). Once the lock is held nothing else
-  can return busy, so an operation's `run` executes **at most once** per call.
+- `SQLITE_BUSY` on `BEGIN IMMEDIATE` (and `SQLITE_PROTOCOL`, a lost race while
+  starting to use the WAL) is retried with jittered backoff for up to 30 s, the
+  waits inside SQLite included, then surfaces as `busy` (retryable). Once the
+  lock is held nothing else can return busy, so an operation's `run` executes
+  **at most once** per call.
 - Every transaction first compares `user_version` with the binary's schema
   version; a mismatch fails with `store` (`details.reason = "upgraded"`). This
   stops a long-lived process from writing to a store a newer binary migrated.
@@ -74,12 +76,16 @@ Tests never use the default home. They create a temporary one (`testkit::TestHom
 1. Stream to `tmp/<random uuid>` while hashing and counting; stop with
    `invalid_input` (naming the path field) past the 256 MiB limit; `fsync` the
    file.
-2. If `blobs/<aa>/<hash>` already exists, delete the temp file: success.
-3. Otherwise rename the temp file into place. If the rename fails and the
-   destination now exists, delete the temp file: success. On Windows, retry the
-   rename a few times on "access denied" or "sharing violation".
+2. If `blobs/<aa>/<hash>` already exists, delete the temp file and continue with
+   step 4.
+3. Otherwise link the temp file into place and remove it. A link never replaces a
+   file: if it fails because the destination exists, that is step 2. On Windows,
+   retry the link a few times on "access denied" or "sharing violation".
 4. On Unix, `fsync` the fan-out directory (and `blobs/` when the fan-out
    directory was just created).
+
+The home must be on a file system with hard links (NTFS, ext4, APFS and the like;
+not FAT or exFAT): on any other, `put` fails with `io` and a hint to move the store.
 
 An existing blob is never replaced or deleted: version 1 never deletes a blob
 file (`attachment_remove` removes the row only). A blob is always written before
@@ -373,7 +379,7 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 | `mounting_holes` | 200 entries |
 | `tags` | 50 tags of at most 50 characters |
 | Parameters | 100 per part; key `[a-z][a-z0-9_]{0,63}`; text 200 characters |
-| `extra` | 64 KiB serialized |
+| `extra` | 64 KiB serialized, 32 levels of nesting |
 | URL | 2 000 characters, `http` or `https`, no user information; no white space, control characters or backslashes; a host; a numeric port if any |
 | Offers per part, price breaks per offer, attachments per part | 100, 50, 200 |
 | Any quantity | 1 to 1 000 000 000 (`stock_set`, `initial_stock` and a manifest's `stock.on_hand` from 0) |
@@ -381,14 +387,17 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 | `idempotency_key` | 1 to 128 printable ASCII characters |
 | `sha256` | 64 lowercase hexadecimal characters |
 | `part_search` `query` | 500 characters and 20 distinct terms |
+| `limit` of a list | 1 to 500 |
 | Attachment file | 256 MiB |
 
 ### Approved dependencies
 
 `buhin-core`: `rusqlite` (`bundled`), `serde`, `serde_json` (`float_roundtrip`),
 `serde_path_to_error`, `schemars`, `thiserror`, `uuid` (`v7`), `sha2`, `time`, `zip`
-(`default-features = false`, `deflate`); dev: `tempfile`, `proptest`.
-`buhin-cli`: `clap`. `buhin-web`: `axum`, `tokio`, `maud`, `getrandom`.
+(`default-features = false`, `deflate`), and `tempfile` as an optional dependency of
+the `testkit` feature; dev: `tempfile`, `proptest`.
+`buhin-cli`: `clap`. `buhin-web`: `axum`, `tokio`, `maud`, `getrandom`; dev:
+`scraper` (`default-features = false`), `cssparser`, `sha2`.
 Anything else is a primitive request.
 
 ## 5. Operations
@@ -474,7 +483,7 @@ Idempotency rows are kept forever in version 1.
   Object fields (`params`, `dimensions`, `extra`) merge per key, `null` removing
   the key; arrays (`tags`) are replaced whole. `*_set` operations replace the
   record they address; `*_update` operations patch. The registry test asserts
-  that no property inside a `patch` object is `required` or has a `default`.
+  that no direct property of a `patch` object is `required` or has a `default`.
 
 ### Rules for `Output` types
 
@@ -491,8 +500,8 @@ Idempotency rows are kept forever in version 1.
 - Quantities of stock are positive integers named `quantity`; the operation's
   reason gives the sign.
 - Money: `{ "pack_price": "1.20", "currency": "USD" }` — decimal strings.
-- Lists: `limit` (default 50, `part_search` 20; max 500) and `offset`; the output
-  is `{ items, total }`.
+- Lists: `limit` (1 to 500; default 50, `part_search` 20) and `offset`; the output
+  is `{ items, total }`. A `limit` out of range is `invalid_input`, never clamped.
 - Paths (`PATHS != None`): a path input must be absolute; a relative path is
   `invalid_input`. A destination that is an existing directory gets the stored
   safe filename appended. An existing file is not replaced unless
@@ -519,7 +528,7 @@ Every interface returns the same error object:
 | `insufficient_stock` | `details.shortages` | 4 |
 | `busy` | Store locked for too long; retryable | 5 |
 | `package_invalid` | Malformed or oversized `.buhin`; `details.pointer` | 1 |
-| `io` | A path given by the caller could not be read or written | 1 |
+| `io` | A path given by the caller, or a file of the store, could not be read or written | 1 |
 | `store` | The store cannot be used; `details.reason` is `not_a_buhin_store`, `too_new`, `upgraded` or `corrupt` | 1 |
 | `internal` | A bug; never expected | 1 |
 

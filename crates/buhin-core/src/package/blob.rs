@@ -1,9 +1,10 @@
 //! Copying content while its size and SHA-256 are verified.
 
-use std::fmt::Write as _;
 use std::io::{self, ErrorKind, Read, Write};
 
 use sha2::{Digest, Sha256};
+
+use crate::text::hex;
 
 const BUFFER_BYTES: usize = 64 * 1024;
 
@@ -49,12 +50,4 @@ pub(super) fn copy_verified(
 /// The SHA-256 of `bytes` in lowercase hexadecimal.
 pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        // Writing to a `String` cannot fail.
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
 }
