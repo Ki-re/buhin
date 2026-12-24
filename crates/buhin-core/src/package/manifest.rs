@@ -32,7 +32,8 @@ const ID: &str = "must be a UUID in lowercase with hyphens";
 const TIME: &str = "must be an RFC 3339 date and time such as 2026-12-24T10:00:00.000Z";
 const CURRENCY: &str = "must be three capital letters such as USD";
 const AMOUNT: &str = "must be an amount such as \"0.0021\": from 0 to 1000000000, with at most six digits after the decimal point";
-const EXTRA: &str = "must be a JSON object nested at most 32 levels deep";
+const EXTRA: &str =
+    "must be a JSON object of valid text and numbers in range, nested at most 32 levels deep";
 
 /// The contents of `manifest.json`. To read one, open the package.
 #[derive(Debug, Clone, PartialEq, Serialize)]

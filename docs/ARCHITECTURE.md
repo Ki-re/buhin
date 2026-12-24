@@ -545,7 +545,7 @@ Every interface returns the same error object:
 | `idempotency_conflict` | Key reused with a different input | 4 |
 | `insufficient_stock` | `details.shortages`: `part_id`, `requested`, `on_hand` and `shortage` of each short part; from `bom_allocate` also `name` and `stock_unit` | 4 |
 | `busy` | Store locked for too long; retryable | 5 |
-| `package_invalid` | Malformed or oversized `.buhin`; `details.pointer` | 1 |
+| `package_invalid` | Malformed or oversized `.buhin`; `details.pointer`, and for an exceeded limit of the reader `details.limit` and `details.max` | 1 |
 | `io` | A path given by the caller, or a file of the store, could not be read or written | 1 |
 | `store` | The store cannot be used; `details.reason` is `not_a_buhin_store`, `too_new`, `upgraded` or `corrupt` | 1 |
 | `internal` | A bug; never expected | 1 |

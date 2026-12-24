@@ -153,6 +153,15 @@ fn open(bytes: Vec<u8>) -> Result<Package<Cursor<Vec<u8>>>> {
     Package::open(Cursor::new(bytes))
 }
 
+/// Opens with the highest limits that can be asked for.
+fn open_without_limits(bytes: Vec<u8>) -> Result<Package<Cursor<Vec<u8>>>> {
+    let limits = ReadLimits {
+        max_manifest_bytes: u64::MAX,
+        max_package_parts: usize::MAX,
+    };
+    Package::open_with(Cursor::new(bytes), limits)
+}
+
 fn open_manifest(manifest: &Value) -> Result<Package<Cursor<Vec<u8>>>> {
     open(package_of(manifest.to_string().as_bytes()))
 }
@@ -635,6 +644,16 @@ fn a_damaged_file_is_not_quoted() {
 }
 
 #[test]
+fn an_extra_that_is_no_valid_data_names_the_rule() {
+    for extra in ["{\"a\":1e999}", "{\"a\":\"\\ud800\"}"] {
+        let error = error_with_text("extra", extra);
+        assert_invalid(&error, "/parts/0/extra");
+        let rule = "valid text and numbers in range";
+        assert!(error.message().contains(rule), "{extra}: {error}");
+    }
+}
+
+#[test]
 fn extra_is_kept_as_text() {
     // Each part is just within its own limit. Parsed, one takes about 100 times its text.
     let extra = format!("{{\"a\":[{}]}}", vec!["{\"\":0}"; 9_350].join(","));
@@ -788,7 +807,12 @@ fn attachment(number: usize, size: u64, sha256: &str) -> Value {
 fn a_package_has_at_most_ten_thousand_parts() {
     let parts = |count: usize| (0..count).map(|n| minimal_part(n + 10)).collect();
     open_manifest(&sample_with("/parts", parts(10_000))).unwrap();
-    let error = assert_rejected(&sample_with("/parts", parts(10_001)), "/parts");
+    let too_many = sample_with("/parts", parts(10_001));
+    let error = assert_rejected(&too_many, "/parts");
+    assert_limit(&error, "max_package_parts", 10_000);
+    // A reader cannot raise the limit.
+    let error = open_without_limits(package_of(too_many.to_string().as_bytes())).unwrap_err();
+    assert_invalid(&error, "/parts");
     assert_limit(&error, "max_package_parts", 10_000);
 }
 
@@ -1074,9 +1098,11 @@ fn the_manifest_has_a_cap_whatever_size_is_declared() {
     let mut manifest = sample().to_string().into_bytes();
     manifest.resize(usize::try_from(MAX_MANIFEST_BYTES).unwrap() + 1, b' ');
     let mut bytes = package_of(&manifest);
-    let error = open(bytes.clone()).unwrap_err();
-    assert_invalid(&error, "");
-    assert_limit(&error, "max_manifest_bytes", 64 * 1024 * 1024);
+    for open in [open, open_without_limits] {
+        let error = open(bytes.clone()).unwrap_err();
+        assert_invalid(&error, "");
+        assert_limit(&error, "max_manifest_bytes", 64 * 1024 * 1024);
+    }
 
     declare_size(&mut bytes, "manifest.json", 100);
     assert_invalid(&open(bytes).unwrap_err(), "");

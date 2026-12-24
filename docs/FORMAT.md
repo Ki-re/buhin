@@ -5,7 +5,8 @@ A `.buhin` file carries component definitions between Buhin stores. Media type:
 
 ## Container
 
-- A ZIP archive. Entries are stored or deflated; no encryption, no multi-disk.
+- A ZIP archive. Entries are stored or deflated; no encryption, no multi-disk. A
+  ZIP64 end record is never used.
 - `manifest.json` — required, UTF-8 JSON. Writers put it first.
 - `blobs/<sha256>` — attachment contents, named by the lowercase hex SHA-256 of
   the uncompressed bytes.
