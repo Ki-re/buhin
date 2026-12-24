@@ -228,7 +228,7 @@ fn sender(dir: &TempDir) -> (Side, [String; 2]) {
             "length_mm": 2.0, "width_mm": 1.25, "pin_count": 2, "notes": "without solder",
             "mounting_holes": [{"x_mm": 0.1, "y_mm": 1, "diameter_mm": 3.2}],
         },
-        "params": {"R": "4k7", "tolerance": "1%", "colour_code": "yellow"},
+        "params": {"R": "4k7", "tolerance": "1%", "gain": 100, "colour_code": "yellow"},
         "extra": {"bin": [1, null, {"a": 1.5}]}, "notes": "from the old lamp",
         "initial_stock": 250,
         "offers": [

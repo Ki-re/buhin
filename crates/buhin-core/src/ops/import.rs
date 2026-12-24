@@ -85,13 +85,20 @@ fn hashes(package: &Package<File>) -> BTreeSet<String> {
 /// `index` is its place in the package and `at` the time its records get.
 fn incoming(part: &ManifestPart, index: usize, at: Timestamp) -> Result<(Part, Vec<String>)> {
     let pointer = format!("/parts/{index}/params");
-    let params = resolve_params(part, &pointer)?;
+    let mut params = resolve_params(part, &pointer)?;
+    // As it is loaded, so that the same plain number is no change.
+    for value in params.values.values_mut() {
+        value.unit = value.unit.take().filter(|unit| !unit.is_empty());
+    }
     // The warnings of the resolver quote the keys.
     let warning = (!params.warnings.is_empty()).then(|| {
         format!("`{pointer}` has a key that is not in the dictionary; it is stored as given")
     });
     let extra = serde_json::from_str(part.extra.as_str())
         .map_err(|_| Error::internal("a checked `extra` cannot be read"))?;
+    // The orders are those of the store too: all rows of one import have one time.
+    let mut offers = part.offers.iter().map(offer).collect::<Result<Vec<_>>>()?;
+    offers.sort_by_key(|offer| offer.id);
     let attachments = part.attachments.iter().map(|file| Attachment {
         id: file.id,
         kind: file.kind,
@@ -102,6 +109,8 @@ fn incoming(part: &ManifestPart, index: usize, at: Timestamp) -> Result<(Part, V
         notes: file.notes.clone(),
         created_at: at,
     });
+    let mut attachments: Vec<_> = attachments.collect();
+    attachments.sort_by_key(|file| file.id);
     let part = Part {
         id: part.id,
         name: part.name.clone(),
@@ -122,8 +131,8 @@ fn incoming(part: &ManifestPart, index: usize, at: Timestamp) -> Result<(Part, V
         archived: false,
         created_at: at,
         updated_at: at,
-        offers: part.offers.iter().map(offer).collect::<Result<_>>()?,
-        attachments: attachments.collect(),
+        offers,
+        attachments,
         allocations: Vec::new(),
     };
     Ok((part, warning.into_iter().collect()))
@@ -163,6 +172,8 @@ fn offer(offer: &ManifestOffer) -> Result<Offer> {
             unit_price: unit_price.ok_or_else(|| Error::internal("a checked price is too high"))?,
         })
     });
+    let mut prices = prices.collect::<Result<Vec<_>>>()?;
+    prices.sort_by_key(|price| price.min_qty);
     Ok(Offer {
         id: offer.id,
         supplier: offer.supplier.clone(),
@@ -171,7 +182,7 @@ fn offer(offer: &ManifestOffer) -> Result<Offer> {
         currency: offer.currency.clone(),
         pack_qty: offer.pack_qty,
         moq: offer.moq,
-        prices: prices.collect::<Result<_>>()?,
+        prices,
         notes: offer.notes.clone(),
         checked_at: offer.checked_at,
         retired: false,
@@ -501,12 +512,17 @@ mod tests {
         let part = json!({
             "name": "4k7", "category": "resistor", "description": "d", "manufacturer": "Yageo",
             "mpn": "RC-1", "package": "0805", "tags": ["smd"], "notes": "n", "location": "A3",
-            "params": {"R": "4k7", "colour": "blue"}, "initial_stock": 3,
+            "params": {"R": "4k7", "gain": 100, "colour": "blue"}, "initial_stock": 3,
             "dimensions": {"length_mm": 2},
-            "offers": [{
-                "supplier": "LCSC", "sku": "C1", "currency": "USD", "pack_qty": 3,
-                "prices": [{"min_qty": 3, "pack_price": "1"}],
-            }],
+            "offers": [
+                {
+                    "supplier": "LCSC", "sku": "C1", "currency": "USD", "pack_qty": 3,
+                    "prices": [
+                        {"min_qty": 3, "pack_price": "1"}, {"min_qty": 9, "pack_price": "0.5"},
+                    ],
+                },
+                {"supplier": "Mouser", "currency": "EUR"},
+            ],
             "idempotency_key": "k",
         });
         let dir = tempfile::tempdir().unwrap();
@@ -527,6 +543,12 @@ mod tests {
         let receiver = to.open();
         let mut package = open(receiver.env(), path.to_str().unwrap()).unwrap();
         store_blobs(receiver.env(), &mut package).unwrap();
+        // Another writer may use another order.
+        let part = &mut package.manifest.parts[0];
+        part.offers.reverse();
+        for offer in &mut part.offers {
+            offer.prices.reverse();
+        }
         let options = serde_json::from_value(json!({"path": path})).unwrap();
         with_tx(&receiver, |tx| {
             import(tx, &package, &options).unwrap();
