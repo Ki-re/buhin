@@ -1748,7 +1748,8 @@ the record itself:
   region, so they change with it. `?notice=` still shows its alert at the top.
 - **Offer column:** the offer text of section 3.8 for the selected offer, as recorded
   text without a link: `Example Parts, C17414`. When `pinned_offer_id` equals
-  `offer_id`, " (pinned)" follows. The cell is empty when no offer is selected. A
+  `offer_id`, " (pinned)" follows. An unpriced line shows the offer it names in the
+  same way. The cell is empty when the part has no offer in use. A
   retired offer is never selected; the warning says that its pin was ignored.
 - **Caption** of the table: "BOM lines".
 - **An invalid `builds` or `currency`,** for example `builds=0`: the page has the error
@@ -1780,7 +1781,9 @@ the record itself:
 - **Editing a line.** The form starts with a description list (section 3.7): Part,
   linked to its page, then the values of the row for one build that are not fields:
   On hand, Short, Allocated, Unit price, Line cost, Buy, Buy cost, without those that
-  are empty. Nothing else on the page repeats them. After the form come the panel "Alternative offers", when
+  are empty. Nothing else on the page repeats them. An unpriced line that names an
+  offer also has "Supplier" after "Allocated", with the text of the offer column: the
+  supplier is known although the price is not. After the form come the panel "Alternative offers", when
   there are any, and an `actions` row with the link-button "Remove line", which
   leads to a confirmation page (section 5.4). References is a textarea like Notes,
   because a text input would drop the line breaks of stored references. When the line
@@ -1798,7 +1801,9 @@ the record itself:
 
 - **Alternative offers:** the `alternatives` of the line from `bom_get`. The table
   has the caption "Alternative offers" and the columns Supplier | SKU | Unit price
-  (calculated) | Line cost (calculated) | Buy | Buy cost (calculated). It has no
+  (calculated) | Line cost (calculated) | Buy | Buy cost (calculated). An amount that
+  is missing, because the offer has no price or its cost is too large, is an empty cell,
+  and "Buy" is then the shortage. The table has no
   actions: an offer is pinned with the field "Offer".
 - **Empty:** "This project has no parts yet. Add a BOM line." replaces the content
   of the BOM panel; the "Take parts from stock" panel is then not rendered. The BOM of
@@ -1909,7 +1914,7 @@ The page computes no other value: no cost, no sum, no shortage.
 | `supplier_list` | `total` |
 | `part_update`, `project_update` | `null` clears every field that the form can empty, except name, category and slug |
 | `project_get` | The part's name and stock unit in each allocation |
-| `bom_get` | The part's name and stock unit in each line; the same order of lines on every call; `pinned_offer_id`: the line's own pin exactly as stored, also when that offer is retired, and absent when the line is not pinned. It is separate from `offer_id`, the selected offer |
+| `bom_get` | The part's name and stock unit in each line; the same order of lines on every call; `pinned_offer_id`: the line's own pin exactly as stored, also when that offer is retired, and absent when the line is not pinned. It is separate from `offer_id`, the selected offer or the one that an unpriced line names |
 | `bom_set_lines` | Accepts as `offer_id` a retired offer when the line is already pinned to it, so that saving the line again keeps the pin |
 | `bom_allocate` | With `partial`: the part's name and stock unit in each reported shortage |
 | `package_inspect` | The package's name, author, creation time and `warnings`; for each part its name, category, package, manufacturer, MPN and stock unit, the number of its offers and of its attachments, and its stock when the file has it |
