@@ -66,9 +66,11 @@ When the primitives cannot express what your task needs:
 3. Continue with work that does not depend on it, and say in your report that
    you are blocked on the issue.
 
-The lead accepts, changes or rejects the request on the issue. An accepted
-primitive is implemented in its own PR and reviewed by someone who did not write
-it and did not request it.
+The lead accepts, changes or rejects the request on the issue. A small accepted
+primitive (a dependency line, a visibility change, a limit rule of a few lines)
+may be implemented in the pull request that needs it, with the request named in
+the description. A larger one gets its own pull request. In both cases it is
+reviewed by someone who did not write it and did not request it.
 
 ## Engineering rules
 

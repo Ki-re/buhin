@@ -146,9 +146,13 @@ struct Server {
 impl Server {
     /// The message to send back, if any.
     fn answer(&mut self, line: &[u8]) -> Option<Value> {
-        let Ok(message) = serde_json::from_slice::<Value>(line) else {
-            let error = RpcError::new(PARSE_ERROR, "Parse error: the line is not JSON");
-            return Some(failure(None, error));
+        // Without the line break, the place of the error is always in line 1.
+        let message = match serde_json::from_slice::<Value>(line.trim_ascii_end()) {
+            Ok(message) => message,
+            Err(error) => {
+                let message = format!("Parse error: the line is not JSON: {error}");
+                return Some(failure(None, RpcError::new(PARSE_ERROR, message)));
+            }
         };
         if message.get("id").is_none() && message.get("method").is_some_and(Value::is_string) {
             return None; // A notification; none of them concerns this server.
