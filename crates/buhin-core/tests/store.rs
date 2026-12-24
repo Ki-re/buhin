@@ -165,6 +165,8 @@ fn a_healthy_store_has_no_violations() {
     BlobStore::new(home.home())
         .put(b"orphan".as_slice(), "path")
         .unwrap();
+    // A file manager leaves such files; it is no content.
+    fs::write(home.home().blobs().join(".DS_Store"), "x").unwrap();
     assert_eq!(
         call(&buhin, "store_check", json!({})).unwrap(),
         json!({"ok": true, "orphan_blobs": 1})
@@ -232,6 +234,20 @@ fn damage_to_the_content_is_reported() {
     );
     assert_eq!(violations(&buhin, false), ["blob"]);
     sql(&home, &format!("UPDATE attachments SET sha256 = '{hash}'"));
+
+    // Content that cannot be read: a directory with the expected size.
+    fs::remove_file(&blob).unwrap();
+    fs::create_dir(&blob).unwrap();
+    let size = fs::metadata(&blob).unwrap().len();
+    sql(
+        &home,
+        &format!("UPDATE attachments SET size = {size}; UPDATE parts SET on_hand = 1"),
+    );
+    assert_eq!(violations(&buhin, true), ["stock", "blob"]);
+    sql(
+        &home,
+        "UPDATE attachments SET size = 7; UPDATE parts SET on_hand = 0",
+    );
 
     fs::remove_dir_all(home.home().blobs()).unwrap();
     let error = call(&buhin, "store_check", json!({})).unwrap_err();

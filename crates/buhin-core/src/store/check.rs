@@ -10,6 +10,7 @@ use rusqlite::OptionalExtension;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::blobs::BlobStore;
 use super::parts::load_part;
 use super::search::body;
 use crate::error::{Error, Result};
@@ -153,7 +154,10 @@ fn check_blobs(tx: &Tx<'_>, verify_hashes: bool, violations: &mut Vec<Violation>
         .collect::<rusqlite::Result<_>>()?;
     let mut referenced: HashSet<OsString> = HashSet::new();
     for (sha256, size) in expected {
-        if let Some(message) = blob_problem(tx, &sha256, size, verify_hashes)? {
+        // One bad file must not hide what else is wrong.
+        let problem = blob_problem(tx.env().blobs(), &sha256, size, verify_hashes)
+            .unwrap_or_else(|error| Some(format!("the content {sha256} cannot be read: {error}")));
+        if let Some(message) = problem {
             violations.push(violation("blob", message));
         }
         referenced.insert(sha256.into());
@@ -163,27 +167,19 @@ fn check_blobs(tx: &Tx<'_>, verify_hashes: bool, violations: &mut Vec<Violation>
 }
 
 fn blob_problem(
-    tx: &Tx<'_>,
+    blobs: &BlobStore,
     sha256: &str,
     size: i64,
     verify_hashes: bool,
 ) -> Result<Option<String>> {
-    let Ok(path) = tx.env().home().blob(sha256) else {
-        return Ok(Some(format!(
-            "an attachment has the malformed hash `{sha256}`"
-        )));
-    };
-    let Ok(metadata) = fs::metadata(path) else {
-        return Ok(Some(format!("the content {sha256} is missing")));
-    };
-    if i64::try_from(metadata.len()) != Ok(size) {
-        let actual = metadata.len();
+    let actual = blobs.size(sha256)?;
+    if i64::try_from(actual) != Ok(size) {
         return Ok(Some(format!(
             "the content {sha256} has {actual} bytes instead of {size}"
         )));
     }
     if verify_hashes {
-        let actual = tx.env().blobs().rehash(sha256)?;
+        let actual = blobs.rehash(sha256)?;
         if actual != sha256 {
             return Ok(Some(format!(
                 "the content {sha256} changed: its hash is {actual}"
@@ -196,7 +192,12 @@ fn blob_problem(
 fn count_orphans(blobs: &Path, referenced: &HashSet<OsString>) -> io::Result<i64> {
     let mut orphans = 0;
     for fan_out in fs::read_dir(blobs)? {
-        for blob in fs::read_dir(fan_out?.path())? {
+        let fan_out = fan_out?.path();
+        // File managers leave files such as `.DS_Store` here.
+        if !fan_out.is_dir() {
+            continue;
+        }
+        for blob in fs::read_dir(fan_out)? {
             if !referenced.contains(&blob?.file_name()) {
                 orphans += 1;
             }
