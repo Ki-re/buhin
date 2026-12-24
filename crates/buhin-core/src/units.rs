@@ -157,13 +157,27 @@ impl Notation {
         (is_unit && rest.is_empty()).then_some((decimals, 0))
     }
 
+    /// Whether a fraction before this suffix is one value; `50/60Hz` and `12/24V` are two.
+    fn takes_fraction(&self, suffix: &str) -> bool {
+        match self.symbol {
+            "W" => true,
+            "m" => matches!(suffix.trim_start(), "in" | "inch"),
+            _ => false,
+        }
+    }
+
     /// The value of a number without its sign.
     fn magnitude(&self, text: &str) -> Option<f64> {
         let (whole, rest) = split_digits(text)?;
-        if let Some(rest) = rest.strip_prefix('/')
-            && self.prefix != Prefix::Never
-        {
+        // `0603` is a package code, not 603.
+        if whole.len() > 1 && whole.starts_with('0') {
+            return None;
+        }
+        if let Some(rest) = rest.strip_prefix('/') {
             let (denominator, suffix) = split_digits(rest)?;
+            if !self.takes_fraction(suffix) {
+                return None;
+            }
             let small = |digits: &str| digits.parse::<u128>().ok().filter(|n| *n < FRACTION_LIMIT);
             let scaled = small(whole)? * 10_u128.pow(FRACTION_DIGITS.unsigned_abs());
             let quotient = scaled.checked_div(small(denominator)?)?;
@@ -396,6 +410,14 @@ mod tests {
                 error.hint().unwrap().contains(Notation::of(kind).examples),
                 "{text}"
             );
+            assert_eq!(
+                error
+                    .hint()
+                    .unwrap()
+                    .contains("`k_min`, `k_max` and `k_typ`"),
+                kind.is_quantity(),
+                "{text}"
+            );
         }
     }
 
@@ -434,7 +456,7 @@ mod tests {
         rejects(
             UnitKind::Resistance,
             &[
-                "-10", "+10", "10 V", "10kk", "2R2R", "2R2Ω", "R47", "10F", "4 k7", "4.7k3",
+                "-10", "+10", "10 V", "10kk", "2R2R", "2R2Ω", "R47", "10F", "4 k7", "4.7k3", "1/2k",
             ],
         );
     }
@@ -470,7 +492,7 @@ mod tests {
         );
         rejects(
             UnitKind::Capacitance,
-            &["-1uF", "100 nf", "100 NF", "1 H", "-0.1u"],
+            &["-1uF", "100 nf", "100 NF", "1 H", "-0.1u", "1/2uF"],
         );
         rejects(UnitKind::Inductance, &["-1uH", "1h", "1 F"]);
     }
@@ -515,9 +537,11 @@ mod tests {
         );
         rejects(
             UnitKind::Voltage,
-            &["3.3v", "--5V", "+-5V", "- 5V", "±5V", "5 A"],
+            &[
+                "3.3v", "--5V", "+-5V", "- 5V", "±5V", "5 A", "12/24V", "110/220V", "3/5V",
+            ],
         );
-        rejects(UnitKind::Current, &["500ma", "1 V", "~1A"]);
+        rejects(UnitKind::Current, &["500ma", "1 V", "~1A", "10/20A"]);
         rejects(
             UnitKind::Power,
             &[
@@ -558,7 +582,10 @@ mod tests {
             UnitKind::LuminousIntensity,
             &[("300mcd", 0.3, "300 mcd"), ("1.2 cd", 1.2, "1.2 cd")],
         );
-        rejects(UnitKind::Frequency, &["16mhz", "16Mhz", "-1Hz", "1 H"]);
+        rejects(
+            UnitKind::Frequency,
+            &["16mhz", "16Mhz", "-1Hz", "1 H", "50/60Hz", "50/60"],
+        );
         rejects(UnitKind::Charge, &["2000 mA", "2 Wh", "-1Ah"]);
         rejects(UnitKind::LuminousIntensity, &["300 lm", "-1cd"]);
     }
@@ -583,7 +610,10 @@ mod tests {
         // A bare prefix or an infix `m` could mean metres or millimetres.
         rejects(
             UnitKind::Length,
-            &["5M", "5k", "1m5", "5min", "5kin", "5ft", "-5mm"],
+            &[
+                "5M", "5k", "1m5", "5min", "5kin", "5ft", "-5mm", "16/20mm", "1/4", "1/4 m",
+                "1/4cm",
+            ],
         );
     }
 
@@ -651,7 +681,8 @@ mod tests {
                 kind,
                 &[
                     "", " ", ".", "-", ".5", "5.", "1.2.3", "1e3", "1e-7", "NaN", "inf",
-                    "infinity", "0x10", "1_000", "1 000", "٣", "5 x", "<5", "5\0", &too_long,
+                    "infinity", "0402", "0603", "0805", "00", "00.5", "0x10", "1_000", "1 000",
+                    "٣", "5 x", "<5", "5\0", &too_long,
                 ],
             );
             for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -739,7 +770,7 @@ mod tests {
             let expected = parse(kind, &format!("{whole}.{decimals:03}nF")).si().to_bits();
             for text in [
                 format!("{whole}n{decimals:03}"),
-                format!("{whole}{decimals:03}pF"),
+                format!("{}pF", whole * 1_000 + u64::from(decimals)),
                 format!("0.{whole:06}{decimals:03}mF"),
                 format!("0.000{whole:06}{decimals:03}"),
             ] {
