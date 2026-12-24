@@ -347,6 +347,9 @@ impl Op for PartUpdate {
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
         let id = input.part_id;
         let stored = load_part(tx, id)?;
+        if stored.archived {
+            return Err(ledger::archived("part", &stored.name));
+        }
         if let Some(expected) = input.expected_revision
             && expected != stored.revision
         {

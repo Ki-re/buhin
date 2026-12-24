@@ -599,6 +599,47 @@ fn a_part_is_archived_and_restored() {
 }
 
 #[test]
+fn an_archived_part_is_not_edited() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let id = json!(add_part(&buhin, "a", 0));
+    let edit = json!({"part_id": id, "patch": {"name": "b"}});
+    let mut first = buhin
+        .call("part_update", edit.clone(), &keyed("k"))
+        .unwrap();
+    let archived = archive(&buhin, &id, true);
+
+    // The part is refused before its revision, the values or whether they differ are looked at.
+    for (patch, revision) in [
+        (json!({"name": "c"}), json!(3)),
+        (json!({"name": "b"}), json!(3)),
+        (json!({}), json!(3)),
+        (json!({"name": "c"}), json!(1)),
+        (json!({"name": ""}), json!(3)),
+    ] {
+        for input in [
+            json!({"part_id": id, "patch": patch}),
+            json!({"part_id": id, "patch": patch, "expected_revision": revision}),
+        ] {
+            let error = fails(&buhin, "part_update", input, "conflict");
+            assert_eq!(error.details()["reason"], "archived");
+            assert!(error.hint().is_some());
+            assert_eq!(get(&buhin, &id), archived);
+        }
+    }
+
+    // An edit made before is still answered from memory.
+    first["replayed"] = json!(true);
+    assert_eq!(buhin.call("part_update", edit, &keyed("k")).unwrap(), first);
+    assert_eq!(get(&buhin, &id), archived);
+
+    archive(&buhin, &id, false);
+    let part = update(&buhin, &id, json!({"name": "c"}))["part"].take();
+    assert_eq!((&part["name"], &part["revision"]), (&json!("c"), &json!(5)));
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn a_part_that_has_the_state_already_does_not_change() {
     let home = TestHome::new();
     let buhin = home.open();
