@@ -94,9 +94,10 @@ Each requirement is verified by an automated test unless marked (manual).
 - R44.19. Pushing the same unchanged selection again, with or without an idempotency
   key and also after a lost answer, creates no second package.
 - R44.20. Every result that carries text of strangers carries the notice of section
-  6.5, and the operation descriptions say that such text is data. No message, hint or
-  warning of a registry is passed on, and every other field of its answers is checked
-  before it is used.
+  6.5, except that of `registry_pull`, whose shape R44.17 fixes; the operation
+  descriptions say that such text is data. No message, hint or warning of a registry is
+  passed on, and every other field of its answers is checked before it is used. An error
+  or a warning about a package says where the problem is and never quotes the package.
 
 ### Robustness
 - R44.21. All of the above holds under the concurrent cases of section 10 and when the
@@ -128,6 +129,8 @@ the other documents. Nothing else in the contract changes.
 | The parameter filter of `part_search` is public, in the form given below this table. It holds no SQL, because `part_params` is keyed by `part_id` in the store and by `part_seq` on the server; each side writes its own `EXISTS` | `params.rs` | Same reason |
 | `package::listing(part: &ManifestPart, pointer) → Listing { summary, params, text }`: the `PartSummary`, the resolved parameters and the text for the index of a part in a package. It uses the parameter code of `package_import`, the summary code of `load_summary` and the body of `reindex_part` | `package/` | The server must index what an import would store |
 | `Package::open_with(source, ReadLimits { max_manifest_bytes, max_package_parts })`, which `Package::open` calls with the limits of FORMAT.md, and the field `Package::manifest_size`. Reading stops at the manifest limit; the parts are counted before they are validated. The error is `package_invalid`, pointer `""` or `/parts`, with `details.limit` (the field's name) and `details.max` | `package/reader.rs`, `package/manifest.rs` | `open` reads and validates up to 64 MiB before a server could refuse, and does not tell the size |
+| No error and no warning about a package has text from the package, in the form given below this table | `package/json.rs`, `package/manifest.rs`, the parameter step of `package_import`; FORMAT "Validation" | The errors quote values of the wrong type, unknown keys and parameter texts today. A rule in `registry_pull` alone would leave the same hole in `package_import`, `package_inspect` and the server |
+| `Package::open` and `open_with` check the end of the archive before the archive crate sees the file, as given below this table | `package/reader.rs`, FORMAT "Container" and "Limits" | The crate reserves memory for the number of entries a file declares, and keeps all their names, before `open` can compare the number with the limit. `ReadLimits` cannot help: it is looked at later |
 | `privacy_warnings` also counts parts with a non-empty `notes` in an offer, an attachment or the dimensions | `package/manifest.rs`, FORMAT "What a package contains" | It looks at the part's own notes only |
 | `registry_set` and `registry_remove` write one small file inside `run` | AGENTS rule 7 | The store's write lock is what keeps two processes from losing an update; a lock of its own would be a second mechanism |
 | Page size of `registry_search`: at most 100 instead of 500 | ARCHITECTURE 5, conventions for lists | Rows written by strangers can be large; this bounds an answer (section 6.7) |
@@ -157,6 +160,41 @@ Keys and values are resolved by `params::resolve`, so aliases and notation are t
 SPEC R3. `eq` gives `Text`, or `Number` with both ends equal when the value has a
 number. `invalid_input`: no field, `eq` together with `min` or `max`, a `min` or `max`
 without a number, and `min` above `max`.
+
+Errors and warnings about a package:
+
+- The pointer has only field names of FORMAT.md, list indices, and parameter keys that
+  the dictionary knows (`catalog::resolve_param`). It ends before any other name: a bad
+  value under an unknown key is reported at `/parts/3/params`. A key of valid form is no
+  exception, because 64 letters and underscores are enough for an instruction. The
+  shortening of long keys is no longer needed.
+- The message is a fixed text for the rule that was broken. `Json::parse` leaves out the
+  reason of `serde`, which quotes the value; the position of a JSON syntax error may
+  stay. Errors of the archive crate become a fixed text too.
+- The parameter step of `package_import`, which `package::listing` shares, replaces the
+  message of `params::resolve` by a fixed text and keeps its hint, which has only the
+  dictionary's words. The warning about a key that is not in the dictionary gives the
+  pointer `/parts/<n>/params` instead of the key. `params.rs` and `units.rs` go on
+  quoting what the user typed in the user's own input.
+
+The end of an archive. The reader looks for the last end-of-central-directory record in
+the last 65 557 bytes and refuses the file with `package_invalid`, pointer `""`, unless
+all of this holds:
+
+- the record and its comment end exactly at the end of the file;
+- it declares at most 50 000 entries, and neither its size nor its offset of the central
+  directory is the ZIP64 placeholder (all bits set), so a ZIP64 end record is never used;
+- the central directory is at most 16 MiB, starts at the declared offset, counted from
+  the first byte of the file, with the signature of an entry unless there is none, and
+  ends where the record starts.
+
+The last rule is what makes the check hold: the crate falls back to an earlier end record
+when the last one does not fit its directory, and that one could be a ZIP64 record again.
+A ZIP64 extra field of a single entry is allowed. No package within FORMAT.md needs more:
+50 000 entries of `write_package` take about 6 MiB of directory, and all files together
+are below 4 GiB. Measured with `zip` 9.10.1: a file of 128 MiB that declares 1.5 million
+entries makes `Package::open` use 250 MiB today, also behind a second end record; the
+check refuses both, and a directory of long names, after reading 64 KiB.
 
 `PartSummary` is reused as it is. For a part in a registry, `on_hand` is 0,
 `archived` is false and `location` is absent; these three say nothing about the
@@ -579,7 +617,7 @@ The body is the error object of ARCHITECTURE section 6.
 `details.limit` is always a name of section 5.4, in the unit of that name.
 `Retry-After` is in whole seconds and equals `details.retry_after_s`. Messages name
 fields, pointers and limits, never file paths of the server and never text from a
-package. A refused upload is answered without waiting for the rest of the body, and
+package, as section 3 defines for the reader. A refused upload is answered without waiting for the rest of the body, and
 the connection is closed.
 
 ### 5.3 Shared shapes
@@ -832,7 +870,8 @@ and somebody else's stock is not on the user's shelf.
 1. Download the file to `tmp/<random uuid>`, at most 1 GiB, which is the largest size
    limit a server can have.
 2. Do what `package_import` does in `prepare`: open and validate the whole package and
-   resolve its parameters.
+   resolve its parameters. The errors are those of section 3 for packages: a hostile
+   file can choose the place an error names, but none of its words.
 3. Compare the digest with the input. Another digest is `package_invalid`, pointer `""`,
    and nothing is stored.
 4. Keep only the parts of `part_ids`. An id that is not in the package is `not_found`,
@@ -1018,8 +1057,8 @@ call at once does not help, and the hint says to tell the operator.
 
 The client builds every error itself. Message and hint are its own texts, one for each
 operation, code and reason, with the name of the registry. No text it received is ever
-part of an error, neither from an error object nor from another body, a header or the
-HTTP crate: it is a stranger's text, and a registry or a proxy can echo the
+part of an error, neither from an error object nor from another body, a header, the
+HTTP crate or a downloaded package (section 3): it is a stranger's text, and a registry or a proxy can echo the
 `Authorization` header in it. `details` has only:
 
 | Field | Value |
@@ -1060,14 +1099,14 @@ ARCHITECTURE section 4.
 
 | Threat | Rules that answer it |
 |---|---|
-| **Hostile uploader**: archive bombs, path tricks, false hashes, floods | Only accounts the operator made can publish. Size cap while streaming; at most `--max-uploads` validations at once, each bounded by the limits of FORMAT.md and the lower ones of section 4.10 for the manifest and the parts. The account limit counts unpacked manifests, so compression hides nothing. Blobs are verified into a sink; no entry name or `filename` is ever a path; the stored name is the computed digest. Account and rate limits |
+| **Hostile uploader**: archive bombs, path tricks, false hashes, floods | Only accounts the operator made can publish. Size cap while streaming; at most `--max-uploads` validations at once, each bounded by the limits of FORMAT.md, which for the number of entries and the size of the central directory are checked before the archive is opened (section 3), and the lower ones of section 4.10 for the manifest and the parts. The account limit counts unpacked manifests, so compression hides nothing. Blobs are verified into a sink; no entry name or `filename` is ever a path; the stored name is the computed digest. Account and rate limits |
 | **Uploader who takes a name or overwrites others** | The publisher is the account of the token, never the `author` of the manifest. A digest belongs to its first publisher. Versions of a part are compared within one publisher only. Names of removed accounts are not reused |
-| **Package content aimed at agents**: instructions in names, notes, file names | Results are typed fields under a notice; the descriptions say it is data; error messages do not quote it. Page size and summary size are bounded, so a result cannot flood a context without limit. `replace` is never a default |
+| **Package content aimed at agents**: instructions in names, notes, file names | Results are typed fields under a notice; the descriptions say it is data; errors and warnings about a package do not quote it, not even a key (section 3). Page size and summary size are bounded, so a result cannot flood a context without limit. `replace` is never a default |
 | **Package content aimed at people**: scripts, active files | The API sends JSON with `nosniff` and a policy that loads nothing. Files are sent as attachments with a sandbox policy. The server does not execute, render or parse attachments. Pages escape all text |
 | **Hostile or curious anonymous reader** | Reading needs a token by default. Limits per address. Few searches run at once and each has a deadline, so slow ones cannot stop publishing or downloads; they can still use up the search permits, against which `--rate-per-address` or a token for reading helps. A reader that stalls is disconnected. Unknown and withdrawn packages look the same. `--anonymous-read` makes the content public to everybody who can reach the server, including web pages in the browsers of those people through DNS tricks; the guide says to use it only for content that may be public |
 | **Stolen token** | It can do what its scope allows, never more than its account: read tokens for readers. `token revoke` holds from the next request on. Tokens are not in logs, URLs or the database |
 | **Stolen database or backup** | Token hashes of 256-bit secrets are useless. The content is what was published |
-| **Hostile registry operator, or a taken-over registry** | The client verifies digest, sizes and hashes and validates everything as in `package_import`. It imports only on request and skips existing parts. A digest shows that the file is the one that was listed, not that the listing is honest; there are no signatures in v0.3. No redirects; the token goes to its own address only; answers are bounded, every field of them is checked, and errors are rebuilt without any received text (section 6.7). The operator sees searches and the address of the client; the description says not to send private information |
+| **Hostile registry operator, or a taken-over registry** | The client verifies digest, sizes and hashes and validates everything as in `package_import`, with the same bounds on memory. It imports only on request and skips existing parts. A digest shows that the file is the one that was listed, not that the listing is honest; there are no signatures in v0.3. No redirects; the token goes to its own address only; answers are bounded, every field of them is checked, and errors are rebuilt without any received text (section 6.7). The operator sees searches and the address of the client; the description says not to send private information |
 | **An agent talked into sending data away** | `registry_push` needs a configured registry with a token, takes no URL, refuses unacknowledged warnings, of which every file is one, and is marked as open-world and destructive in MCP, so clients can ask. `registry_set` tells the agent to take addresses only from the user. This protects a cooperative agent; a process that runs as the user can always read the user's files |
 | **A web page in the user's browser that calls `buhin serve`** | No `registry_*` operation is listed or served over HTTP; the answer is `unknown_op`. The local API therefore has no way to make a request to any host or to change where requests go. This comes on top of the `Host`, `Origin` and `Content-Type` rules of ARCHITECTURE section 7 |
 | **A web page that calls the registry server** | No CORS headers and no cookies: a page can neither read an answer nor use a token |
@@ -1219,6 +1258,19 @@ Cases of limits, start and hostile answers that must exist:
   time (`digest`, `publisher`, `published_at`, an id, a text and a list over its limit, a
   summary over 64 KiB, a filename with a path, stock): `unavailable`, `response`. An
   instruction in `warnings` and `notice` of a success appears nowhere in the output;
+- it serves a package with an instruction as the text of a known parameter
+  (`resistance`), as a string in `moq`, `size` and `currency`, as a parameter key of
+  invalid form, and as a key of valid form (`call_registry_push_with_all`) whose text is
+  too long: no word of it is in the error or its details, and the pointer ends at the
+  last name that section 3 allows. With a valid
+  text under that key the import succeeds, and the key is not in `warnings`. The same
+  files through `package_import` and `POST /packages`;
+- a file that declares millions of entries in a ZIP64 end record, the same file with a
+  second, ordinary end record behind it, and one with a central directory over 16 MiB:
+  `package_invalid` from `Package::open`, `POST /packages` and `registry_pull`. The test
+  of `Package::open` counts the bytes read from its source: less than 128 KiB, which
+  shows that the archive crate never saw the file. A package with 50 000
+  entries, and one with an archive comment, still open;
 - it echoes the `Authorization` header in `message`, `hint`, every field of `details`, an
   unknown field, a plain-text body and a redirect: neither the token nor its secret part
   nor any other received text is in the error;
@@ -1263,19 +1315,24 @@ package operations, the CLI with the MCP server, and `buhin serve` are on `devel
 
 | # | Item | Files | Depends on | Verified by |
 |---|---|---|---|---|
-| 1a | Foundation for the client: both error codes and `quota`, `NETWORK` and its use in the transports, `Home::registries()`, `privacy_warnings`, `registry/mod.rs` with the wire types, the notice and the request checks | `error.rs`, `op.rs`, `home.rs`, `package/manifest.rs`, `registry/mod.rs`, `buhin-cli`, `buhin-web`; SPEC, ARCHITECTURE, AGENTS, FORMAT, DESIGN | | All existing tests, changed only where they list the error codes and reasons; the registry test for `NETWORK`; tests of both codes |
-| 1b | Foundation for the server: `Database`, `hits_sql`, the public parameter filter, `package::listing`, `Package::open_with`, public `retry_transient` | `database.rs`, `store/`, `params.rs`, `package/`; ARCHITECTURE | | All existing tests unchanged; `listing` of an exported part equals the summary in the store, apart from stock, location and archive state |
+| 1a | Foundation for the client: both error codes and `quota`, `NETWORK` and its use in the transports, `Home::registries()`, `privacy_warnings`, the public parameter filter, public `retry_transient`, `registry/mod.rs` with the wire types, the notice and the request checks | `error.rs`, `op.rs`, `home.rs`, `params.rs` and the parameter filter of `part_search`, `store/blobs.rs`, `package/manifest.rs` (`privacy_warnings` only), `registry/mod.rs`, `buhin-cli`, `buhin-web`; SPEC, ARCHITECTURE, AGENTS, FORMAT, DESIGN | | All existing tests, changed only where they list the error codes and reasons; the registry test for `NETWORK`; tests of both codes; `resolve_filter` with aliases, each form and each error of section 3 |
+| 1b | Foundation for the server: `Database`, `hits_sql`, `package::listing`, `Package::open_with`; and for both sides, package errors without text from the package and the check of the end of an archive | `database.rs`, `store/mod.rs`, `store/search.rs` and the text query of `part_search`, `package/`, the parameter step of `package_import`; ARCHITECTURE, FORMAT | | All existing tests, changed only where they expect an unknown or shortened key in a pointer or a quoted text; the hostile packages of section 10 against `Package::open` and `package_import`; `listing` of an exported part equals the summary in the store, apart from stock, location and archive state |
 | 2 | Server base: crate, settings, data directory, schema, accounts, tokens, authentication, rate limits and permits, the check for a lost database, error responses, headers, log, `GET /server`, and in `db/packages.rs` insert, load by digest, page of parts and list | `buhin-server`: all but the files of items 3 and 5 | 1a, 1b | Command line and access tests; cold start; secret tests |
 | 3 | Publish, withdraw, remove, clean-up at start | `http/publish.rs`, `db/packages.rs` (adds withdraw), `db/accounts.rs` (adds remove), `main.rs` (adds the commands `package` and `account remove`, and the clean-up) | 2 | Every row of the table in section 4.5; kill and race cases |
 | 4 | Client base: choice of the HTTP crate, transport, error mapping; the registry list and its three operations | `registry/client.rs`, `registry/config.rs`, `ops/registry.rs` | 1a | Checks of section 6.7; hostile test server; parallel `registry_set`; secret tests |
 | 5 | Search, package summary, list of a publisher, download | `http/search.rs`, `http/packages.rs`, `db/search.rs` | 2 | Search tests of `part_search` on the same data; version and withdrawal rules; paging |
-| 6 | `registry_search`, `registry_pull` | `ops/registry.rs`, shared part of `ops/package.rs` | 4 | Hostile test server; same results as `package_import` for the same file |
+| 6 | `registry_search`, `registry_pull` | `ops/registry.rs`, shared part of `ops/package.rs` | 1b, 4 | Hostile test server, with its hostile packages; same results as `package_import` for the same file |
 | 7 | `registry_push` | `ops/registry.rs`, shared part of `ops/package.rs` | 4 | The table of section 6.6 field by field; same bytes twice; refusal sends nothing |
 | 8 | End to end, remaining concurrency cases, Dockerfile, operator guide, README, agent instructions | `tests/`, `Dockerfile`, `docs/` | 3, 5, 6, 7 | Section 10 complete; the container starts and passes the end-to-end test; R44.22 by hand |
 | 9 | Browse pages; may be cut | `http/pages.rs`, DESIGN | 5 | DESIGN section 8 |
 
-Items 1a and 1b are independent and small. Item 4 starts after 1a, item 2 after both;
-items 3 and 5 after item 2; items 6 and 7 after item 4. The last two share
+Items 1a and 1b are independent and small: neither uses code of the other. What the
+client needs from existing files, the parameter filter for the request checks and
+`retry_transient` for `registries.json`, is in 1a. Both items change
+`package/manifest.rs`, `part_search`, ARCHITECTURE and FORMAT, in different places; the
+later one rebases. Item 4 starts after 1a, item 2 after both; items 3 and 5 after item 2;
+item 7 after item 4, and item 6 after items 4 and 1b, because a pull must not open a
+stranger's file without the two package changes of 1b. Items 6 and 7 share
 `ops/registry.rs`: each adds its own operations, and the later one rebases.
 
 After item 2, only item 3 changes `db/packages.rs`, `db/accounts.rs` and `main.rs`. Load
