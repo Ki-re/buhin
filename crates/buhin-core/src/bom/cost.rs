@@ -1065,6 +1065,22 @@ mod tests {
     }
 
     #[test]
+    fn an_offer_out_of_range_still_counts_for_the_costing_currency() {
+        let case = Case {
+            quantity: 2,
+            offers: vec![
+                offer(1, "EUR", 1, 1, &[(1, "600000000")]),
+                offer(2, "GBP", 1, 1, &[(1, "1")]),
+            ],
+            ..Case::default()
+        };
+        let bom = try_cost(&[case], None, None, None).unwrap();
+        assert_eq!(bom.currency, Some(currency("EUR")));
+        assert!(selected(&bom.lines[0], 2));
+        assert_eq!(bom.lines[0].warnings, [too_expensive(1)]);
+    }
+
+    #[test]
     fn a_pinned_offer_out_of_range_makes_the_line_unpriced() {
         let line = one(Case {
             quantity: 2,
@@ -1120,6 +1136,16 @@ mod tests {
         let expected = json!({"EUR": "2", "USD": "600000001"});
         assert_eq!(totals(&bom.buy_cost), expected);
         assert_eq!(bom.warnings, [warning("material_cost")]);
+
+        // Past the integer too, the last line does not start the sum again.
+        let mut cases = vec![case("USD", 0, "1000000000"); 9224];
+        cases.push(case("USD", 0, "1"));
+        let bom = try_cost(&cases, None, None, None).unwrap();
+        assert!(bom.material_cost.is_empty() && bom.buy_cost.is_empty());
+        assert_eq!(
+            bom.warnings,
+            [warning("material_cost"), warning("buy_cost")]
+        );
     }
 
     #[test]
