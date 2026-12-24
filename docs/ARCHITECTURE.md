@@ -469,7 +469,8 @@ What the registry does for every call, so operations do not:
    input serialized back to JSON with object keys sorted recursively — and look
    up `(op, key)`. Same hash → return the stored response with
    `"replayed": true`. Different hash → `idempotency_conflict`.
-5. `prepare`.
+5. `prepare`. When it fails, a call with a key looks up `(op, key)` once more, as in
+   step 4, before the error is returned: the same call may have committed meanwhile.
 6. Begin the transaction. For writes with a key, look up `(op, key)` again: a
    concurrent call with the same key may have committed in the meantime.
 7. `run`. For writes with a key, store the response. Commit. Any error rolls
