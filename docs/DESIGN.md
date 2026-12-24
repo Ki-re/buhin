@@ -1473,16 +1473,20 @@ the record itself:
 - **Primary:** the search field; "Add part" is the primary button.
 - **Stock column:** quantity with unit; when it is 0, the badge "Out of stock"
   instead. A badge "Archived" follows the name of an archived part.
-- **Best price column:** one line per currency, amount and code.
+- **Best price column:** amount and code, one for each currency, separated by commas.
 - **Stock filter:** "Any stock", "In stock", "Out of stock". **Parameter
   filter:** one key of the catalog; "From" and "To" take electronics notation. A
   range without a key is an error on the "Parameter" field, and so is a key without a
   range.
-- SKU and MPN need no field, because the free text covers them.
-- **Empty:** section 3.21; without any part and without a filter: "The inventory is
+- SKU and MPN need no field, because the free text covers them. A parameter whose value
+  is a text has no range, so it is not an option.
+- **Empty:** section 3.21, or "No part matches the filters." when there is no search
+  text; without any part and without a filter: "The inventory is
   empty. Add a part or import a .buhin file."
 - **Narrow:** name, stock and location remain. The location is the only
   `cell-location` (section 3.11).
+- **Filter that is not valid:** status 422, the error summary "the list cannot be shown
+  with this filter." and the errors at their fields. The page has no list and no count.
 - **Operations:** `part_search`, `catalog_describe` (categories, keys),
   `supplier_list` (filter).
 
@@ -1510,8 +1514,9 @@ the record itself:
 
 - **Primary:** what is it, how many, where. "Record change" is the primary button.
 - **Specifications** holds category, manufacturer, MPN, package, tags,
-  description, then the parameters. **Dimensions** includes the mounting holes and
-  the notes on dimensions. Extra data is a code block below the notes,
+  description, then the parameters. **Dimensions** includes the mounting holes, with the
+  term "Mounting holes (x, y, diameter)", and the notes on dimensions. An allocation has
+  the term "Allocated to" and the slug of the project. Extra data is a code block below the notes,
   with the panel title "Extra data".
 - **Change stock** is one form. "What happened" (`change`, first option "Choose what
   happened") selects the operation and the fields it uses besides "Quantity"
@@ -1533,14 +1538,18 @@ the record itself:
   All four fields start empty, also "Currency". Without a chosen option this is not
   checked; the error is at "What happened".
 
+  "Quantity" is 1 or more, and 0 only for a count.
+
   The hint of "Quantity" is "For a count, enter the number you counted." The hint
   of "Project" is "Needed when the part was used in or came back from a project."
   The reason `adjust` is not offered separately; a count records it.
 - **Offers:** one row per price break; the supplier cell is repeated so each row
-  stands alone. An offer without a price has one row with an empty price. The
-  supplier links to the listing (section 3.11) when there is one, and "Edit" leads
+  stands alone. An offer without a price has one row, in which "From quantity" and both
+  prices are empty. The supplier links to the listing (section 3.11) when there is one, and "Edit" leads
   to the offer form. Retired offers come last, with the badge "Retired". The caption
-  is "Offers, oldest first, retired offers last".
+  is "Offers, oldest first, retired offers last". A listing URL that cannot be a link
+  follows the supplier as text, after a comma.
+- **Files:** the first option of "Kind" is "Other", with an empty value.
 - **Stock movements:** the 10 newest.
 - **Empty:** a description list, notes or extra panel without content is not
   rendered. "No offers yet. Add an offer to record a supplier and price." "No
@@ -1597,6 +1606,11 @@ the record itself:
   | A key at the top level of the extra data was removed | `null` for that key. A changed key is sent with its whole value |
   | All mounting holes were removed | `null` for `mounting_holes`. Otherwise a changed list is sent whole |
   | The tags were changed | The whole list, which may be empty |
+
+  Two texts that stand for the same value are no difference: `2.50` and `2.5`, `4k7` and
+  `4.7 kΩ`, or the same extra data with other spaces. A `null` in the extra data removes
+  its key. When nothing differs, no operation is called and the answer is that of a
+  success. This is also what a second submit of the same changes gets.
 
 - **Line breaks.** A browser submits each line break of a textarea as CR LF, while
   stored text normally has LF. In every form the server therefore turns CR LF, and a CR
