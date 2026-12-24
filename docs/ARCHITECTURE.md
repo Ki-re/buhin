@@ -299,7 +299,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | `Error`, `ErrorCode`, `Result` | `error.rs` | Stable codes (section 6); `message`, `hint`, `details`, `retryable` |
 | Typed ids | `id.rs` | `PartId`, `OfferId`, `SupplierId`, `ProjectId`, `AttachmentId`, `MovementId`; UUIDv7; a malformed id is `invalid_input` |
 | `Timestamp` | `time.rs` | RFC 3339 UTC, millisecond precision; supplied by the transaction, never read from the clock inside an operation |
-| `Money`, `Currency` | `money.rs` | `i64` micro-units; decimal string in JSON; a JSON number is accepted through its shortest decimal text; more than six fractional digits or overflow is `invalid_input`; checked arithmetic; half-up rounding helper for derived values |
+| `Money`, `Currency` | `money.rs` | `i64` micro-units; decimal string in JSON; a JSON number is accepted through its shortest decimal text; more than six fractional digits or overflow is `invalid_input`; checked arithmetic; half-up rounding helper for derived values; every amount, given or computed, stays within the amount limit: arithmetic whose result exceeds it is an error, so any amount that was written can be read back |
 | `Quantity` | `units.rs` | Parse and format electronics notation to SI. The SI value is built from one decimal conversion of mantissa digits and exponent (never by multiplying floats), so equal quantities are equal numbers; the canonical text re-parses to the same number; total, never panics |
 | Catalog, `UnitKind` | `catalog.rs` | SPEC Appendix A and B as static data: categories with identity parameter, stock units, parameter keys with kind and aliases |
 | Normalization | `normalize.rs` | The only place keys are computed (table below) |
@@ -368,7 +368,7 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 
 | Field | Limit |
 |---|---|
-| `name`, `manufacturer`, `mpn`, `package`, `location`, `sku`, supplier name, `media_type`, `actor`, package `author` and `generator` | 200 characters (`name` at least 1), single line: no control characters |
+| `name`, `manufacturer`, `mpn`, `package`, `location`, `sku`, supplier name, `media_type`, `actor`, package `author` and `generator` | 200 characters (`name` at least 1 and not blank), single line: no control characters |
 | `description`, `notes`, `refs`, movement `note`, package `description` | 10 000 characters |
 | `mounting_holes` | 200 entries |
 | `tags` | 50 tags of at most 50 characters |
@@ -379,6 +379,7 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 | Any quantity | 1 to 1 000 000 000 (`stock_set`, `initial_stock` and a manifest's `stock.on_hand` from 0) |
 | Any amount | 0 to 1 000 000 000 currency units |
 | `idempotency_key` | 1 to 128 printable ASCII characters |
+| `sha256` | 64 lowercase hexadecimal characters |
 | `part_search` `query` | 500 characters and 20 distinct terms |
 | Attachment file | 256 MiB |
 
