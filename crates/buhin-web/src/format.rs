@@ -40,6 +40,18 @@ pub fn amounts(amounts: &[(Money, Currency)]) -> String {
     amounts.join(", ")
 }
 
+/// What identifies an offer among those of its part: the supplier with the SKU, or with the
+/// listing URL without its scheme (DESIGN section 3.8).
+pub fn supplier_text(supplier: &str, sku: Option<&str>, url: Option<&str>) -> String {
+    // A SKU such as `n/a` stands for none and can be that of several offers.
+    let sku = sku.filter(|sku| normalize::sku_key(sku).is_some());
+    let url = url.map(|url| url.split_once("://").map_or(url, |(_, rest)| rest));
+    match sku.or(url) {
+        Some(detail) => format!("{supplier}, {detail}"),
+        None => supplier.to_owned(),
+    }
+}
+
 /// A no-break space keeps the unit on the line of the number.
 fn with_unit(value: impl Display, unit: &str) -> String {
     format!("{value}\u{a0}{unit}")
@@ -91,15 +103,9 @@ pub fn reason_label(reason: MovementReason) -> &'static str {
 
 /// What tells the offers of a part apart: `Example Parts, C17414`.
 pub fn offer_text(offer: &Offer) -> String {
-    // A SKU such as `n/a` stands for none and can be that of several offers.
-    let sku = offer.sku.as_deref();
-    let sku = sku.filter(|sku| normalize::sku_key(sku).is_some());
-    let url = offer.url.as_deref();
-    let listing =
-        sku.or_else(|| url.map(|url| url.split_once("://").map_or(url, |(_, rest)| rest)));
-    let listing = listing.map_or(String::new(), |listing| format!(", {listing}"));
+    let text = supplier_text(&offer.supplier, offer.sku.as_deref(), offer.url.as_deref());
     let retired = if offer.retired { " (retired)" } else { "" };
-    format!("{}{listing}{retired}", offer.supplier)
+    text + retired
 }
 
 /// What tells the projects apart: `Desk lamp (lamp)`.
@@ -329,6 +335,23 @@ mod tests {
     fn counts_with_the_right_form() {
         for (number, text) in [(0, "0 parts"), (1, "1 part"), (2, "2 parts")] {
             assert_eq!(counted(number, "part", "parts"), text);
+        }
+    }
+
+    #[test]
+    fn an_offer_is_its_supplier_and_the_first_detail_it_has() {
+        let url = Some("https://example.com/item/7?a=http://b");
+        for (sku, url, expected) in [
+            (Some("C17414"), url, "Example Parts, C17414"),
+            (None, url, "Example Parts, example.com/item/7?a=http://b"),
+            (
+                None,
+                Some("HTTP://example.com"),
+                "Example Parts, example.com",
+            ),
+            (None, None, "Example Parts"),
+        ] {
+            assert_eq!(supplier_text("Example Parts", sku, url), expected);
         }
     }
 

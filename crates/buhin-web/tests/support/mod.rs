@@ -6,3 +6,5 @@ pub mod check;
 pub mod forms;
 #[cfg(test)]
 pub mod http;
+#[cfg(test)]
+pub mod projects;

@@ -130,8 +130,8 @@ each line.
 ## HTTP API
 
 The web view and the HTTP API arrive with v0.2 as `buhin serve`, on
-`127.0.0.1:7341`. The web view has a dashboard and the pages of parts: search with
-filters, add and edit, stock changes and files.
+`127.0.0.1:7341`. The web view has a dashboard, the pages of parts (search with
+filters, add and edit, stock changes and files) and those of projects and their BOM.
 
 `GET /api/v1/ops` lists the operations with their input schemas, and a POST calls one:
 
@@ -167,7 +167,7 @@ In development. The plan and requirements are in [docs/SPEC.md](docs/SPEC.md).
 | Milestone | Scope | State |
 |---|---|---|
 | v0.1 | Local store, CLI, MCP server, `.buhin` sharing, BOM export | in progress: the command line, `buhin batch` and the MCP server work with the operations below; attachments and `.buhin` packages are still to come |
-| v0.2 | Self-hosted web view and HTTP API | in progress: the HTTP server, its API and the pages of parts exist as a library; `buhin serve` and the other pages follow |
+| v0.2 | Self-hosted web view and HTTP API | in progress: the HTTP server, its API and the pages of parts and projects exist as a library; `buhin serve` and the other pages follow |
 | v0.3 | Server and marketplace for published components | planned |
 
 These operations exist today:
