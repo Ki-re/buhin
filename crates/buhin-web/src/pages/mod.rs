@@ -2,8 +2,10 @@
 
 mod bom;
 mod bom_line;
+pub mod dashboard;
 mod line_form;
 mod new_line;
+pub mod parts;
 mod project;
 mod project_form;
 pub(crate) mod projects;

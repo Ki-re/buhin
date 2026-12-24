@@ -804,7 +804,12 @@ way to edit a list of values without a script. One entry per line:
 Blank lines are ignored and entries are trimmed. An error names the line
 ("Error: line 3: “4k7k” is not a resistance. Write 4.7k or 4k7."). An entry that
 itself contains a line break cannot be edited in this way: it is listed below the
-field as recorded text, and the save keeps it. Extra data is one JSON object in a
+field as recorded text, after the sentence "Not shown above, because it has a line
+break. Saving keeps it:", and the save keeps it. The other errors of a parameter are:
+"“4,7k” has a comma. Use a point for decimals, for example 4.7k or 4k7.", "“nope!” cannot
+be a key. Start with a lowercase letter and use at most 64 lowercase letters, digits and
+underscores." and "“tolerance” is already in an earlier line. Remove one of the two."
+Extra data is one JSON object in a
 textarea with `input-lines`.
 
 ```html
@@ -849,7 +854,7 @@ options are in the order of the operation, after the first option:
 | Supplier in the filter of the parts list (section 4.2) | Name | The name | All suppliers | 500 |
 
 - **Offer text.** The supplier, a comma and the SKU: `Example Parts, C17414`. An
-  offer without a SKU has the listing URL without its scheme instead, and one with
+  offer without a SKU, or with one that stands for none, such as `n/a`, has the listing URL without its scheme instead, and one with
   neither has the supplier alone. No two offers of a part read the same, because
   this is what identifies an offer (SPEC R13). A retired offer ends with
   "(retired)".
@@ -1125,7 +1130,7 @@ everything fits on one page.
 - The first page has no "Previous page" and the last page no "Next page".
 - The links are ordinary page loads without htmx: a new page starts at its top.
 - `page` starts at 1. A page after the last one shows the empty state with a link
-  to the first page. A `page` that is not a positive number is treated as 1.
+  to the first page: "This page is after the last one. Show the first page". A `page` that is not a positive number is treated as 1.
 - **Tokens:** a wrapping row, gap `--space-3`; text `--text-small`,
   `--color-text-muted`.
 
@@ -1444,6 +1449,7 @@ the record itself:
   `in_stock` false), so that each number is that of the list it links to,
   `project_list` (first 10 active projects and `total`), `stock_log`
   (10 newest).
+- **Captions:** "Recent stock movements, newest first" and "Active projects".
 - **Narrow:** the stats wrap; the tables keep their columns and scroll.
 - **Review of agents' work:** the "By" column shows the actor of each movement, so
   initial stock, purchases and uses that agents recorded are visible here. No
@@ -1473,16 +1479,23 @@ the record itself:
 - **Primary:** the search field; "Add part" is the primary button.
 - **Stock column:** quantity with unit; when it is 0, the badge "Out of stock"
   instead. A badge "Archived" follows the name of an archived part.
-- **Best price column:** one line per currency, amount and code.
+- **Best price column:** amount and code, one for each currency, separated by commas.
 - **Stock filter:** "Any stock", "In stock", "Out of stock". **Parameter
   filter:** one key of the catalog; "From" and "To" take electronics notation. A
   range without a key is an error on the "Parameter" field, and so is a key without a
   range.
-- SKU and MPN need no field, because the free text covers them.
-- **Empty:** section 3.21; without any part and without a filter: "The inventory is
+- SKU and MPN need no field, because the free text covers them. A parameter whose value
+  is a text has no range, so it is not an option. "Error: choose what the range is of.",
+  "Error: enter a value in “From”, in “To” or in both." and "Error: “From” is above “To”.
+  Swap the two values." are at "Parameter". A value that cannot be read has at "From" or
+  "To" the text that section 3.8 gives for a parameter.
+- **Empty:** section 3.21, or "No part matches the filters." when there is no search
+  text; without any part and without a filter: "The inventory is
   empty. Add a part or import a .buhin file."
 - **Narrow:** name, stock and location remain. The location is the only
   `cell-location` (section 3.11).
+- **Filter that is not valid:** status 422, the error summary "the list cannot be shown
+  with this filter." and the errors at their fields. The page has no list and no count.
 - **Operations:** `part_search`, `catalog_describe` (categories, keys),
   `supplier_list` (filter).
 
@@ -1510,8 +1523,10 @@ the record itself:
 
 - **Primary:** what is it, how many, where. "Record change" is the primary button.
 - **Specifications** holds category, manufacturer, MPN, package, tags,
-  description, then the parameters. **Dimensions** includes the mounting holes and
-  the notes on dimensions. Extra data is a code block below the notes,
+  description, then the parameters. **Dimensions** includes the mounting holes, with the
+  term "Mounting holes (x, y, diameter)", and the notes on dimensions. An allocation has
+  the term "Allocated to" and the slug of the project. Without stock the first sentence
+  has the badge in place of the quantity: "Out of stock in Drawer A3". Extra data is a code block below the notes,
   with the panel title "Extra data".
 - **Change stock** is one form. "What happened" (`change`, first option "Choose what
   happened") selects the operation and the fields it uses besides "Quantity"
@@ -1533,15 +1548,23 @@ the record itself:
   All four fields start empty, also "Currency". Without a chosen option this is not
   checked; the error is at "What happened".
 
+  "Quantity" is 1 or more, and 0 only for a count. What is missing is an error at its
+  field: "Error: choose what happened.", "Error: enter a quantity of 1 or more.", "Error:
+  enter the number you counted." and "Error: choose the project." A unit cost and its
+  currency belong together: "Error: enter the currency of the unit cost, for example USD."
+  or "Error: enter the unit cost, or empty the field “Currency”."
+
   The hint of "Quantity" is "For a count, enter the number you counted." The hint
   of "Project" is "Needed when the part was used in or came back from a project."
   The reason `adjust` is not offered separately; a count records it.
 - **Offers:** one row per price break; the supplier cell is repeated so each row
-  stands alone. An offer without a price has one row with an empty price. The
-  supplier links to the listing (section 3.11) when there is one, and "Edit" leads
+  stands alone. An offer without a price has one row, in which "From quantity" and both
+  prices are empty. The supplier links to the listing (section 3.11) when there is one, and "Edit" leads
   to the offer form. Retired offers come last, with the badge "Retired". The caption
-  is "Offers, oldest first, retired offers last".
-- **Stock movements:** the 10 newest.
+  is "Offers, oldest first, retired offers last". A listing URL that cannot be a link
+  follows the supplier as text, after a comma.
+- **Files:** the first option of "Kind" is "Other", with an empty value.
+- **Stock movements:** the 10 newest, with the caption "Stock movements, newest first".
 - **Empty:** a description list, notes or extra panel without content is not
   rendered. "No offers yet. Add an offer to record a supplier and price." "No
   files yet." "No stock movements yet."
@@ -1583,6 +1606,13 @@ the record itself:
 - **Operations:** `catalog_describe`, then `part_create`; or `part_get`, then
   `part_update` with `expected_revision` and only the changed fields. Saving
   leads to the part detail page.
+- **Hints.** Name: "What you would search for, for example “10k 0805 1% resistor”."
+  Parameters: "One per line, for example “resistance: 4k7”." Mounting holes: "One per
+  line: x, y and diameter in mm, for example “3.5, 3.5, 3.2”." Tags: "One per line, for
+  example “smd”." Extra data: "One JSON object, for example {"reel": 7}."
+- **Missing or damaged.** "Error: enter a name." and "Error: choose a category." at the
+  fields. Without a usable `expected_revision` the summary says "the form is not
+  complete. Open it again."
 - **What a form sends.** When adding, an empty field is left out of the input.
   `offer_set` and `bom_set_lines` replace the record, so their forms always send every
   field and leave out the empty ones. `part_update` and `project_update` patch it: the
@@ -1592,11 +1622,16 @@ the record itself:
   | Change in the form | In the patch |
   |---|---|
   | A field of one value was emptied, also one of the dimensions | `null` for that field |
-  | "Name", "Category" or "Slug" was emptied | No operation is called. Error at the field: "Error: enter a name.", and the same for the others |
+  | "Name", "Category" or "Slug" was emptied | No operation is called. Error at the field: "Error: enter a name.", "Error: choose a category.", and the same for the slug |
   | A parameter line was removed | `null` for its key |
   | A key at the top level of the extra data was removed | `null` for that key. A changed key is sent with its whole value |
   | All mounting holes were removed | `null` for `mounting_holes`. Otherwise a changed list is sent whole |
   | The tags were changed | The whole list, which may be empty |
+
+  Two texts that stand for the same value are no difference: `2.50` and `2.5`, `4k7` and
+  `4.7 kΩ`, or the same extra data with other spaces. A `null` in the extra data removes
+  its key. When nothing differs, no operation is called and the answer is that of a
+  success. This is also what a second submit of the same changes gets.
 
 - **Line breaks.** A browser submits each line break of a textarea as CR LF, while
   stored text normally has LF. In every form the server therefore turns CR LF, and a CR
@@ -1868,6 +1903,7 @@ The page computes no other value: no cost, no sum, no shortage.
 | Operation | Needed |
 |---|---|
 | `part_search` | Filters for supplier (by name), tag, one parameter range, stock state and "include archived"; a stable order when there is no text; `limit`, `offset`, `total` |
+| `part_get` | The part's offers oldest first, with the retired ones last |
 | `stock_log` | Newest first; the part's name and stock unit and the project's slug in each row, because `Movement` holds only ids; `limit`, `offset`, `total` |
 | `project_list` | Filter by status; `total` |
 | `supplier_list` | `total` |
@@ -1967,7 +2003,9 @@ not listed for the page is ignored.
 | `idempotency_key` | Every POST form except file uploads and login. The server creates a new random one each time it renders an empty or freshly loaded form, and repeats the submitted one when it shows the form again after an error |
 | `expected_revision` | Part form and project form when editing |
 
-Because of the key, submitting twice has the effect of submitting once.
+Because of the key, submitting twice has the effect of submitting once. The key belongs
+to one operation: when "Change stock" is sent again with an option of another operation
+(section 4.3), both changes are recorded.
 
 ### 5.3 Feedback after a write
 
@@ -2053,7 +2091,7 @@ Because of the key, submitting twice has the effect of submitting once.
 | `conflict`, `return_exceeds_use` | 409 | The form again: error at "Quantity" |
 | `conflict`, `file_exists` | 500 | Error page; the web view never exports onto an existing file |
 | `revision_conflict` | 409 | The form again with the entered values, the current `expected_revision`, and "Now stored: …" at each field that differs (section 3.7). "Error: this record was changed while the form was open, and nothing was saved. Compare the fields below. Saving again replaces the stored values." |
-| `idempotency_conflict` | 409 | The form again with the entered values and the same key, so that submitting it again gives this answer again and saves nothing twice. The summary has one link. `POST /parts`: "Error: this form was already saved with other values. Look for the part in the list.", link "Parts" to `/parts`. `POST /projects`: the same with "project", link "Projects" to `/projects`. Every other form: "Error: this form was already saved with other values. Open the record to see it.", with the name of the part or project whose id or slug is in the form's address as the link to its page. When a project no longer has this slug, because the first submit changed it, the text and link are those of `POST /projects`. One exception: an edit sends only the fields that differ from the stored record, so the second submit of the same form is another request for the operation. When every value of the form is already stored, the answer is the redirect with `saved`, as for the first submit |
+| `idempotency_conflict` | 409 | The form again with the entered values and the same key, so that submitting it again gives this answer again and saves nothing twice. The summary has one link. `POST /parts`: "Error: this form was already saved with other values. Look for the part in the list.", link "Parts" to `/parts`. `POST /projects`: the same with "project", link "Projects" to `/projects`. Every other form: "Error: this form was already saved with other values. Open the record to see it.", with the name of the part or project whose id or slug is in the form's address as the link to its page. When a project no longer has this slug, because the first submit changed it, the text and link are those of `POST /projects`. One exception: an edit sends only the fields that differ from the stored record, so the second submit of the same form is another request for the operation. When every value of the form is already stored, the answer is the redirect with `saved`, as for the first submit. The key belongs to one operation: when "Change stock" is sent again with an option of another operation, this error does not occur and both changes are recorded |
 | `insufficient_stock` | 409 | The form again: error at "Quantity" with the stock on hand; for a BOM, one summary line per short part, with its name and unit |
 | `not_found`, for a record chosen in a select | 422 | The form again with the entered values and the error of section 3.8 at that field. `details.kind` tells which select it is, because no form has a select for a kind of record that the path of its address names |
 | `not_found`, for any other record | 404 | Error page (section 4.10). The record is one that the address names |

@@ -15,7 +15,7 @@ use maud::Html;
 use super::project;
 use super::projects::{Page, address, column, currency, filter_problem, is_archived, keep};
 use crate::download::download;
-use crate::format::{amounts, counted, money, offer_text, parse_whole, quantity};
+use crate::format::{amounts, counted, money, parse_whole, quantity, supplier_text};
 use crate::page::{Failure, PageRequest, Values, href};
 use crate::problem::{ControlPlace, Problem};
 use crate::ui::badge::{Badge, badge};
@@ -304,7 +304,7 @@ fn selected_offer(line: &CostedLine) -> Html {
     let Some(supplier) = &line.supplier else {
         return join(&[]);
     };
-    let offer = offer_text(supplier, line.sku.as_deref(), line.url.as_deref());
+    let offer = supplier_text(supplier, line.sku.as_deref(), line.url.as_deref());
     let is_pinned = line.pinned_offer_id == line.offer_id;
     let pinned = if is_pinned { " (pinned)" } else { "" };
     join(&[&recorded_text::line(&offer), &pinned])

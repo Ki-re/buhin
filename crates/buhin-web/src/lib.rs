@@ -8,7 +8,7 @@ pub mod format;
 mod guard;
 mod login;
 pub mod page;
-mod pages;
+pub mod pages;
 pub mod problem;
 mod server;
 pub mod temp;

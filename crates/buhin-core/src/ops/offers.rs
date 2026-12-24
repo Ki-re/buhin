@@ -271,6 +271,10 @@ pub struct OfferRemove;
 pub struct OfferRemoveInput {
     /// The offer.
     pub offer_id: OfferId,
+    /// The part the offer has to be of. An offer of another part is then `not_found`.
+    // Left out when absent, so that calls recorded before the field existed still replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_id: Option<PartId>,
 }
 
 /// What became of the offer.
@@ -289,6 +293,7 @@ impl Op for OfferRemove {
     const DESCRIPTION: &'static str = "Remove an offer that is no longer available or was saved \
         by mistake. If a stock movement or a BOM line refers to it, the offer is `retired` \
         instead of `removed`: it stays visible on the part and is not used for prices. \
+        Send `part_id` too to be sure that only an offer of this part is removed. \
         offer_set makes a retired offer active again.";
     const KIND: OpKind = OpKind::Write {
         idempotency: Idempotency::Optional,
@@ -301,6 +306,9 @@ impl Op for OfferRemove {
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
         let offer_id = input.offer_id;
         let part_id = offer_part(tx, offer_id)?;
+        if input.part_id.is_some_and(|expected| expected != part_id) {
+            return Err(Error::not_found("offer", offer_id));
+        }
         writable_stock(tx, part_id)?;
         let outcome = remove_offer(tx, offer_id)?;
         reindex_part(tx, part_id)?;

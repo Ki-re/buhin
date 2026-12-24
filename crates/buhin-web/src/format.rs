@@ -2,9 +2,12 @@
 
 use std::fmt::Display;
 
-use buhin_core::model::{AttachmentKind, MovementReason};
+use buhin_core::catalog::{UnitKind, resolve_param};
+use buhin_core::model::{AttachmentKind, MovementReason, Offer, Project, ProjectStatus};
 use buhin_core::money::{Currency, Money};
-use buhin_core::{Error, Result};
+use buhin_core::params::{self, StoredParam};
+use buhin_core::time::Timestamp;
+use buhin_core::{Error, Result, normalize, validate};
 
 /// A stock quantity: `1250 pcs`.
 pub fn quantity(quantity: i64, unit: &str) -> String {
@@ -39,7 +42,9 @@ pub fn amounts(amounts: &[(Money, Currency)]) -> String {
 
 /// What identifies an offer among those of its part: the supplier with the SKU, or with the
 /// listing URL without its scheme (DESIGN section 3.8).
-pub fn offer_text(supplier: &str, sku: Option<&str>, url: Option<&str>) -> String {
+pub fn supplier_text(supplier: &str, sku: Option<&str>, url: Option<&str>) -> String {
+    // A SKU such as `n/a` stands for none and can be that of several offers.
+    let sku = sku.filter(|sku| normalize::sku_key(sku).is_some());
     let url = url.map(|url| url.split_once("://").map_or(url, |(_, rest)| rest));
     match sku.or(url) {
         Some(detail) => format!("{supplier}, {detail}"),
@@ -96,6 +101,29 @@ pub fn reason_label(reason: MovementReason) -> &'static str {
     }
 }
 
+/// What tells the offers of a part apart: `Example Parts, C17414`.
+pub fn offer_text(offer: &Offer) -> String {
+    let text = supplier_text(&offer.supplier, offer.sku.as_deref(), offer.url.as_deref());
+    let retired = if offer.retired { " (retired)" } else { "" };
+    text + retired
+}
+
+/// What tells the projects apart: `Desk lamp (lamp)`.
+pub fn project_text(project: &Project) -> String {
+    let archived = match project.status {
+        ProjectStatus::Active => "",
+        ProjectStatus::Archived => ", archived",
+    };
+    format!("{} ({}{archived})", project.name, project.slug)
+}
+
+/// Reads a date, such as `2026-12-24`, as midnight UTC.
+pub fn parse_date(field: &str, text: &str) -> Result<Timestamp> {
+    format!("{}T00:00:00.000Z", text.trim())
+        .parse()
+        .map_err(|_| Error::invalid_input(field, "enter a date, for example 2026-12-24."))
+}
+
 /// Reads a stock quantity, with or without the unit of the part: `1250`, `1250 pcs`.
 pub fn parse_quantity(field: &str, text: &str, unit: &str) -> Result<i64> {
     let text = text.trim();
@@ -144,6 +172,50 @@ pub fn parse_money(field: &str, text: &str) -> Result<Money> {
         .map_err(|error: Error| Error::invalid_input(field, error.message()))
 }
 
+/// Reads the value of a parameter. The operation's own error has its advice in a hint for agents.
+pub fn parse_param(field: &str, key: &str, text: &str) -> Result<StoredParam> {
+    params::resolve(field, key, &text.into()).map_err(|_| {
+        let message = if validate::param_text(field, text).is_err() {
+            format!("the value of “{key}” is too long. Enter at most 200 characters.")
+        } else if let Some(param) = resolve_param(key) {
+            let (value, examples) = value_words(param.def.kind);
+            match text.contains(',') {
+                true => format!(
+                    "“{text}” has a comma. Use a point for decimals, for example {examples}."
+                ),
+                false => format!("“{text}” is not {value}. Write {examples}."),
+            }
+        } else {
+            format!(
+                "“{key}” cannot be a key. Start with a lowercase letter and use at most 64 \
+                 lowercase letters, digits and underscores."
+            )
+        };
+        Error::invalid_input(field, message)
+    })
+}
+
+/// What a value of this kind is called, and two that can be typed.
+fn value_words(kind: UnitKind) -> (&'static str, &'static str) {
+    match kind {
+        UnitKind::Resistance => ("a resistance", "4.7k or 4k7"),
+        UnitKind::Capacitance => ("a capacitance", "100nF or 4n7"),
+        UnitKind::Inductance => ("an inductance", "10uH or 4u7"),
+        UnitKind::Voltage => ("a voltage", "3.3V or 3V3"),
+        UnitKind::Current => ("a current", "1.5A or 20mA"),
+        UnitKind::Power => ("a power", "0.25W or 1/4W"),
+        UnitKind::Frequency => ("a frequency", "32.768kHz or 16MHz"),
+        UnitKind::Length => ("a length", "2.54mm or 0.1in"),
+        UnitKind::Temperature => ("a temperature", "85C or -40C"),
+        UnitKind::Ratio => ("a percentage", "1% or 0.5%"),
+        UnitKind::Charge => ("a charge", "2.6Ah or 2000mAh"),
+        UnitKind::LuminousIntensity => ("a luminous intensity", "1.2cd or 300mcd"),
+        UnitKind::RotationalSpeed => ("a rotational speed", "1200rpm or 1200"),
+        UnitKind::Angle => ("an angle", "1.8° or 1.8"),
+        UnitKind::Number | UnitKind::Text => ("a number", "100 or 0.5"),
+    }
+}
+
 /// The entries of a line list with the numbers of their lines, from 1.
 pub fn entries(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let lines = text.lines().enumerate();
@@ -167,6 +239,7 @@ fn is_digits(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use buhin_core::ErrorCode;
+    use buhin_core::units::Quantity;
 
     use super::*;
 
@@ -195,6 +268,41 @@ mod tests {
             (dimension(2.0, "mm"), "2\u{a0}mm"),
         ] {
             assert_eq!(shown, expected);
+        }
+    }
+
+    #[test]
+    fn an_error_of_a_parameter_says_what_to_type() {
+        for (key, text, says) in [
+            (
+                "resistance",
+                "4k7k",
+                "“4k7k” is not a resistance. Write 4.7k or 4k7.",
+            ),
+            (
+                "ohms",
+                "4,7k",
+                "“4,7k” has a comma. Use a point for decimals, for example 4.7k or 4k7.",
+            ),
+            (
+                "nope!",
+                "3",
+                "“nope!” cannot be a key. Start with a lowercase letter",
+            ),
+            (
+                "finish",
+                &"x".repeat(201),
+                "the value of “finish” is too long.",
+            ),
+        ] {
+            assert_refused(parse_param("some.field", key, text), says);
+        }
+        assert_eq!(parse_param("f", "ohms", "4k7").unwrap().key, "resistance");
+        for kind in UnitKind::ALL {
+            let (_, examples) = value_words(*kind);
+            for example in examples.split(" or ") {
+                Quantity::parse("k", *kind, example).unwrap();
+            }
         }
     }
 
@@ -243,7 +351,7 @@ mod tests {
             ),
             (None, None, "Example Parts"),
         ] {
-            assert_eq!(offer_text("Example Parts", sku, url), expected);
+            assert_eq!(supplier_text("Example Parts", sku, url), expected);
         }
     }
 
@@ -313,6 +421,65 @@ mod tests {
         assert_refused(parse_money("some.field", "0,21"), "not a comma");
         assert_refused(parse_money("some.field", "-1"), "negative");
         assert_refused(parse_money("some.field", "0.21 USD"), "decimal");
+    }
+
+    #[test]
+    fn offers_and_projects_are_told_apart() {
+        let id = "0193f1c0-0000-7000-8000-000000000001";
+        let offer = Offer {
+            id: id.parse().unwrap(),
+            supplier: "Example Parts".to_owned(),
+            sku: Some("C17414".to_owned()),
+            url: Some("https://example.com/item/7".to_owned()),
+            currency: "USD".parse().unwrap(),
+            pack_qty: 1,
+            moq: 1,
+            prices: Vec::new(),
+            notes: String::new(),
+            checked_at: None,
+            retired: false,
+        };
+        assert_eq!(offer_text(&offer), "Example Parts, C17414");
+        let placeholder = Offer {
+            sku: Some("n/a".to_owned()),
+            retired: true,
+            ..offer.clone()
+        };
+        assert_eq!(
+            offer_text(&placeholder),
+            "Example Parts, example.com/item/7 (retired)"
+        );
+        let bare = Offer {
+            sku: None,
+            url: None,
+            ..offer
+        };
+        assert_eq!(offer_text(&bare), "Example Parts");
+
+        let at = "2026-12-24T10:00:00.000Z".parse().unwrap();
+        let mut project = Project {
+            id: id.parse().unwrap(),
+            slug: "lamp".to_owned(),
+            name: "Desk lamp".to_owned(),
+            description: String::new(),
+            currency: None,
+            status: ProjectStatus::Active,
+            revision: 1,
+            created_at: at,
+            updated_at: at,
+        };
+        assert_eq!(project_text(&project), "Desk lamp (lamp)");
+        project.status = ProjectStatus::Archived;
+        assert_eq!(project_text(&project), "Desk lamp (lamp, archived)");
+    }
+
+    #[test]
+    fn reads_a_date_as_midnight() {
+        let date = parse_date("some.field", " 2026-12-24 ").unwrap();
+        assert_eq!(date.to_string(), "2026-12-24T00:00:00.000Z");
+        for text in ["", "24.12.2026", "2026-02-30", "2026-12-24T10:00:00Z"] {
+            assert_refused(parse_date("some.field", text), "for example 2026-12-24");
+        }
     }
 
     #[test]

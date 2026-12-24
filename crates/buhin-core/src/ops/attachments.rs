@@ -246,6 +246,10 @@ pub struct AttachmentRemove;
 pub struct AttachmentRemoveInput {
     /// The attachment, from part_get or a search row.
     pub attachment_id: AttachmentId,
+    /// The part the attachment has to be of. One of another part is then `not_found`.
+    // Left out when absent, so that calls recorded before the field existed still replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_id: Option<PartId>,
 }
 
 /// What was removed.
@@ -261,6 +265,7 @@ impl Op for AttachmentRemove {
     const NAME: &'static str = "attachment_remove";
     const DESCRIPTION: &'static str = "Remove a file from a part, for example to replace it \
         with a newer version under the same name. Take the id of the attachment from part_get. \
+        Send `part_id` too to be sure that only a file of this part is removed. \
         Copies that were exported stay where they are.";
     const KIND: OpKind = OpKind::Write {
         idempotency: Idempotency::Optional,
@@ -271,7 +276,7 @@ impl Op for AttachmentRemove {
     type Prepared = ();
 
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
-        let part_id = attachments::remove(tx, input.attachment_id)?;
+        let part_id = attachments::remove(tx, input.attachment_id, input.part_id)?;
         Ok(AttachmentRemoveOutput {
             attachment_id: input.attachment_id,
             part_id,

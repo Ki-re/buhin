@@ -26,6 +26,7 @@ use buhin_web::upload::upload;
 use buhin_web::{App, Config, protect};
 use http_body_util::channel::Channel;
 use maud::html as markup;
+use support::forms::{Part, multipart};
 use support::http::{Answer, Site, set};
 
 #[test]
@@ -118,28 +119,6 @@ fn upload_pages(received: &Received) -> Router<App> {
             Ok(html(problem.status, page))
         }),
     )
-}
-
-/// A part of a form: its name, a file name, and the content.
-type Part<'a> = (&'a str, Option<&'a str>, &'a [u8]);
-
-fn multipart(parts: &[Part<'_>]) -> Vec<u8> {
-    let mut body = Vec::new();
-    for (name, filename, content) in parts {
-        write!(
-            body,
-            "--xx\r\nContent-Disposition: form-data; name=\"{name}\""
-        )
-        .unwrap();
-        if let Some(filename) = filename {
-            write!(body, "; filename=\"{filename}\"").unwrap();
-        }
-        body.extend_from_slice(b"\r\n\r\n");
-        body.extend_from_slice(content);
-        body.extend_from_slice(b"\r\n");
-    }
-    body.extend_from_slice(b"--xx--\r\n");
-    body
 }
 
 /// Where `text` starts in a form.

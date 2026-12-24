@@ -381,9 +381,8 @@ fn a_page_needs_the_cookie_of_the_login() {
     let get = |path: &str, headers: &[(&'static str, &str)]| {
         site.send(with(site.request(Method::GET, path), headers))
     };
-    // No page exists yet; with the cookie that is what the answer says.
     for cookie in [session.clone(), format!("a=b; {session}; c")] {
-        assert_eq!(get("/", &[("cookie", &cookie)]).status, 404);
+        assert_eq!(get("/", &[("cookie", &cookie)]).status, 200);
     }
     let with_token = format!("buhin_session={TOKEN}");
     let bearer = format!("Bearer {TOKEN}");
@@ -480,17 +479,10 @@ fn hostile_requests_are_answered() {
     let site = Site::new();
     let (stock, ..) = stock_site();
     let long = format!("/{}", "a".repeat(60_000));
-    for path in [
-        "/%",
-        "/%zz",
-        "/%ff%fe",
-        "/a%00b",
-        "/?%=%ff&&=&x",
-        "/\\\\evil",
-        &long,
-    ] {
+    for path in ["/%", "/%zz", "/%ff%fe", "/a%00b", "/\\\\evil", &long] {
         assert_eq!(site.get(path).status, 404, "{path:.20}");
     }
+    assert_eq!(site.get("/?%=%ff&&=&x").status, 200);
     for id in ["%ff", "%00", "..", "%2e%2e%2f", "x"] {
         assert_eq!(stock.get(&format!("/parts/{id}/edit")).status, 404, "{id}");
     }

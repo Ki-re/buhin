@@ -105,19 +105,13 @@ fn pinned<'a>(line: &CostedLine, offers: &'a [Offer]) -> Option<&'a Offer> {
     offers.iter().find(|offer| offer.id == pinned)
 }
 
-fn choice_text(offer: &Offer) -> String {
-    let text = offer_text(&offer.supplier, offer.sku.as_deref(), offer.url.as_deref());
-    let retired = if offer.retired { " (retired)" } else { "" };
-    text + retired
-}
-
 /// The offers to pin the line to: those in use, and a retired one that it is pinned to.
 fn offer_options(line: &CostedLine, offers: &[Offer]) -> Options {
     let in_use = offers.iter().filter(|offer| !offer.retired);
     let retired = pinned(line, offers).filter(|offer| offer.retired);
     let recorded = in_use
         .chain(retired)
-        .map(|offer| (offer.id.to_string(), choice_text(offer)))
+        .map(|offer| (offer.id.to_string(), offer_text(offer)))
         .collect();
     let first = "Cheapest";
     Options { first, recorded }
@@ -227,7 +221,7 @@ fn archived_line(project: &Project, line: &CostedLine, offers: &[Offer]) -> Resp
         text => recorded_text::block(text),
     };
     let offer = match pinned(line, offers) {
-        Some(offer) => recorded_text::line(&choice_text(offer)),
+        Some(offer) => recorded_text::line(&offer_text(offer)),
         None => join(&[&"Cheapest"]),
     };
     let needed = quantity(line.quantity, &line.stock_unit);

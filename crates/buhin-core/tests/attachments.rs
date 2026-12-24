@@ -587,6 +587,69 @@ fn nothing_is_exported_into_the_store() {
     setup.check();
 }
 
+/// A second path to a directory.
+fn link_directory(link: &Path, directory: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(directory, link).unwrap();
+    // Unlike a symbolic link, a junction needs no rights.
+    #[cfg(windows)]
+    {
+        let mut command = std::process::Command::new("cmd");
+        let made = command.args(["/C", "mklink", "/J"]).args([link, directory]);
+        assert!(made.output().unwrap().status.success());
+    }
+}
+
+#[test]
+fn only_a_download_of_the_web_view_goes_through_the_store() {
+    let setup = Setup::new();
+    let id = setup.attach("a.step", "x");
+    let (root, tmp) = (setup.home.home().root(), setup.home.home().tmp());
+    let link = setup.path("link");
+    link_directory(&link, &tmp);
+    fs::create_dir(tmp.join("sub")).unwrap();
+    fs::create_dir(root.join("upload-dir")).unwrap();
+    for dest in [
+        tmp.clone(),
+        tmp.join("a.step"),
+        tmp.join("blob-1"),
+        tmp.join("sub").join("upload-1"),
+        root.join("upload-1"),
+        root.join("upload-dir").join("a.step"),
+        setup.home.home().blobs().join("upload-1"),
+        link.join("a.step"),
+    ] {
+        for overwrite in [false, true] {
+            let input = json!({"attachment_id": id, "dest": dest, "overwrite": overwrite});
+            rejects(&setup.buhin, "attachment_export", input, "dest");
+        }
+        assert!(dest == tmp || !dest.exists());
+    }
+    fs::remove_dir(tmp.join("sub")).unwrap();
+
+    for directory in [&tmp, &link] {
+        let dest = directory.join("upload-1");
+        setup.export(&id, &dest);
+        assert_eq!(fs::read(tmp.join("upload-1")).unwrap(), b"x");
+        let error = setup.export_fails(&id, text(&dest), false, "conflict");
+        assert_eq!(error.details()["reason"], "file_exists");
+        fs::write(&dest, "old").unwrap();
+        let input = json!({"attachment_id": id, "dest": dest, "overwrite": true});
+        call(&setup.buhin, "attachment_export", input).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"x");
+        fs::remove_file(&dest).unwrap();
+        assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0);
+    }
+
+    // The content is not that of the hash any more.
+    fs::write(&setup.blobs()[0], "y").unwrap();
+    let dest = tmp.join("upload-1");
+    let input = json!({"attachment_id": id, "dest": dest});
+    let error = call(&setup.buhin, "attachment_export", input).unwrap_err();
+    assert_ne!(error.code().as_str(), "invalid_input");
+    assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0);
+}
+
 #[cfg(windows)]
 #[test]
 fn a_share_does_not_lead_into_the_store() {
@@ -696,6 +759,30 @@ fn removing_keeps_the_content() {
     // The name is free again.
     let new = setup.attach("a.step", "x");
     assert_ne!(new, id);
+    setup.check();
+}
+
+#[test]
+fn a_file_is_removed_from_the_given_part_only() {
+    let setup = Setup::new();
+    let id = setup.attach("a.step", "x");
+    let other = add_part(&setup.buhin, "b", 0);
+    for part in [&other, UNKNOWN_ID] {
+        let input = json!({"attachment_id": id, "part_id": part});
+        let error = fails(&setup.buhin, "attachment_remove", input, "not_found");
+        assert_eq!(error.details()["kind"], "attachment");
+        assert_eq!(error.details()["id"], json!(id));
+    }
+    assert_eq!(number(&setup.home, ROWS), 1);
+    let input = json!({"attachment_id": id, "part_id": setup.part});
+    let remove = || {
+        let input = input.clone();
+        setup.buhin.call("attachment_remove", input, &keyed("k"))
+    };
+    let mut first = remove().unwrap();
+    assert_eq!(number(&setup.home, ROWS), 0);
+    first["replayed"] = json!(true);
+    assert_eq!(remove().unwrap(), first);
     setup.check();
 }
 

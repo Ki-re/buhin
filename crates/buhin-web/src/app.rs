@@ -8,7 +8,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::uri::Authority;
 use axum::middleware::from_fn_with_state;
 use buhin_core::home::Home;
-use buhin_core::{Error, Result};
+use buhin_core::{Error, Result, validate};
 
 use crate::{api, assets, guard, login, pages};
 
@@ -246,6 +246,8 @@ pub fn router(app: App) -> Router {
             .merge(api::routes())
             .merge(assets::routes())
             .merge(login::routes())
+            .merge(pages::dashboard::routes())
+            .merge(pages::parts::routes(validate::MAX_FILE_BYTES))
             .merge(pages::projects::routes()),
         app,
     )

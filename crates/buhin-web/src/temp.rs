@@ -11,6 +11,9 @@ use crate::app::random_hex;
 
 const PREFIX: &str = "upload-";
 
+/// The start of the name that an operation gives a file until it is complete.
+const UNFINISHED: &str = ".buhin-";
+
 /// Nothing a request started this long ago is still in use.
 const STALE: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -50,7 +53,7 @@ pub(crate) fn sweep_stale(home: &Home) {
         let is_ours = entry
             .file_name()
             .to_str()
-            .is_some_and(|name| name.starts_with(PREFIX));
+            .is_some_and(|name| name.starts_with(PREFIX) || name.starts_with(UNFINISHED));
         let is_stale = entry
             .metadata()
             .and_then(|metadata| metadata.modified())
@@ -80,6 +83,8 @@ mod tests {
         for (name, age, stays) in [
             ("upload-old", 25, false),
             ("upload-new", 23, true),
+            (".buhin-old.tmp", 25, false),
+            (".buhin-new.tmp", 23, true),
             ("blob-old", 25, true),
         ] {
             let file = File::create(tmp.join(name)).unwrap();

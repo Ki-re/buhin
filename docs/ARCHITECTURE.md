@@ -352,7 +352,7 @@ no database) and `bom/` (costing and rendering, no database).
 | `Supplier` | `id`, `name` |
 | `ParamValue` | output: `{text, num, unit}`; input: a string, number or boolean |
 | `Dimensions` | `length_mm`, `width_mm`, `height_mm`, `diameter_mm`, `pin_pitch_mm`, `pin_count`, `row_spacing_mm`, `weight_g`, `mounting_holes: [{x_mm, y_mm, diameter_mm}]`, `notes` |
-| `Offer` | `id`, `supplier`, `sku`, `url`, `currency`, `pack_qty`, `moq`, `prices: [PriceBreak]`, `notes`, `checked_at`, `retired`. A part's offers are always listed by creation time, then id; that order is the tie-break of every price rule |
+| `Offer` | `id`, `supplier`, `sku`, `url`, `currency`, `pack_qty`, `moq`, `prices: [PriceBreak]`, `notes`, `checked_at`, `retired`. A part's offers are always listed by creation time, then id, with the retired ones last; that order is the tie-break of every price rule, none of which uses a retired offer |
 | `PriceBreak` | `min_qty`, `pack_price`; output also `unit_price` (derived); input takes either |
 | `Attachment` | `id`, `kind`, `filename`, `media_type`, `size`, `sha256`, `notes`, `created_at` |
 | `Movement` | `seq`, `id`, `part_id`, `quantity` (signed), `reason`, `project_id`, `offer_id`, `unit_cost`, `currency`, `balance_after`, `note`, `actor`, `created_at` |
@@ -536,7 +536,9 @@ Idempotency rows are kept forever in version 1.
   `invalid_input` as a source and are never opened, because on Unix closing them would
   drop SQLite's locks. The directory of a destination must exist (`io` otherwise),
   also when the path ends in a separator, and must not be inside the store
-  (`invalid_input`), whichever path leads there. On Windows a file name that contains
+  (`invalid_input`), whichever path leads there. The one exception is a new file
+  `tmp/upload-…`, which the web view makes for a download and removes when it was
+  sent. On Windows a file name that contains
   a colon or ends with a dot or a space is `invalid_input`. A destination that exists
   and is neither a file nor a link is `io`, with `overwrite` too.
 - Non-fatal findings go in a `warnings: [string]` output field.
@@ -795,7 +797,8 @@ Rules:
      again, takes at most about 150 MiB for a moment, also without a CSRF token. These
      figures count for each simultaneous request.
    - On start, `tmp/upload-*` files older than 24 hours are removed; the files that a
-     download is made from have such names too.
+     download is made from have such names too. So are `tmp/.buhin-*` files, which an
+     export writes before it gives them their name.
 8. Downloads (attachments, packages and BOMs) carry `Content-Disposition:
    attachment` with the safe filename and, instead of the policy of rule 5,
    `Content-Security-Policy: sandbox; default-src 'none'`. The

@@ -309,6 +309,9 @@ pub struct FormPlace<'a> {
     pub differing: &'a [&'a str],
     /// The names of the line lists and where their entries are.
     pub lines: &'a [(&'a str, &'a LineNumbers)],
+    /// The names of the selects whose submitted record the page did not find. Each has an error,
+    /// whatever else is wrong with the form.
+    pub gone: &'a [&'a str],
 }
 
 /// What a page shows after a failure.
@@ -426,31 +429,25 @@ impl FormPlace<'_> {
 
     /// The form with a summary only.
     fn summary(&self, status: StatusCode, title: &str, items: Vec<Html>) -> Answer {
-        Answer::Form(self.problem(status, title, &items))
+        Answer::Form(self.problem(status, title, items, Vec::new()))
     }
 
-    fn problem(&self, status: StatusCode, title: &str, items: &[Html]) -> Problem {
-        // A browser does not keep a chosen file.
-        let has_file = self.controls.iter().any(|control| control.is_file);
-        let file_again = if has_file { FILE_AGAIN } else { "" };
-        Problem {
-            status,
-            alert: alert(Alert::Error, join(&[&title, &file_again]), items),
-            allow_duplicate: false,
-            errors: Vec::new(),
+    /// The items of the summary, then the errors in the order of the form; those without a
+    /// control come last.
+    fn problem(
+        &self,
+        status: StatusCode,
+        title: &str,
+        mut items: Vec<Html>,
+        mut errors: Vec<(Option<usize>, String)>,
+    ) -> Problem {
+        for (at, control) in self.controls.iter().enumerate() {
+            let has_error = errors.iter().any(|(other, _)| *other == Some(at));
+            if self.gone.contains(&control.name) && !has_error {
+                errors.push((Some(at), GONE.to_owned()));
+            }
         }
-    }
-
-    /// The form with an error at each of these controls, given by their index.
-    fn at_controls(&self, status: StatusCode, errors: Vec<(usize, String)>) -> Answer {
-        let errors = errors.into_iter().map(|(at, text)| (Some(at), text));
-        self.with_errors(status, errors.collect())
-    }
-
-    /// The form with errors in its order; those without a control come last.
-    fn with_errors(&self, status: StatusCode, mut errors: Vec<(Option<usize>, String)>) -> Answer {
         errors.sort_by_key(|(at, _)| at.unwrap_or(usize::MAX));
-        let mut items = Vec::new();
         let mut fields = Vec::new();
         for (at, text) in errors {
             match at.and_then(|at| self.controls.get(at)) {
@@ -461,10 +458,26 @@ impl FormPlace<'_> {
                 None => items.push(join(&[&text])),
             }
         }
-        Answer::Form(Problem {
+        // A browser does not keep a chosen file.
+        let has_file = self.controls.iter().any(|control| control.is_file);
+        let file_again = if has_file { FILE_AGAIN } else { "" };
+        Problem {
+            status,
+            alert: alert(Alert::Error, join(&[&title, &file_again]), &items),
+            allow_duplicate: false,
             errors: fields,
-            ..self.problem(status, &self.title(), &items)
-        })
+        }
+    }
+
+    /// The form with an error at each of these controls, given by their index.
+    fn at_controls(&self, status: StatusCode, errors: Vec<(usize, String)>) -> Answer {
+        let errors = errors.into_iter().map(|(at, text)| (Some(at), text));
+        self.with_errors(status, errors.collect())
+    }
+
+    /// The form with these errors.
+    fn with_errors(&self, status: StatusCode, errors: Vec<(Option<usize>, String)>) -> Answer {
+        Answer::Form(self.problem(status, &self.title(), Vec::new(), errors))
     }
 
     fn invalid(&self, errors: &[Error]) -> Answer {
@@ -553,7 +566,7 @@ impl FormPlace<'_> {
         );
         Answer::Form(Problem {
             allow_duplicate: true,
-            ..self.problem(status, &title, &items)
+            ..self.problem(status, &title, items, Vec::new())
         })
     }
 
