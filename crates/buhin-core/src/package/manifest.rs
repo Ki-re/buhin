@@ -1,6 +1,6 @@
 //! The manifest: its types and every rule that needs no archive.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value, json};
@@ -356,7 +356,7 @@ impl Parser {
             Ok(offer)
         })?;
 
-        let mut filenames = HashSet::new();
+        let mut filenames = Vec::new();
         let mut attachments = attachments.list(validate::attachment_count, |json| {
             self.attachment(json, &mut filenames)
         })?;
@@ -443,7 +443,7 @@ impl Parser {
     fn attachment(
         &mut self,
         json: &Json,
-        filenames: &mut HashSet<String>,
+        filenames: &mut Vec<String>,
     ) -> Result<ManifestAttachment> {
         let [id, kind, filename, media_type, size, sha256, notes] = json.fields([
             "id",
@@ -463,8 +463,12 @@ impl Parser {
         )?;
 
         let file: String = filename.parse()?;
-        let is_new = filenames.insert(filename_key(&file));
-        unique(&filename, is_new, "filename")?;
+        unique(
+            &filename,
+            !has_filename(filenames.iter(), &file),
+            "filename",
+        )?;
+        filenames.push(file.clone());
 
         let mut media = text(&media_type, validate::line)?;
         if !is_media_type(&media) {
@@ -652,36 +656,42 @@ fn make_filenames_safe(attachments: &mut [ManifestAttachment]) {
     for attachment in &mut *attachments {
         attachment.filename = safe_filename(&attachment.filename);
     }
-    // A suffixed name must not take the name of a later file.
-    let mut taken: HashSet<String> = attachments
+    // Every name in use, also of later files, which a suffixed name must not take.
+    let mut names: Vec<String> = attachments
         .iter()
-        .map(|attachment| filename_key(&attachment.filename))
+        .map(|attachment| attachment.filename.clone())
         .collect();
-    let mut used = HashSet::new();
     // The last number tried for names that are shortened to the same start. Starting over at 2
     // for each file would let a hostile list take cubic time.
-    let mut numbers = HashMap::new();
-    for attachment in attachments {
+    let mut numbers: Vec<(String, u32)> = Vec::new();
+    for (index, attachment) in attachments.iter_mut().enumerate() {
         let name = &attachment.filename;
-        if used.insert(filename_key(name)) {
+        if !has_filename(names.iter().take(index), name) {
             continue;
         }
-        let number = numbers
-            .entry(filename_key(&with_suffix(name, 0)))
-            .or_insert(1_u32);
-        attachment.filename = loop {
-            *number += 1;
-            let suffixed = with_suffix(name, *number);
-            if taken.insert(filename_key(&suffixed)) {
+        let start = with_suffix(name, 0);
+        let known = numbers
+            .iter()
+            .position(|(other, _)| other.eq_ignore_ascii_case(&start));
+        let mut number = known.map_or(1, |at| numbers.swap_remove(at).1);
+        let suffixed = loop {
+            number += 1;
+            let suffixed = with_suffix(name, number);
+            if !has_filename(&names, &suffixed) {
                 break suffixed;
             }
         };
+        numbers.push((start, number));
+        names.push(suffixed.clone());
+        attachment.filename = suffixed;
     }
 }
 
-/// What the store compares filenames by: ASCII letter case is ignored.
-fn filename_key(name: &str) -> String {
-    name.to_ascii_lowercase()
+/// Whether `names` has `name`. The store ignores ASCII letter case in filenames.
+fn has_filename<'a>(names: impl IntoIterator<Item = &'a String>, name: &str) -> bool {
+    names
+        .into_iter()
+        .any(|other| other.eq_ignore_ascii_case(name))
 }
 
 /// `lamp.step` with the number 2 is `lamp-2.step`. The result is safe when `name` is.

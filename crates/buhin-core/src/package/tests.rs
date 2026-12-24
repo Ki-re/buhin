@@ -620,6 +620,25 @@ fn a_package_has_at_most_ten_thousand_parts() {
 }
 
 #[test]
+fn a_full_list_of_equal_filenames_is_numbered_in_any_letter_case() {
+    let attachments: Value = (0..200)
+        .map(|n| {
+            let mut attachment = attachment(n, MODEL.len() as u64, &sha256_hex(MODEL));
+            let name = if n % 2 == 0 { "lamp.step" } else { "LAMP.STEP" };
+            attachment["filename"] = json!(format!("{n}/{name}"));
+            attachment
+        })
+        .collect();
+    let package = open_manifest(&sample_with("/parts/0/attachments", attachments)).unwrap();
+    let attachments = &package.manifest.parts[0].attachments;
+    assert_eq!(attachments[0].filename, "lamp.step");
+    for (index, attachment) in attachments.iter().enumerate().skip(1) {
+        let expected = format!("lamp-{}.step", index + 1);
+        assert!(attachment.filename.eq_ignore_ascii_case(&expected));
+    }
+}
+
+#[test]
 fn filenames_are_unique_and_made_safe() {
     for name in ["R_0805.step", "r_0805.STEP"] {
         let pointer = "/parts/0/attachments/1/filename";
@@ -637,6 +656,9 @@ fn filenames_are_unique_and_made_safe() {
         &long,
         &format!("b/{long}"),
         "CON",
+        // The store ignores the case of ASCII letters only.
+        "é.step",
+        "É.step",
     ];
     let attachments: Value = names
         .iter()
@@ -666,6 +688,8 @@ fn filenames_are_unique_and_made_safe() {
             &long,
             &shortened,
             "_CON",
+            "é.step",
+            "É.step",
         ]
     );
 }
