@@ -383,7 +383,7 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 | Parameters | 100 per part; key `[a-z][a-z0-9_]{0,63}`; text 200 characters |
 | `extra` | 64 KiB serialized, 32 levels of nesting |
 | URL | 2 000 characters, `http` or `https`, no user information; no white space, control characters or backslashes; a host; a numeric port if any |
-| Offers per part, price breaks per offer, attachments per part | 100, 50, 200 |
+| Offers per part (retired ones count), price breaks per offer, attachments per part | 100, 50, 200 |
 | Any quantity | 1 to 1 000 000 000 (`stock_set`, `initial_stock` and a manifest's `stock.on_hand` from 0) |
 | Any amount | 0 to 1 000 000 000 currency units |
 | `idempotency_key` | 1 to 128 printable ASCII characters |

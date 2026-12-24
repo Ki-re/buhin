@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 use crate::op::{Operation, Registry};
 
 pub mod catalog;
+pub mod offers;
 pub mod parts;
 pub mod projects;
 pub mod stock;
@@ -15,6 +16,9 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
         Operation::of::<catalog::CatalogDescribe>(),
         Operation::of::<parts::PartGet>(),
         Operation::of::<parts::PartCreate>(),
+        Operation::of::<offers::SupplierList>(),
+        Operation::of::<offers::OfferSet>(),
+        Operation::of::<offers::OfferRemove>(),
         Operation::of::<stock::StockAdd>(),
         Operation::of::<stock::StockRemove>(),
         Operation::of::<stock::StockSet>(),
