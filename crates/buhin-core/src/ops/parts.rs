@@ -25,8 +25,8 @@ use crate::store::parts::{
 use crate::store::search::{PartFilter, find_parts, reindex_part};
 use crate::validate;
 
-/// How many similar parts one error returns.
-const MAX_CANDIDATES: usize = 20;
+/// How many similar parts are listed.
+pub(super) const MAX_CANDIDATES: usize = 20;
 
 /// Finds parts.
 pub struct PartSearch;

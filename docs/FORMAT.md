@@ -195,8 +195,9 @@ every local part that shares its hard key (manufacturer + MPN).
 
 1. **No target, no soft-key match.** Created with the package's part id.
 2. **No target, but a soft-key match** (SPEC R8). Not imported, and reported
-   under `conflicts` with the matching local ids, unless
-   `allow_duplicates: true`, in which case it is created.
+   under `conflicts` with the matching local ids, at most the 20 oldest, unless
+   `allow_duplicates: true`, in which case it is created and soft keys are not
+   looked up.
 3. **Exactly one target, and no other incoming part has the same target.**
    `skip` (default): untouched, reported under `skipped`. `replace`: the target's
    descriptive fields, tags, dimensions, parameters, `extra` and notes are
@@ -232,7 +233,8 @@ movement for its `stock.on_hand` (none when that is zero) and its
 
 Result: `{ created, replaced, skipped, conflicts, warnings }`. A part is listed
 under the name the package gives it. A conflict has the `part_id` of the target when
-there is exactly one, and all stored parts involved in `local`. `skipped`,
+there is exactly one, and the stored parts involved in `local`: all of them, but at
+most the 20 oldest when the reason is `similar`. `skipped`,
 `conflicts` and the parts of `package_inspect` give a `reason`:
 
 | Reason | Meaning |

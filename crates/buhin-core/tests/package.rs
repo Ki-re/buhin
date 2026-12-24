@@ -406,6 +406,55 @@ fn a_similar_part_is_imported_only_on_request() {
     side.check();
 }
 
+#[test]
+fn parts_that_look_alike_are_listed_up_to_a_bound() {
+    const COUNT: usize = 25;
+    let dir = TempDir::new().unwrap();
+    let side = Side::new();
+    // Every part has the same name and the same listings as the others.
+    let alike = |first: usize| {
+        let parts = (0..COUNT).map(|index| {
+            let id = first + 10 * index;
+            let offers = [1, 2].map(|listing| {
+                let url = format!("https://example.com/{listing}");
+                merged(
+                    offer(id + listing, "LCSC", &format!("C{listing}")),
+                    json!({"url": url}),
+                )
+            });
+            part(id, "lamp", json!({"offers": offers}))
+        });
+        package(&dir, &parts.collect::<Vec<_>>())
+    };
+    let path = alike(1000);
+    let output = side.import(&path, json!({}));
+    assert_eq!(listed(&output, "created").len(), COUNT);
+    let output = side.import(&path, json!({}));
+    assert_eq!(listed(&output, "skipped").len(), COUNT);
+
+    let path = alike(2000);
+    let oldest: Vec<_> = (0..20)
+        .map(|index| json!({"part_id": uuid(1000 + 10 * index), "name": "lamp"}))
+        .collect();
+    let output = side.import(&path, json!({}));
+    assert_eq!(listed(&output, "conflicts").len(), COUNT);
+    for conflict in items(&output["conflicts"]) {
+        assert_eq!(conflict["reason"], "similar");
+        assert_eq!(conflict["local"], json!(oldest));
+    }
+
+    // Nothing depends on them when they are allowed.
+    let allowed = json!({"path": path, "allow_duplicates": true});
+    let inspected = side.call("package_inspect", allowed);
+    for part in items(&inspected["parts"]) {
+        assert_eq!(
+            (&part["action"], part.get("local")),
+            (&json!("create"), None)
+        );
+    }
+    side.check();
+}
+
 /// A store with a part that a package replaces by manufacturer and MPN, and its id.
 fn receiver() -> (Side, String) {
     let side = Side::new();
@@ -680,18 +729,18 @@ fn an_archived_part_and_another_unit_are_not_replaced() {
     assert_eq!(listed(&output, "created"), ["new"]);
     assert_eq!(side.part(&id), before);
 
+    // Under `skip` nothing of the target changes, so neither matters.
+    let skipped = json!({"skipped": [
+        {"part_id": id, "name": "theirs", "reason": "exists"},
+        {"part_id": uuid(2), "name": "new", "reason": "exists"},
+    ]});
+    assert_eq!(side.import(&path, json!({"on_conflict": "skip"})), skipped);
+
     side.call("part_archive", json!({"part_id": id}));
     let before = side.dump();
     let output = side.import(&path, json!({"on_conflict": "replace"}));
     assert_eq!(output["conflicts"], conflict("archived"));
-    let output = side.import(&path, json!({"on_conflict": "skip"}));
-    assert_eq!(
-        output,
-        json!({"skipped": [
-            {"part_id": id, "name": "theirs", "reason": "exists"},
-            {"part_id": uuid(2), "name": "new", "reason": "exists"},
-        ]})
-    );
+    assert_eq!(side.import(&path, json!({"on_conflict": "skip"})), skipped);
     let archived = |dump: Value| dump[0][0].clone();
     assert_eq!(archived(side.dump()), archived(before));
     side.check();

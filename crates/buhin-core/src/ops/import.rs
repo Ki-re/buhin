@@ -11,7 +11,7 @@ use super::package::{
     ConflictingPart, ImportAction, ImportReason, LocalPart, OnConflict, PackageImportInput,
     PackageImportOutput, SkippedPart, StockMode,
 };
-use super::parts::descriptive_fields;
+use super::parts::{MAX_CANDIDATES, descriptive_fields};
 use crate::catalog::resolve_param;
 use crate::error::{Error, ErrorCode, Result};
 use crate::id::{AttachmentId, OfferId, PartId};
@@ -213,7 +213,7 @@ pub(super) struct Planned {
     /// The only stored part with its id or its hard key. There is one when the action is `skip`
     /// or `replace`.
     pub(super) target: Option<PartId>,
-    /// Every stored part it matches.
+    /// The stored parts it matches; the oldest `MAX_CANDIDATES` when they are only similar.
     pub(super) local: Vec<LocalPart>,
     pub(super) reason: Option<ImportReason>,
 }
@@ -222,7 +222,7 @@ pub(super) struct Planned {
 struct Matches {
     /// Those with its id or its hard key, each with what forbids to replace it.
     targets: Vec<(LocalPart, Option<ImportReason>)>,
-    /// Those that share only a soft key; not looked up when there is a target.
+    /// The oldest that share only a soft key; not looked up when nothing depends on them.
     similar: Vec<LocalPart>,
 }
 
@@ -236,7 +236,7 @@ pub(super) fn plan(
     let mut claims: HashMap<PartId, u32> = HashMap::new();
     for (index, part) in package.manifest.parts.iter().enumerate() {
         let (part, _) = incoming(part, index, tx.now())?;
-        let matches = find_matches(tx, &part)?;
+        let matches = find_matches(tx, &part, options)?;
         for (target, _) in &matches.targets {
             *claims.entry(target.part_id).or_default() += 1;
         }
@@ -249,20 +249,21 @@ pub(super) fn plan(
         .collect())
 }
 
-fn find_matches(tx: &Tx<'_>, part: &Part) -> Result<Matches> {
-    let keys = DuplicateKeys {
-        identity: identity_value(&part.category, &part.params),
-        offers: part.offers.iter().map(|o| new_offer(o).keys()).collect(),
-        ..descriptive_fields(part).keys()
+fn find_matches(tx: &Tx<'_>, part: &Part, options: &PackageImportInput) -> Result<Matches> {
+    let keys = descriptive_fields(part).keys();
+    let hard_key = DuplicateKeys {
+        mfr_key: keys.mfr_key.clone(),
+        mpn_key: keys.mpn_key.clone(),
+        ..DuplicateKeys::default()
     };
-    let (hard, soft): (Vec<_>, Vec<_>) = find_duplicates(tx, &keys)?
+    let hard = find_duplicates(tx, &hard_key)?
         .into_iter()
-        .partition(|(_, key)| *key == MatchedKey::Hard);
+        .filter(|(_, key)| *key == MatchedKey::Hard);
     let mut matches = Matches {
         targets: Vec::new(),
         similar: Vec::new(),
     };
-    let hard = hard.into_iter().map(|(id, _)| id);
+    let hard = hard.map(|(id, _)| id);
     for id in [part.id]
         .into_iter()
         .chain(hard.filter(|id| *id != part.id))
@@ -276,10 +277,18 @@ fn find_matches(tx: &Tx<'_>, part: &Part) -> Result<Matches> {
             Err(error) => return Err(error),
         }
     }
-    if matches.targets.is_empty() {
+    if matches.targets.is_empty() && !options.allow_duplicates {
+        let keys = DuplicateKeys {
+            identity: identity_value(&part.category, &part.params),
+            offers: part.offers.iter().map(|o| new_offer(o).keys()).collect(),
+            ..keys
+        };
         // One part can share several keys; its entries are neighbours.
-        let mut ids: Vec<PartId> = soft.into_iter().map(|(id, _)| id).collect();
+        let similar = find_duplicates(tx, &keys)?.into_iter().map(|(id, _)| id);
+        let mut ids: Vec<PartId> = similar.collect();
         ids.dedup();
+        // Whoever writes a package decides how many parts look alike.
+        ids.truncate(MAX_CANDIDATES);
         for id in ids {
             matches.similar.push(local_part(load_part(tx, id)?));
         }
@@ -329,7 +338,7 @@ fn decide(
     use ImportAction::{Conflict, Create, Replace, Skip};
 
     let (action, reason) = match targets.as_slice() {
-        [] if similar.is_empty() || options.allow_duplicates => (Create, None),
+        [] if similar.is_empty() => (Create, None),
         [] => (Conflict, Some(ImportReason::Similar)),
         [(target, _)] if is_shared(target) => (Conflict, Some(ImportReason::SharedTarget)),
         [(_, refusal)] => match (options.on_conflict, refusal) {

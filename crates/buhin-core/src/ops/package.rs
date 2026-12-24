@@ -419,7 +419,8 @@ pub struct InspectedPart {
     pub stock: Option<i64>,
     /// What package_import does with it when it gets the same input.
     pub action: ImportAction,
-    /// The stored parts it matches.
+    /// The stored parts it matches: at most the 20 oldest for the reason `similar`, and none that
+    /// are only similar with `allow_duplicates`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local: Vec<LocalPart>,
     /// Why it is skipped or not imported; package_import explains the values.
@@ -546,7 +547,7 @@ pub struct ConflictingPart {
     pub name: String,
     /// Why it was not imported.
     pub reason: ImportReason,
-    /// Every stored part it matches.
+    /// The stored parts it matches: at most the 20 oldest for the reason `similar`.
     pub local: Vec<LocalPart>,
 }
 
