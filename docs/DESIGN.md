@@ -719,9 +719,9 @@ page contains the same prefix twice:
   text, so blank lines are counted.
 
 **After a revision conflict** each field whose stored value differs from the
-submitted one shows the stored value between its hint and its error. The control
-keeps the submitted value and has no `aria-invalid`, because nothing is wrong with
-it. The error summary links to each of these controls.
+submitted one, by the comparison of section 4.4, shows the stored value between its
+hint and its error. The control keeps the submitted value and has no `aria-invalid`,
+because nothing is wrong with it. The error summary links to each of these controls.
 
 ```html
 <div class="field">
@@ -864,6 +864,7 @@ options are in the order of the operation, after the first option:
   the record does not exist or cannot be chosen here (an archived project in "Change
   stock", a retired offer other than the pinned one), the select shows its first
   option and has the error "Error: this choice is no longer available. Choose again."
+  Section 5.3 gives the status.
 - An option holds text only, so `dir="auto"` is on the `<option>` itself.
 
 ```html
@@ -1597,6 +1598,11 @@ the record itself:
   | All mounting holes were removed | `null` for `mounting_holes`. Otherwise a changed list is sent whole |
   | The tags were changed | The whole list, which may be empty |
 
+- **Line breaks.** A browser submits each line break of a textarea as CR LF, while
+  stored text normally has LF. In every form the server therefore turns CR LF, and a CR
+  alone, in the submitted text into LF before it compares, validates or sends it. The
+  content of an uploaded file is not changed. The comparison with a stored value treats
+  CR LF and CR in that value as LF too, so CR LF in place of LF is never a difference.
 - **Possible duplicate:** the error summary lists the candidates as links to their
   pages with their stock, instead of fields, and after them a link to the checkbox
   that follows. Below the category field the form then
@@ -2016,7 +2022,8 @@ Because of the key, submitting twice has the effect of submitting once.
 | `revision_conflict` | 409 | The form again with the entered values, the current `expected_revision`, and "Now stored: …" at each field that differs (section 3.7). "Error: this record was changed while the form was open, and nothing was saved. Compare the fields below. Saving again replaces the stored values." |
 | `idempotency_conflict` | 409 | The form again with the entered values and the same key, so that submitting it again gives this answer again and saves nothing twice. The summary has one link. `POST /parts`: "Error: this form was already saved with other values. Look for the part in the list.", link "Parts" to `/parts`. `POST /projects`: the same with "project", link "Projects" to `/projects`. Every other form: "Error: this form was already saved with other values. Open the record to see it.", with the name of the part or project whose id or slug is in the form's address as the link to its page. When a project no longer has this slug, because the first submit changed it, the text and link are those of `POST /projects` |
 | `insufficient_stock` | 409 | The form again: error at "Quantity" with the stock on hand; for a BOM, one summary line per short part, with the name and unit from the BOM on the same page |
-| `not_found` | 404 | Error page (section 4.10) |
+| `not_found`, for a record chosen in a select | 422 | The form again with the entered values and the error of section 3.8 at that field. `details.kind` tells which select it is, because no form has a select for a kind of record that the path of its address names |
+| `not_found`, for any other record | 404 | Error page (section 4.10). The record is one that the address names |
 | `package_invalid` | 422 | The form again: error at "File" |
 | `busy` | 503 | The form again: "Error: the inventory is busy and nothing was saved. Submit the form again." |
 | `io`, `store`, `internal`, `unknown_op`, `idempotency_key_required` | 500 | Error page |
@@ -2335,15 +2342,24 @@ hostile text (every free text field holds `<b title="x">&'`).
 - P31. GET of a confirmation page changes nothing in the store. The page has one POST
   form, whose `action` is the page's own address, and a link "Cancel" to the page of
   section 5.4. No other page has a form with this `action`.
-- P32. The edit form of a BOM line, opened and posted without a change, leaves
-  `pinned_offer_id` as it was: absent, set, and set to a retired offer. The form on
+- P32. The edit form of a BOM line whose notes have two lines, opened and posted without
+  a change and with CR LF as the line break, leaves the notes with LF as they were, and
+  `pinned_offer_id` too: absent, set, and set to a retired offer. The form on
   `/projects/{slug}/bom/new` has no control named `offer_id`.
 - P33. With 501 active projects the select "Project" on the part page has 500 projects
   and its hint says "Only the first 500 of 501 projects are listed." Two projects with
   the same name, and two offers of one supplier, have different option texts.
-- P34. The edit form of a part, posted after emptying "Location", removing one
-  parameter line and removing one key of the extra data, clears these three and
-  changes nothing else.
+- P34. The edit form of a part whose notes have two lines, posted with CR LF as the line
+  break after emptying "Location", removing one parameter line and removing one key of
+  the extra data, clears these three and changes nothing else. This holds for notes
+  stored with LF and with CR LF. After a revision conflict that did not touch the notes,
+  they have no "Now stored".
+- P35. A record that disappears after the form was loaded: `POST /parts/{id}/stock` with
+  an offer that was deleted, the same with a project whose slug changed, and the edit
+  form of a BOM line with an offer that was deleted each answer 422. The page is the form
+  with the other entered values and the error of section 3.8 at that select, and nothing
+  is saved. `POST /parts/{id}/stock` for a part that does not exist answers 404 with the
+  error page.
 
 The response of every page has the Content-Security-Policy of ARCHITECTURE
 section 7.
