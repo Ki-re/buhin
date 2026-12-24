@@ -6,7 +6,7 @@ mod common;
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use serde_json::{Value, json};
 
-use common::{add_part, call, fails, number, rejects};
+use common::{add_part, call, deepest_extra, fails, keyed, number, rejects};
 
 const COUNT: &str = "SELECT count(*) FROM parts";
 
@@ -244,5 +244,164 @@ fn part_get_needs_an_existing_id() {
     assert_eq!(error.details()["kind"], "part");
     assert_eq!(error.details()["id"], unknown);
     rejects(&buhin, "part_get", json!({"part_id": "10k"}), "part_id");
+    assert_store_consistent(home.home());
+}
+
+fn with_params(params: Value) -> Value {
+    json!({"name": "a", "category": "other", "params": params, "allow_duplicate": true})
+}
+
+#[test]
+fn parameters_are_stored_canonically() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let input = with_params(json!({
+        "R": "4k7", "hfe": 100, "colour": "blue", "mounting": true, "vcc_min": "3V3",
+        "vcc_max": 5, "vcc_typ": "5000mV",
+    }));
+    let output = call(&buhin, "part_create", input).unwrap();
+    assert_eq!(output.get("warnings"), None);
+    assert_eq!(
+        output["part"]["params"],
+        json!({
+            "resistance": {"text": "4.7 kΩ", "num": 4700.0, "unit": "Ω"},
+            "gain": {"text": "100", "num": 100.0},
+            "color": {"text": "blue"},
+            "mounting": {"text": "true"},
+            "supply_voltage_min": {"text": "3.3 V", "num": 3.3, "unit": "V"},
+            "supply_voltage_max": {"text": "5 V", "num": 5.0, "unit": "V"},
+            "supply_voltage_typ": {"text": "5 V", "num": 5.0, "unit": "V"},
+        })
+    );
+    let id = &output["part"]["id"];
+    let read = call(&buhin, "part_get", json!({"part_id": id})).unwrap();
+    assert_eq!(read["part"], output["part"]);
+    // The schema keeps an empty unit for a number without one.
+    let plain = "SELECT count(*) FROM part_params WHERE key = 'gain' AND unit = ''";
+    assert_eq!(number(&home, plain), 1);
+    let indexed = "SELECT count(*) FROM parts_fts WHERE parts_fts MATCH '\"4.7 kΩ\"'";
+    assert_eq!(number(&home, indexed), 1);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn equal_quantities_are_stored_equal() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    for value in [json!("100nF"), json!("0.1uF"), json!(1e-7)] {
+        let input = with_params(json!({"capacitance": value}));
+        let output = call(&buhin, "part_create", input).unwrap();
+        assert_eq!(
+            output["part"]["params"]["capacitance"],
+            json!({"text": "100 nF", "num": 1e-7, "unit": "F"})
+        );
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn an_unknown_parameter_is_kept_with_a_warning() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let input = with_params(json!({"flavour": " 4k7 ", "layers": 2}));
+    let output = call(&buhin, "part_create", input).unwrap();
+    assert_eq!(
+        output["part"]["params"],
+        json!({"flavour": {"text": " 4k7 "}, "layers": {"text": "2", "num": 2.0}})
+    );
+    let warnings = output["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings[0].as_str().unwrap().contains("`flavour`"));
+    assert!(warnings[1].as_str().unwrap().contains("`layers`"));
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn bad_parameters_are_rejected() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let input = with_params(json!({"r": "3-5k"}));
+    let error = fails(&buhin, "part_create", input, "invalid_input");
+    assert_eq!(error.details()["field"], "params.r");
+    assert!(error.hint().unwrap().contains("resistance_max"));
+
+    let many = |count: usize| -> Value {
+        (0..count)
+            .map(|index| (format!("k{index}"), json!(index)))
+            .collect()
+    };
+    for (params, field) in [
+        (json!({"resistance": [1]}), "params.resistance"),
+        (json!({"resistance": {"text": "1"}}), "params.resistance"),
+        (json!({"resistance": null}), "params.resistance"),
+        (
+            json!({"r": "10k", "resistance": "10k"}),
+            "params.resistance",
+        ),
+        (json!({"Bad Key": 1}), "params.Bad Key"),
+        (json!({"color": "a".repeat(201)}), "params.color"),
+        (many(101), "params"),
+        (json!([]), "params"),
+    ] {
+        rejects(&buhin, "part_create", with_params(params), field);
+    }
+    assert_eq!(number(&home, COUNT), 0);
+    call(&buhin, "part_create", with_params(many(100))).unwrap();
+    assert_eq!(number(&home, "SELECT count(*) FROM part_params"), 100);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn the_same_value_and_package_is_a_similar_part() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = |name: &str, category: &str, value: &str, package: Option<&str>| {
+        json!({
+            "name": name, "category": category, "package": package,
+            "params": {"resistance": value},
+        })
+    };
+    let first = part("first", "resistor", "4k7", Some("SOT-23"));
+    let first = call(&buhin, "part_create", first).unwrap()["part"]["id"].take();
+    let mut same = part("same", "resistor", "4700", Some("sot23"));
+    for similar in [&same, &part("open", "resistor", "4.7k", None)] {
+        let error = fails(&buhin, "part_create", similar.clone(), "possible_duplicate");
+        let candidates = error.details()["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0]["id"], first);
+        assert_eq!(candidates[0]["params"]["resistance"], "4.7 kΩ");
+    }
+    for different in [
+        part("package", "resistor", "4k7", Some("0805")),
+        part("value", "resistor", "47k", Some("SOT-23")),
+        // The value does not identify a part of this category.
+        part("category", "ic", "4k7", Some("SOT-23")),
+    ] {
+        call(&buhin, "part_create", different).unwrap();
+    }
+    same["allow_duplicate"] = json!(true);
+    call(&buhin, "part_create", same).unwrap();
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn extra_is_kept_up_to_the_deepest_level() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let (deepest, too_deep) = deepest_extra();
+    let mut input = json!({"name": "a", "category": "other", "extra": deepest});
+    let first = buhin
+        .call("part_create", input.clone(), &keyed("k"))
+        .unwrap();
+    let replay = buhin
+        .call("part_create", input.clone(), &keyed("k"))
+        .unwrap();
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["part"], first["part"]);
+    let id = &first["part"]["id"];
+    let read = call(&buhin, "part_get", json!({"part_id": id})).unwrap();
+    assert_eq!(read["part"]["extra"], deepest);
+    input["extra"] = too_deep;
+    rejects(&buhin, "part_create", input, "extra");
     assert_store_consistent(home.home());
 }
