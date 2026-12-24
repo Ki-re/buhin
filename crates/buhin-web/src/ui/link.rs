@@ -5,7 +5,8 @@ use maud::{Html, html};
 
 use super::hidden_text::hidden_text;
 
-/// A link to a page of the web view.
+/// A link to a page of the web view. A stored URL never comes here: it becomes a link only
+/// through [`external_link`], which checks it.
 pub fn link(href: &str, content: Html) -> Html {
     html! { a href=(href) { (content) } }
 }
@@ -89,6 +90,7 @@ mod tests {
         for url in [
             "",
             "javascript:alert(1)",
+            "data:text/html,x",
             "//example.com/x",
             "https://user@example.com/x",
             "https://example.com/a b",

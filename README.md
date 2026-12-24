@@ -127,6 +127,30 @@ another store.
 For many calls at once, `buhin batch` reads JSON Lines from stdin and answers
 each line.
 
+## HTTP API
+
+The web view and the HTTP API arrive with v0.2 as `buhin serve`, on
+`127.0.0.1:7341`. `GET /api/v1/ops` lists the operations with their input schemas, and
+a POST calls one:
+
+```sh
+curl http://127.0.0.1:7341/api/v1/ops/project_create \
+  -H "Content-Type: application/json" -H "Idempotency-Key: lamp-1" \
+  -d '{"name": "Desk lamp"}'
+```
+
+The answer is the JSON that the command line prints, or its error object with a status
+of 400 or higher. `X-Buhin-Actor` names who makes the call.
+
+What protects the inventory:
+
+- It listens on this machine only, unless you choose another address, which needs an access token.
+- A request for another host name, or sent by a page of another site, is refused.
+- Scripts send the token as `Authorization: Bearer`; browsers log in once. It is never accepted in a URL.
+- Operations that take a path of the local file system are not served.
+- The server speaks plain HTTP. Beyond your own machine, put a TLS proxy in front of it.
+- The server sets no time limit for request headers, for the body of an API call and for a download that nobody reads. If others can reach it, the proxy has to set these limits.
+
 ## How it works
 
 A single Rust binary over a local SQLite store in `~/.buhin` (override with
@@ -141,7 +165,7 @@ In development. The plan and requirements are in [docs/SPEC.md](docs/SPEC.md).
 | Milestone | Scope | State |
 |---|---|---|
 | v0.1 | Local store, CLI, MCP server, `.buhin` sharing, BOM export | in progress: the command line, `buhin batch` and the MCP server work with the operations below; attachments and `.buhin` packages are still to come |
-| v0.2 | Self-hosted web view and HTTP API | planned |
+| v0.2 | Self-hosted web view and HTTP API | in progress: the HTTP server and its API exist as a library; `buhin serve` and the pages follow |
 | v0.3 | Server and marketplace for published components | planned |
 
 These operations exist today:

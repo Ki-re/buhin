@@ -29,7 +29,7 @@ pub mod shell;
 pub mod stats;
 pub mod table;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 pub mod time;
 
 use maud::{Html, ToHtml, html};

@@ -8,19 +8,7 @@ use super::hidden_text::hidden_text;
 use super::link::download_link;
 use super::time::date;
 use super::{join, recorded_text};
-
-/// The name of a kind of file, for the list and for the select of the form that adds a file.
-pub fn kind_label(kind: AttachmentKind) -> &'static str {
-    match kind {
-        AttachmentKind::Model3d => "3D model",
-        AttachmentKind::Source => "Model source",
-        AttachmentKind::Datasheet => "Datasheet",
-        AttachmentKind::Image => "Image",
-        AttachmentKind::Footprint => "Footprint",
-        AttachmentKind::Symbol => "Symbol",
-        AttachmentKind::Other => "Other",
-    }
-}
+use crate::format::{file_size, kind_label};
 
 /// The files of the part at `part_href`. Those of an archived part are not removable.
 pub fn attachment_list(part_href: &str, files: &[Attachment], removable: bool) -> Html {
@@ -62,19 +50,6 @@ fn has_preview(file: &Attachment) -> bool {
             file.media_type.as_str(),
             "image/png" | "image/jpeg" | "image/gif" | "image/webp"
         )
-}
-
-/// A file size in powers of 1000: `999 B`, `18.2 kB`, `1.5 MB`.
-fn file_size(bytes: u64) -> String {
-    let (unit, name) = match bytes {
-        0..1_000 => return format!("{bytes} B"),
-        // From here on kB would round to 1000.0.
-        1_000..999_950 => (1_000, "kB"),
-        _ => (1_000_000, "MB"),
-    };
-    let tenth = unit / 10;
-    let tenths = bytes / tenth + u64::from(bytes % tenth >= tenth / 2);
-    format!("{}.{} {name}", tenths / 10, tenths % 10)
 }
 
 #[cfg(test)]
@@ -143,37 +118,6 @@ mod tests {
             "Front\nBack"
         );
         assert_eq!(elements(&list, ".recorded-text + .button"), 1);
-    }
-
-    #[test]
-    fn names_every_kind() {
-        for (kind, name) in [
-            (AttachmentKind::Model3d, "3D model"),
-            (AttachmentKind::Source, "Model source"),
-            (AttachmentKind::Datasheet, "Datasheet"),
-            (AttachmentKind::Image, "Image"),
-            (AttachmentKind::Footprint, "Footprint"),
-            (AttachmentKind::Symbol, "Symbol"),
-            (AttachmentKind::Other, "Other"),
-        ] {
-            assert_eq!(kind_label(kind), name);
-        }
-    }
-
-    #[test]
-    fn writes_sizes_with_one_decimal() {
-        for (bytes, size) in [
-            (0, "0 B"),
-            (999, "999 B"),
-            (1_000, "1.0 kB"),
-            (18_249, "18.2 kB"),
-            (18_250, "18.3 kB"),
-            (999_949, "999.9 kB"),
-            (999_950, "1.0 MB"),
-            (268_435_456, "268.4 MB"),
-        ] {
-            assert_eq!(file_size(bytes), size);
-        }
     }
 
     #[test]

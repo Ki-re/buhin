@@ -9,8 +9,11 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "json", "multipart", "query", "tokio"] }
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 cssparser = "0.38"
+getrandom = "0.4.4"
+http-body-util = { version = "0.1.5", default-features = false, features = ["channel"] }
 maud = "0.28"
 proptest = "1.12"
 rusqlite = { version = "0.44", features = ["bundled"] }
@@ -23,6 +26,8 @@ sha2 = "0.11"
 tempfile = "3.27"
 thiserror = "2.0.24"
 time = { version = "0.3.55", features = ["formatting", "parsing"] }
+tokio = { version = "1.55", features = ["net", "rt", "signal", "sync", "time"] }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
 uuid = { version = "1.30", features = ["v7"] }
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 

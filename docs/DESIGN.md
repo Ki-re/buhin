@@ -1809,8 +1809,10 @@ the record itself:
 
 - **Login:** page header "Log in", one form with "Access token (required)", hint
   "`buhin serve` printed it when it started.", primary "Log in". It calls no
-  operation. A page that needs the token answers with status 401 and this page,
-  without an error. After a wrong token the same page has the error "Error: this token
+  operation. A page that needs the token redirects to `/login` with status 303. A
+  request of htmx for a list is answered with status 401 and this page instead, without
+  an error: htmx follows a redirect by itself and would look for `#list` on the login
+  page, while it puts the `#main` of an error into the page. After a wrong token the same page has the error "Error: this token
   is not valid. Copy it again from the output of `buhin serve`." at the field, and the
   field is empty.
 - **Error page:** the shell, an error summary without a list, a page header, and
@@ -2007,7 +2009,10 @@ Because of the key, submitting twice has the effect of submitting once.
   | The CSRF token is missing or old, for example because Buhin was restarted while the form was open | 403 | The form again with the entered values and a new token: "Error: this form was open for too long and nothing was saved. Submit it again." |
   | `Host`, `Origin` or `Sec-Fetch-Site` is refused | 403 | Error page "Request refused", with the sentence "Open Buhin at the address that `buhin serve` printed." |
   | An upload is larger than the limit | 413 | The form again: error at the file field, "Error: the file is larger than 256 MiB. Choose a smaller file." |
-  | The access token is missing or wrong | 401 | The login page (section 4.10) |
+  | A page is asked for without the cookie of a login | 303, for a request of htmx 401 | The login page (section 4.10) |
+  | The access token is wrong | 401 | The login page (section 4.10) |
+  | The hidden field `idempotency_key` is missing, blank or not a key; the body is no form, larger than the limits of ARCHITECTURE section 7, or does not arrive in time | 400, 415, 413 or 408 | Error page "Request refused" |
+  | No page has this address, or it takes another method | 404 or 405 | Error page "Page not found" |
 
   An operation's error is shown by its code:
 
@@ -2077,7 +2082,8 @@ binary, and served from Buhin's own origin as `/static/htmx.min.js`.
    `hx-push-url="true"`, `hx-indicator="#list-loading"`.
 3. The server ignores that htmx sent the request and always returns the complete
    page, so the response is the same with and without scripts. htmx takes `#list`
-   and the content of `#list-count` from it.
+   and the content of `#list-count` from it. The one exception is a request without
+   the cookie of a login (section 4.10).
 4. **Focus:** the element that started the request has an id (`filter-submit`,
    `sort-…`) that exists in the new content, so htmx returns focus to it. If Enter
    was pressed in a field, that field keeps focus in the same way. The status line
@@ -2222,7 +2228,8 @@ hostile text (every free text field holds `<b title="x">&'`).
   (`rgb`, `rgba`, `hsl`, `hsla`, `hwb`, `lab`, `lch`, `oklab`, `oklch`, `color`,
   `color-mix`, `light-dark`), no named or system colour. A function counts only with
   its bracket and a name only as a whole word of a value, so that the property
-  `color` and `white-space` pass. Allowed are
+  `color` and `white-space` pass. The deprecated system colours, such as `Window` and
+  `ButtonShadow`, count too. Allowed are
   `transparent`, `currentcolor` and `inherit`.
 - S3. `ui/components.css` contains no number with a unit except in the two media
   conditions of section 2.7. Allowed literals are `0`, any percentage, `fr`
@@ -2243,7 +2250,8 @@ hostile text (every free text field holds `<b title="x">&'`).
 - S7. No `.css` or `.js` file exists outside `ui/`, and `htmx.min.js` is the only
   `.js` file.
 - S8. Outside `ui/`, no `.rs` file contains `html!`, `html_lazy!`, `PreEscaped`,
-  `already_escaped` (the ways `maud` offers to write markup and to skip escaping), or
+  `already_escaped` (the ways `maud` offers to write markup and to skip escaping), a
+  `use` that names the macro or gives the crate another name, or
   a string literal with `<` directly followed by a letter, `/` or `!`. Test code is
   exempt.
   Pages therefore cannot write an element or a `class`; they call component
