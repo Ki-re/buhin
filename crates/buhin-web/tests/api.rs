@@ -35,7 +35,7 @@ fn keyed(site: &Site, op: &str, input: &Value, key: &str) -> Request<Body> {
 }
 
 #[test]
-fn lists_every_operation_without_a_path() {
+fn lists_every_operation_without_a_path_or_the_network() {
     let site = Site::new();
     let answer = site.get(LIST);
     assert_eq!(answer.status, 200);
@@ -43,7 +43,7 @@ fn lists_every_operation_without_a_path() {
     let items = list["items"].as_array().unwrap();
     let served: Vec<_> = Buhin::registry()
         .iter()
-        .filter(|operation| operation.paths == Paths::None)
+        .filter(|operation| operation.paths == Paths::None && !operation.network)
         .collect();
     assert_eq!(list["total"], served.len());
     assert_eq!(items.len(), served.len());
@@ -66,17 +66,17 @@ fn lists_every_operation_without_a_path() {
 }
 
 #[test]
-fn an_operation_with_a_path_does_not_exist_here() {
+fn an_operation_that_is_not_served_does_not_exist_here() {
     let site = Site::new();
     let list = site.get(LIST).json();
     let listed = list["items"].as_array().unwrap();
-    let with_path: Vec<_> = Buhin::registry()
+    let not_served: Vec<_> = Buhin::registry()
         .iter()
-        .filter(|operation| operation.paths != Paths::None)
+        .filter(|operation| operation.paths != Paths::None || operation.network)
         .map(|operation| operation.name)
         .collect();
-    assert!(!with_path.is_empty());
-    for name in with_path {
+    assert!(!not_served.is_empty());
+    for name in not_served {
         assert!(listed.iter().all(|item| item["name"] != name), "{name}");
         site.call(name, &json!({})).error(404, "unknown_op");
     }

@@ -424,11 +424,12 @@ pub trait Op: 'static {
     const KIND: OpKind;
     const PATHS: Paths;               // no default: every operation states it
     type Input: serde::de::DeserializeOwned + serde::Serialize + schemars::JsonSchema;
+    const NETWORK: bool = false;      // reaches another machine, or manages which ones are reached
     type Output: serde::Serialize + serde::de::DeserializeOwned + schemars::JsonSchema;
     type Prepared: Default;           // `()` for most operations
 
-    /// Slow, lock-free work for a write: hash files, write blobs, read archives.
-    /// Must be idempotent. Runs before the transaction.
+    /// Slow, lock-free work: hash files, write blobs and read archives for a write, and the
+    /// network I/O of a read or a write. Must be idempotent. Runs before the transaction.
     fn prepare(_env: &Env, _input: &Self::Input) -> Result<Self::Prepared> {
         Ok(Self::Prepared::default())
     }
@@ -445,7 +446,7 @@ pub trait Op: 'static {
 ```rust
 impl Buhin {
     pub fn open(home: &Home) -> Result<Buhin>;
-    pub fn registry() -> &'static Registry;   // name, description, kind, paths, input and output JSON Schema
+    pub fn registry() -> &'static Registry;   // name, description, kind, paths, network, input and output JSON Schema
     pub fn call(&self, op: &str, input: serde_json::Value, meta: &CallMeta) -> Result<serde_json::Value>;
     pub fn run<O: Op>(&self, input: O::Input, meta: &CallMeta) -> Result<Reply<O::Output>>;
 }
@@ -658,7 +659,7 @@ Rules for both:
   Writes`; `destructiveHint` is false only for read-only tools and for
   operations named `*_create` or `*_add`, which only add (everything else can
   replace or remove something); `idempotentHint` is true; `openWorldHint` is
-  false. The list is one page; any `cursor` is `-32602`.
+  `NETWORK`. The list is one page; any `cursor` is `-32602`.
 - `tools/call`: an unknown tool, a missing `name` or `arguments` that is not an object is
   `-32602`; a missing `arguments` is `{}`. A success is one text content item
   holding the compact JSON result. Every operation error, input validation
@@ -703,8 +704,8 @@ running requests 10 seconds and store work whose client is gone at most 10 more.
 - `POST /api/v1/ops/<op>` takes the input object as its body, `{}` when there is none.
   Success is 200 with the output of the operation, exactly as `Buhin::call` returns it;
   a replayed write has `replayed: true` in it.
-- Only operations with `PATHS == None` are listed and served; the others answer
-  `unknown_op`.
+- Only operations with `PATHS == None && !NETWORK` are listed and served; the others
+  answer `unknown_op`.
 - An error is the error object of section 6 with this status:
 
   | Error | Status |

@@ -30,10 +30,11 @@ pub(crate) fn is_api(path: &str) -> bool {
     path.starts_with("/api/")
 }
 
-/// An operation with a path would give a client the files of this machine.
-fn served(paths: Paths) -> bool {
-    match paths {
-        Paths::None => true,
+/// An operation with a path would give a client the files of this machine, and one that uses the
+/// network would let a page make requests to other machines.
+fn served(operation: &Operation) -> bool {
+    match operation.paths {
+        Paths::None => !operation.network,
         Paths::Reads | Paths::Writes => false,
     }
 }
@@ -41,7 +42,7 @@ fn served(paths: Paths) -> bool {
 async fn list() -> Response {
     let operations = Buhin::registry().iter();
     let items: Vec<_> = operations
-        .filter(|operation| served(operation.paths))
+        .filter(|operation| served(operation))
         .map(describe)
         .collect();
     let total = items.len();
@@ -70,7 +71,7 @@ async fn call(State(app): State<App>, request: Request) -> Response {
     }
     // Operation names need no percent-encoding, so an encoded one is no operation.
     let op = request.uri().path().rsplit('/').next().unwrap_or_default();
-    let operation = Buhin::registry().get(op).filter(|op| served(op.paths));
+    let operation = Buhin::registry().get(op).filter(|op| served(op));
     let Some(operation) = operation else {
         return failure(&Error::unknown_op(op));
     };
@@ -196,8 +197,8 @@ where
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
-    use buhin_core::testkit::{TestHome, assert_store_consistent};
     use buhin_core::error::UnavailableReason;
+    use buhin_core::testkit::{TestHome, assert_store_consistent};
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
@@ -277,9 +278,17 @@ mod tests {
     }
 
     #[test]
-    fn an_operation_with_a_path_is_not_served() {
-        assert!(served(Paths::None));
-        assert!(!served(Paths::Reads));
-        assert!(!served(Paths::Writes));
+    fn an_operation_with_a_path_or_the_network_is_not_served() {
+        let mut operation = Buhin::registry().get("part_get").unwrap().clone();
+        for (paths, network, expected) in [
+            (Paths::None, false, true),
+            (Paths::None, true, false),
+            (Paths::Reads, false, false),
+            (Paths::Writes, false, false),
+        ] {
+            operation.paths = paths;
+            operation.network = network;
+            assert_eq!(served(&operation), expected, "{paths:?} {network}");
+        }
     }
 }
