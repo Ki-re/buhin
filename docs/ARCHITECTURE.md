@@ -317,7 +317,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | `Patch<T>`, `non_null` | `patch.rs` | `Patch<T>`: three-state field for updates (absent = keep, `null` = clear, value = set) with its JSON Schema. `non_null`: deserializer for an optional update field that cannot be cleared (absent = keep, value = set, `null` = error) |
 | `Home` | `home.rs` | Resolves `BUHIN_HOME`; knows every path in the store |
 | Store | `store/mod.rs` | Open protocol, migrations, read and write transactions (section 2) |
-| Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2) |
+| Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2). `retry_transient(access)`, public: repeats a file access that Windows denies for a moment |
 | Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock`. `net_use(tx, project, part)` — what a project has used of a part minus what it returned |
 | Project lookup | `store/projects.rs` | `resolve_project(tx, id or slug)` — every operation that accepts a project uses it |
 | Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). `hits_sql(query) → Option<(sql, parameters)>`, public: the term queries of free text over a table named `parts_fts`, giving `(seq, score)`; `None` for a query without terms, which filters nothing. Terms are split at white space or NUL. It has one subquery per term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. Terms that differ only in letter case are one term. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq`. Without a term the order is `name_key`, then `seq` |
@@ -326,6 +326,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Idempotency | `store/idempotency.rs` | Applied by the registry to every mutating operation; operations never implement it themselves |
 | `Op`, `Tx`, `Env`, `Registry` | `op.rs` | Section 5 |
 | `Buhin` | `buhin.rs` | The public facade: `open`, `registry`, `call`, `run`. `Send`, not `Sync`: one handle per thread |
+| Registry wire types | `registry/mod.rs` | What the client and the server of a registry send each other (SERVER section 5), the notice about texts of strangers, and the checks of a search request and of a page `limit` that both sides make. Always compiled. The cargo feature `registry` is declared for the client and has no code yet |
 | `testkit` | `testkit.rs` (feature `testkit`) | `TestHome`, `assert_store_consistent` (every violation `store_check` reports; orphan blobs are not violations) |
 
 Row writers that more than one group needs live in `store/` beside the loaders
@@ -423,8 +424,8 @@ pub trait Op: 'static {
     const DESCRIPTION: &'static str;  // written for an agent: what it does, when to use it
     const KIND: OpKind;
     const PATHS: Paths;               // no default: every operation states it
-    type Input: serde::de::DeserializeOwned + serde::Serialize + schemars::JsonSchema;
     const NETWORK: bool = false;      // reaches another machine, or manages which ones are reached
+    type Input: serde::de::DeserializeOwned + serde::Serialize + schemars::JsonSchema;
     type Output: serde::Serialize + serde::de::DeserializeOwned + schemars::JsonSchema;
     type Prepared: Default;           // `()` for most operations
 
@@ -556,10 +557,10 @@ Every interface returns the same error object:
 | `idempotency_conflict` | Key reused with a different input | 4 |
 | `insufficient_stock` | `details.shortages`: `part_id`, `requested`, `on_hand` and `shortage` of each short part; from `bom_allocate` also `name` and `stock_unit` | 4 |
 | `busy` | Store locked for too long; retryable | 5 |
-| `package_invalid` | Malformed or oversized `.buhin`; `details.pointer`, and for an exceeded limit of the reader `details.limit` and `details.max` | 1 |
-| `io` | A path given by the caller, or a file of the store, could not be read or written | 1 |
 | `unavailable` | A registry cannot be reached, gives no usable answer or limits requests; `details.reason` is `network`, `response`, `timeout`, `rate` or `busy`; `details.retry_after_s` when known; retryable, except with the reason `response` | 5 |
 | `unauthorized` | A registry needs a token, or refuses this one; `details.reason` is `token`, `scope` or `owner` | 1 |
+| `package_invalid` | Malformed or oversized `.buhin`; `details.pointer`, and for an exceeded limit of the reader `details.limit` and `details.max` | 1 |
+| `io` | A path given by the caller, or a file of the store, could not be read or written | 1 |
 | `store` | The store cannot be used; `details.reason` is `not_a_buhin_store`, `too_new`, `upgraded` or `corrupt` | 1 |
 | `internal` | A bug; never expected | 1 |
 
