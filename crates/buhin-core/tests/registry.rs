@@ -3,7 +3,7 @@
 
 mod common;
 
-use buhin_core::op::{CallMeta, Idempotency, OpKind, Operation};
+use buhin_core::op::{CallMeta, Idempotency, OpKind, Operation, Paths};
 use buhin_core::ops::parts::{PartCreate, PartCreateInput};
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use buhin_core::{Buhin, Error};
@@ -48,16 +48,19 @@ fn input_problems(schema: &Value) -> Vec<String> {
     problems
 }
 
-/// No property inside an object named `patch` is required or has a default.
+/// No direct property of an object named `patch` is required or has a default.
 fn patch_problems(schema: &Value, problems: &mut Vec<String>) {
     match schema {
         Value::Object(fields) => {
             for (name, value) in fields {
                 if name == "patch" && value.is_object() {
-                    let text = value.to_string();
-                    for keyword in ["\"required\"", "\"default\""] {
-                        if text.contains(keyword) {
-                            problems.push(format!("a patch property has {keyword}"));
+                    if value.get("required").is_some() {
+                        problems.push("a patch property is required".to_owned());
+                    }
+                    let properties = value["properties"].as_object();
+                    for (name, property) in properties.into_iter().flatten() {
+                        if property.get("default").is_some() {
+                            problems.push(format!("the patch property {name} has a default"));
                         }
                     }
                 }
@@ -107,20 +110,37 @@ fn every_operation_follows_the_contract() {
     }
 }
 
+/// How the table of SPEC section 6 begins the row of an operation.
+fn spec_row(name: &str, kind: OpKind, paths: Paths) -> String {
+    let kind = match kind {
+        OpKind::Read => "R",
+        OpKind::Write {
+            idempotency: Idempotency::Optional,
+        } => "W",
+        OpKind::Write {
+            idempotency: Idempotency::Required,
+        } => "W!",
+    };
+    let paths = if paths == Paths::None { "" } else { ", paths" };
+    format!("| `{name}` | {kind}{paths} |")
+}
+
 #[test]
-fn operations_have_the_kind_the_specification_gives() {
+fn operations_have_the_kind_and_paths_the_specification_gives() {
     let spec = include_str!("../../../docs/SPEC.md");
-    for operation in Buhin::registry().iter() {
-        let kind = match operation.kind {
-            OpKind::Read => "R",
-            OpKind::Write {
-                idempotency: Idempotency::Optional,
-            } => "W",
-            OpKind::Write {
-                idempotency: Idempotency::Required,
-            } => "W!",
-        };
-        let row = format!("| `{}` | {kind} |", operation.name);
+    let write = OpKind::Write {
+        idempotency: Idempotency::Optional,
+    };
+    // The notation for paths, whether or not such an operation is registered.
+    let examples = [
+        ("attachment_add", write, Paths::Reads),
+        ("attachment_export", OpKind::Read, Paths::Writes),
+    ];
+    let registered = Buhin::registry()
+        .iter()
+        .map(|operation| (operation.name, operation.kind, operation.paths));
+    for (name, kind, paths) in examples.into_iter().chain(registered) {
+        let row = spec_row(name, kind, paths);
         assert!(spec.contains(&row), "{row}");
     }
 }
@@ -129,7 +149,14 @@ fn operations_have_the_kind_the_specification_gives() {
 fn the_rules_reject_a_bad_schema() {
     let good = json!({
         "type": "object", "additionalProperties": false,
-        "properties": {"patch": {"type": "object", "properties": {"name": {"type": "string"}}}},
+        "properties": {"patch": {"type": "object", "properties": {
+            "name": {"type": "string"},
+            // What is nested deeper has rules of its own.
+            "holes": {"type": "array", "items": {
+                "type": "object", "required": ["x_mm"],
+                "properties": {"x_mm": {"type": "number"}, "notes": {"default": ""}},
+            }},
+        }}},
     });
     assert_eq!(input_problems(&good), [""; 0]);
     for (pointer, field, value) in [
