@@ -228,7 +228,8 @@ fn check_offer(tx: &Tx<'_>, offer_id: OfferId, part_id: PartId) -> Result<()> {
     Ok(())
 }
 
-fn archived(kind: &str, name: &str) -> Error {
+/// The error of a write to an archived part or project.
+pub(super) fn archived(kind: &str, name: &str) -> Error {
     Error::conflict(
         ConflictReason::Archived,
         format!("the {kind} `{name}` is archived"),
