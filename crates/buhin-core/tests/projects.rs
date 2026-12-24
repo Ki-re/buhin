@@ -56,6 +56,10 @@ fn malformed_input_is_rejected() {
     ] {
         rejects(&buhin, "project_create", input, field);
     }
+    // A project has no `notes`, so the hint must not name a field.
+    let input = json!({"name": "a".repeat(201)});
+    let error = fails(&buhin, "project_create", input, "invalid_input");
+    assert_eq!(error.hint(), Some("Send a shorter text."));
     let input = json!({"name": "a", "slug": "Desk Lamp"});
     let error = fails(&buhin, "project_create", input, "invalid_input");
     assert_eq!(error.details()["field"], "slug");

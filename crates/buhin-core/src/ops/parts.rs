@@ -707,7 +707,12 @@ fn merge_params(
         value.unit = value.unit.filter(|unit| !unit.is_empty());
         params.insert(key, value);
     }
-    validate::param_count(FIELD, params.len())?;
+    validate::param_count(FIELD, params.len()).map_err(|error| {
+        error.with_hint(
+            "The count includes the parameters the part already has. Remove those it does not \
+             need: send their keys with `null`.",
+        )
+    })?;
     Ok(set.warnings)
 }
 

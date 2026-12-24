@@ -408,11 +408,15 @@ fn limits_hold_for_the_merged_part() {
     let params: Value = (0..100).map(|i| (format!("k{i}"), json!(i))).collect();
     let half = "a".repeat(40 * 1024);
     update(&buhin, &id, json!({"params": params, "extra": {"a": half}}));
-    update_rejects(
-        &buhin,
-        &id,
-        json!({"params": {"one_more": 1}}),
-        "patch.params",
+    let patch = json!({"params": {"one_more": 1}});
+    let error = update_fails(&buhin, &id, patch, "invalid_input");
+    assert_eq!(error.details()["field"], "patch.params");
+    assert_eq!(
+        error.hint(),
+        Some(
+            "The count includes the parameters the part already has. Remove those it does not \
+             need: send their keys with `null`."
+        )
     );
     update_rejects(&buhin, &id, json!({"extra": {"b": half}}), "patch.extra");
     // What is removed makes room.

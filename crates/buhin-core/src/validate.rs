@@ -49,9 +49,7 @@ pub fn line(field: &str, text: &str) -> Result<()> {
                 .with_hint("Send it without line breaks and tabs."),
         );
     }
-    max_chars(field, text, MAX_LINE).map_err(|error| {
-        error.with_hint("Send a shorter text; longer remarks belong in a field such as `notes`.")
-    })
+    max_chars(field, text, MAX_LINE).map_err(|error| error.with_hint("Send a shorter text."))
 }
 
 /// A description or note: at most 10 000 characters.
@@ -77,17 +75,14 @@ pub fn tags(field: &str, tags: &[String]) -> Result<()> {
     max_entries(field, tags.len(), MAX_TAGS)
         .map_err(|error| error.with_hint("Send only the tags that help to find the part."))?;
     tags.iter().enumerate().try_for_each(|(index, tag)| {
-        max_chars(&entry(field, index), tag, MAX_TAG).map_err(|error| {
-            error.with_hint("Send a word or two per tag; a sentence belongs in `notes`.")
-        })
+        max_chars(&entry(field, index), tag, MAX_TAG)
+            .map_err(|error| error.with_hint("Send a word or two per tag."))
     })
 }
 
 /// At most 100 parameters per part.
 pub fn param_count(field: &str, count: usize) -> Result<()> {
-    max_entries(field, count, 100).map_err(|error| {
-        error.with_hint("Send only the values that matter; other data belongs in `extra`.")
-    })
+    max_entries(field, count, 100).map_err(|error| error.with_hint("Send fewer parameters."))
 }
 
 /// A parameter key: `[a-z][a-z0-9_]{0,63}`.

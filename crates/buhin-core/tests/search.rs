@@ -399,6 +399,21 @@ fn what_cannot_be_searched_for_is_rejected() {
             assert!(error.hint().is_some(), "{input}: {error}");
         }
     }
+    // The hints name no field that a search does not have.
+    let params: Value = (0..101)
+        .map(|i| (format!("k{i}"), json!({"eq": 1})))
+        .collect();
+    for (input, hint) in [
+        (json!({"mpn": "a".repeat(201)}), "Send a shorter text."),
+        (
+            json!({"tags": ["a".repeat(51)]}),
+            "Send a word or two per tag.",
+        ),
+        (json!({"params": params}), "Send fewer parameters."),
+    ] {
+        let error = fails(&buhin, "part_search", input, "invalid_input");
+        assert_eq!(error.hint(), Some(hint));
+    }
     let error = fails(
         &buhin,
         "part_search",
