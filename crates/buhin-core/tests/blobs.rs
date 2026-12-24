@@ -4,12 +4,12 @@
 mod common;
 
 use std::fs;
-use std::io::Read;
+use std::io::{self, ErrorKind, Read};
 use std::sync::Barrier;
 use std::thread;
 
 use buhin_core::testkit::{TestHome, assert_store_consistent};
-use buhin_core::{BlobStore, ErrorCode};
+use buhin_core::{BlobStore, ErrorCode, retry_transient};
 
 const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
@@ -22,6 +22,18 @@ fn blob_files(home: &TestHome) -> usize {
         .unwrap()
         .map(|dir| fs::read_dir(dir.unwrap().path()).unwrap().count())
         .sum()
+}
+
+#[test]
+fn an_access_that_fails_for_good_is_not_repeated() {
+    let mut attempts = 0;
+    let error = retry_transient(|| -> io::Result<()> {
+        attempts += 1;
+        Err(ErrorKind::NotFound.into())
+    });
+    assert_eq!(error.unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(attempts, 1);
+    assert_eq!(retry_transient(|| Ok(7)).unwrap(), 7);
 }
 
 #[test]

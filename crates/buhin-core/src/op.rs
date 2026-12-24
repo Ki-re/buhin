@@ -64,6 +64,9 @@ pub trait Op: 'static {
     const KIND: OpKind;
     /// Whether it takes a local path.
     const PATHS: Paths;
+    /// Whether it reaches another machine or manages which ones are reached. Such an operation is
+    /// not served over HTTP.
+    const NETWORK: bool = false;
     /// A struct with `deny_unknown_fields`.
     type Input: DeserializeOwned + Serialize + JsonSchema;
     /// A struct that can be read back from its own JSON.
@@ -71,8 +74,8 @@ pub trait Op: 'static {
     /// What `prepare` hands to `run`.
     type Prepared: Default;
 
-    /// Slow, lock-free work for a write: hash files, write blobs, read archives.
-    /// Must be idempotent. Runs before the transaction.
+    /// Slow, lock-free work: hash files, write blobs and read archives for a write, and the
+    /// network I/O of a read or a write. Must be idempotent. Runs before the transaction.
     fn prepare(_env: &Env, _input: &Self::Input) -> Result<Self::Prepared> {
         Ok(Self::Prepared::default())
     }
@@ -197,7 +200,7 @@ impl Registry {
 }
 
 /// An operation as interfaces see it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Operation {
     /// Its name.
     pub name: &'static str,
@@ -207,6 +210,8 @@ pub struct Operation {
     pub kind: OpKind,
     /// Whether it takes a local path.
     pub paths: Paths,
+    /// Whether it reaches another machine or manages which ones are reached.
+    pub network: bool,
     /// The JSON Schema of its input, with the idempotency key of a write.
     pub input_schema: Value,
     /// The JSON Schema of its output, with the replay marker of a write.
@@ -242,6 +247,7 @@ impl Operation {
             description: O::DESCRIPTION,
             kind: O::KIND,
             paths: O::PATHS,
+            network: O::NETWORK,
             input_schema,
             output_schema,
             call: call::<O>,
@@ -330,14 +336,21 @@ pub(crate) fn invoke<O: Op>(
     };
 
     // A replay must not depend on what `prepare` needs, such as a file that is gone by now.
-    if let Some(request) = &request {
-        let transaction = buhin.store().begin(TransactionBehavior::Deferred)?;
-        let tx = Tx::new(&transaction, buhin.env(), &meta.actor);
-        if let Some(reply) = replay::<O>(&tx, request)? {
-            return Ok(reply);
-        }
+    if let Some(request) = &request
+        && let Some(reply) = recorded::<O>(buhin, request, meta)?
+    {
+        return Ok(reply);
     }
-    let prepared = O::prepare(buhin.env(), &input)?;
+    let prepared = match O::prepare(buhin.env(), &input) {
+        Ok(prepared) => prepared,
+        // The same call may have committed meanwhile and its caller removed the file.
+        Err(error) => {
+            return match &request {
+                Some(request) => recorded::<O>(buhin, request, meta)?.ok_or(error),
+                None => Err(error),
+            };
+        }
+    };
 
     // Dropping the transaction on an error rolls everything back.
     let transaction = buhin.store().begin(behavior)?;
@@ -356,6 +369,16 @@ pub(crate) fn invoke<O: Op>(
         output,
         replayed: false,
     })
+}
+
+/// The remembered reply to a request, read in a transaction of its own.
+fn recorded<O: Op>(
+    buhin: &Buhin,
+    request: &Request,
+    meta: &CallMeta,
+) -> Result<Option<Reply<O::Output>>> {
+    let transaction = buhin.store().begin(TransactionBehavior::Deferred)?;
+    replay::<O>(&Tx::new(&transaction, buhin.env(), &meta.actor), request)
 }
 
 fn replay<O: Op>(tx: &Tx<'_>, request: &Request) -> Result<Option<Reply<O::Output>>> {
@@ -450,6 +473,8 @@ mod tests {
     thread_local! {
         static PREPARED: Cell<u32> = const { Cell::new(0) };
         static FAILS: Cell<bool> = const { Cell::new(false) };
+        /// The next `prepare` calls the toy with these slugs on another handle, then fails.
+        static OVERTAKEN_BY: Cell<Option<&'static [&'static str]>> = const { Cell::new(None) };
     }
 
     #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -477,6 +502,13 @@ mod tests {
         type Prepared = u32;
 
         fn prepare(env: &Env, _: &ToyInput) -> Result<u32> {
+            if let Some(slugs) = OVERTAKEN_BY.take() {
+                let other = Buhin::open(env.home())?;
+                for slug in slugs {
+                    toy(&other, slug)?;
+                }
+                return Err(Error::io("the file is gone"));
+            }
             // Nothing is locked yet, so another handle can write.
             let other = Buhin::open(env.home())?;
             drop(other.store().begin(TransactionBehavior::Immediate)?);
@@ -491,6 +523,29 @@ mod tests {
             }
             Ok(ToyOutput { prepared })
         }
+    }
+
+    struct NetworkToy;
+
+    impl Op for NetworkToy {
+        const NAME: &'static str = "registry_toy";
+        const DESCRIPTION: &'static str = "";
+        const KIND: OpKind = OpKind::Read;
+        const PATHS: Paths = Paths::None;
+        const NETWORK: bool = true;
+        type Input = ToyInput;
+        type Output = ToyOutput;
+        type Prepared = u32;
+
+        fn run(_: &Tx<'_>, _: &ToyInput, prepared: u32) -> Result<ToyOutput> {
+            Ok(ToyOutput { prepared })
+        }
+    }
+
+    #[test]
+    fn an_entry_says_whether_the_operation_uses_the_network() {
+        assert!(Operation::of::<NetworkToy>().network);
+        assert!(!Operation::of::<Toy>().network);
     }
 
     fn toy(buhin: &Buhin, slug: &str) -> Result<Reply<ToyOutput>> {
@@ -570,6 +625,60 @@ mod tests {
         });
         FAILS.set(false);
         assert!(!toy(&buhin, "a").unwrap().replayed);
+        assert_store_consistent(home.home());
+    }
+
+    fn project_count(buhin: &Buhin) -> i64 {
+        let transaction = buhin.store().begin(TransactionBehavior::Deferred).unwrap();
+        transaction
+            .query_row("SELECT count(*) FROM projects", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_failed_prepare_returns_the_answer_recorded_meanwhile() {
+        let home = TestHome::new();
+        let buhin = home.open();
+        OVERTAKEN_BY.set(Some(&["a"]));
+        let reply = toy(&buhin, "a").unwrap();
+        assert!(reply.replayed);
+        assert_eq!(reply.output, ToyOutput { prepared: 1 });
+        assert_eq!(project_count(&buhin), 1);
+        assert_store_consistent(home.home());
+    }
+
+    #[test]
+    fn a_failed_prepare_finds_the_key_used_for_another_input() {
+        let home = TestHome::new();
+        let buhin = home.open();
+        OVERTAKEN_BY.set(Some(&["b"]));
+        let error = toy(&buhin, "a").unwrap_err();
+        assert_eq!(error.code(), ErrorCode::IdempotencyConflict);
+        assert_eq!(project_count(&buhin), 1);
+        assert_store_consistent(home.home());
+    }
+
+    #[test]
+    fn a_failed_prepare_without_a_recorded_answer_is_its_error() {
+        let home = TestHome::new();
+        let buhin = home.open();
+        // With a key and nothing recorded. The lookup does not wait for another writer.
+        let other = home.open();
+        let writer = other.store().begin(TransactionBehavior::Immediate).unwrap();
+        OVERTAKEN_BY.set(Some(&[]));
+        let error = toy(&buhin, "a").unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Io);
+        assert_eq!(error.message(), "the file is gone");
+        drop(writer);
+
+        // Without a key, whatever is recorded.
+        OVERTAKEN_BY.set(Some(&["a"]));
+        let slug = "a".to_owned();
+        let error = buhin
+            .run::<Toy>(ToyInput { slug }, &CallMeta::default())
+            .unwrap_err();
+        assert_eq!(error.message(), "the file is gone");
+        assert_eq!(project_count(&buhin), 1);
         assert_store_consistent(home.home());
     }
 

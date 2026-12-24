@@ -362,25 +362,43 @@ fn a_wrong_filter_shows_no_bom() {
 #[test]
 fn a_cost_that_is_out_of_range_can_be_left_again() {
     let lamp = Lamp::new();
-    let dear = lamp.offer(&lamp.led, json!({ "supplier": "Dear" }), "USD", "1000");
-    let page = lamp.open("/projects/lamp?builds=1000000000", 422);
-    assert!(names(&page).is_empty());
-    assert_eq!(page.attribute("#filter-builds", "value"), "1000000000");
-    lamp.open(PROJECT, 200);
-
-    // Not when the cost of one build is: no operation reads such a BOM.
-    lamp.offer(
-        &lamp.led,
-        json!({ "supplier": "Dearer" }),
-        "USD",
-        "900000000",
+    let page = lamp.open("/projects/lamp?builds=1000000000", 200);
+    let rows = cells(&page, "BOM lines");
+    let row = rows.iter().find(|row| row[0] == "10k resistor").unwrap();
+    assert_eq!(row[7], "No price");
+    let warns = |page: &Answer, start: &str| {
+        let warnings = texts(page, "#list > p");
+        assert!(
+            warnings.iter().any(|text| text.starts_with(start)),
+            "{warnings:?}"
+        );
+    };
+    warns(
+        &page,
+        "Warning: 10k resistor: the cost with the offer of Example Parts is too large",
     );
-    lamp.remove_offer(&dear);
-    lamp.open(PROJECT, 422);
-    for page in [ADD, &lamp.line_page(&lamp.wire)] {
-        let page = lamp.open(page, 422);
-        assert_eq!(texts(&page, "h1"), ["The page could not be loaded"]);
+
+    // Also when the cost of one build is, so that the line can be corrected.
+    let supplier = json!({ "supplier": "Dear" });
+    lamp.offer(&lamp.led, supplier, "USD", "900000000");
+    warns(
+        &lamp.open(PROJECT, 200),
+        "Warning: LED: the cost with the offer of Dear is too large",
+    );
+    let line = lamp.line_page(&lamp.led);
+    for page in [ADD, &line, &format!("{line}/remove")] {
+        lamp.open(page, 200);
     }
+
+    // The operation refuses more builds than a BOM can have.
+    let page = lamp.open("/projects/lamp?builds=1000000001", 422);
+    assert!(names(&page).is_empty());
+    let errors = texts(&page, ERRORS);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("Builds: "), "{errors:?}");
+    assert_eq!(hrefs(&page, ERRORS), ["#filter-builds"]);
+    assert_eq!(page.attribute("#filter-builds", "value"), "1000000001");
+    lamp.open(PROJECT, 200);
 }
 
 #[test]
@@ -1011,13 +1029,12 @@ fn a_download_is_the_export_of_the_operation() {
 #[test]
 fn a_download_that_is_not_possible_shows_the_project() {
     let lamp = Lamp::new();
-    lamp.offer(&lamp.led, json!({ "supplier": "Dear" }), "USD", "1000");
     for (query, errors) in [
         ("", 0),
         ("?format=pdf", 0),
         ("?format=csv&builds=0", 1),
         ("?builds=x&currency=usd", 2),
-        ("?format=csv&builds=1000000000", 0),
+        ("?format=csv&builds=1000000001", 1),
     ] {
         let page = lamp.open(&format!("{LINES}/export{query}"), 422);
         assert_eq!(texts(&page, "h1"), ["Desk lamp"]);
@@ -1027,6 +1044,9 @@ fn a_download_that_is_not_possible_shows_the_project() {
             "{query}: {}",
             page.text()
         );
+        if query.ends_with("1000000001") {
+            assert_eq!(hrefs(&page, ERRORS), ["#filter-builds"]);
+        }
         let says_format = texts(&page, "[role=alert]")
             .concat()
             .contains("csv, markdown or json");

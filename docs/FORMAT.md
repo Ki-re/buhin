@@ -26,7 +26,9 @@ A `.buhin` file carries component definitions between Buhin stores. Media type:
     field of a single entry is allowed;
   - the central directory is within the limit below, starts at the declared
     offset, counted from the first byte of the file, with the signature of an
-    entry unless there is none, and ends where the record starts.
+    entry unless there is none, and ends where the record starts;
+  - the central directory holds exactly the declared number of entries and nothing
+    after them.
 - The **package digest** is the SHA-256 of the `manifest.json` bytes. Because the
   manifest lists the hash of every blob, the digest covers the whole package. A
   later signature can be a new entry or field, which version 1 readers ignore.
