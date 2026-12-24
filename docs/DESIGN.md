@@ -2222,7 +2222,8 @@ hostile text (every free text field holds `<b title="x">&'`).
   (`rgb`, `rgba`, `hsl`, `hsla`, `hwb`, `lab`, `lch`, `oklab`, `oklch`, `color`,
   `color-mix`, `light-dark`), no named or system colour. A function counts only with
   its bracket and a name only as a whole word of a value, so that the property
-  `color` and `white-space` pass. Allowed are
+  `color` and `white-space` pass. The deprecated system colours, such as `Window` and
+  `ButtonShadow`, count too. Allowed are
   `transparent`, `currentcolor` and `inherit`.
 - S3. `ui/components.css` contains no number with a unit except in the two media
   conditions of section 2.7. Allowed literals are `0`, any percentage, `fr`
@@ -2243,7 +2244,8 @@ hostile text (every free text field holds `<b title="x">&'`).
 - S7. No `.css` or `.js` file exists outside `ui/`, and `htmx.min.js` is the only
   `.js` file.
 - S8. Outside `ui/`, no `.rs` file contains `html!`, `html_lazy!`, `PreEscaped`,
-  `already_escaped` (the ways `maud` offers to write markup and to skip escaping), or
+  `already_escaped` (the ways `maud` offers to write markup and to skip escaping), a
+  `use` that names the macro or gives the crate another name, or
   a string literal with `<` directly followed by a letter, `/` or `!`. Test code is
   exempt.
   Pages therefore cannot write an element or a `class`; they call component
