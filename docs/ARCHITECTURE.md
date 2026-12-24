@@ -705,6 +705,10 @@ running requests 10 seconds and store work whose client is gone at most 10 more.
   | The body is larger than 8 MiB: `invalid_input` | 413 |
   | Wrong content type: `invalid_input` | 415 |
 
+  `package_invalid` is 500 here because no served operation reads a package, so it can
+  only be a fault of the server; on a page the user supplied the file, and it is 422
+  (DESIGN section 5.3).
+
 - Responses are `application/json; charset=utf-8`.
 - The header `Idempotency-Key` is the key of the call; a key in the input works too. The
   actor is `http`, or the value of `X-Buhin-Actor` when it is a valid actor; any other
