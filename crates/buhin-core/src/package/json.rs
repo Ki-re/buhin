@@ -2,6 +2,9 @@
 //!
 //! The manifest is read one level at a time, so every error can name the offending value, and
 //! what a hostile file repeats or adds is counted or skipped without being kept in memory.
+//!
+//! No error repeats text of the file, because agents read errors: a message is a fixed text, and a
+//! pointer has only names this crate knows and list indices.
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 
@@ -9,9 +12,6 @@ use crate::error::{Error, Result};
 
 /// The text between two values. The syntax has been checked, so nothing else needs telling apart.
 const BETWEEN: [char; 6] = [' ', '\t', '\n', '\r', ',', ':'];
-const MAX_REASON: usize = 200;
-/// The characters of a name that a pointer repeats; every name a package can use is shorter.
-const MAX_NAME: usize = 100;
 
 /// The JSON text of one value; empty when the value is absent.
 pub(super) struct Json<'a> {
@@ -22,11 +22,13 @@ pub(super) struct Json<'a> {
 impl<'a> Json<'a> {
     /// The whole document, once its syntax is known to be valid.
     pub(super) fn document(bytes: &'a [u8]) -> Result<Self> {
-        let invalid = |reason: String| {
-            Error::package_invalid("", format!("manifest.json is not valid JSON: {reason}"))
-        };
-        let text = std::str::from_utf8(bytes).map_err(|error| invalid(error.to_string()))?;
-        serde_json::from_str::<IgnoredAny>(text).map_err(|error| invalid(error.to_string()))?;
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| Error::package_invalid("", "manifest.json is not UTF-8 text"))?;
+        serde_json::from_str::<IgnoredAny>(text).map_err(|error| {
+            let (line, column) = (error.line(), error.column());
+            let message = format!("manifest.json is not valid JSON at line {line} column {column}");
+            Error::package_invalid("", message)
+        })?;
         Ok(Self {
             text: text.trim_start_matches(BETWEEN),
             pointer: String::new(),
@@ -69,24 +71,19 @@ impl<'a> Json<'a> {
         Ok(())
     }
 
-    /// The value, which must be present.
-    pub(super) fn parse<T: DeserializeOwned>(&self) -> Result<T> {
+    /// The value, which must be present. `rule` says what a `T` looks like.
+    pub(super) fn parse<T: DeserializeOwned>(&self, rule: &str) -> Result<T> {
         self.require()?;
-        serde_json::from_str(self.text).map_err(|error| {
-            let error = error.to_string();
-            // The position is relative to this value, and the reason can quote all of it.
-            let reason = error.rsplit_once(" at line ").map_or(&*error, |(r, _)| r);
-            let reason: String = reason.chars().take(MAX_REASON).collect();
-            self.invalid(&format!("cannot be read: {reason}"))
-        })
+        // The reason of the parser quotes the value.
+        serde_json::from_str(self.text).map_err(|_| self.invalid(rule))
     }
 
     /// The value, or the default when it is absent.
-    pub(super) fn parse_or_default<T: DeserializeOwned + Default>(&self) -> Result<T> {
+    pub(super) fn parse_or_default<T: DeserializeOwned + Default>(&self, rule: &str) -> Result<T> {
         if self.text.is_empty() {
             return Ok(T::default());
         }
-        self.parse()
+        self.parse(rule)
     }
 
     /// The named fields of this object; the others are ignored.
@@ -159,7 +156,8 @@ impl<'a> Json<'a> {
         }
     }
 
-    /// The value of the entry `name` of this object.
+    /// The value of the entry `name` of this object. Errors repeat the name, so it must be a known
+    /// one, of letters, digits and underscores.
     pub(super) fn entry(&self, name: &str, text: &'a str) -> Self {
         Self {
             text,
@@ -168,12 +166,6 @@ impl<'a> Json<'a> {
     }
 
     fn child(&self, name: &str) -> String {
-        // The name can come from the file, and every error repeats the pointer.
-        let name = match name.char_indices().nth(MAX_NAME) {
-            Some((end, _)) => format!("{}…", name.split_at(end).0),
-            None => name.to_owned(),
-        };
-        let name = name.replace('~', "~0").replace('/', "~1");
         format!("{}/{name}", self.pointer)
     }
 
