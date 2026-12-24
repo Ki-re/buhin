@@ -1675,7 +1675,8 @@ the record itself:
   Section 4.4 says how an emptied field is sent. An edit whose `expected_revision` is
   missing or no number saves nothing (422), because without a revision the operation
   would replace what somebody else saved: "the form did not arrive completely. Submit
-  it again."
+  it again." The form then has the current revision and "Now stored: …" at each field
+  that differs, as after a revision conflict.
 - **Operations:** `project_list`, `project_create`, `project_get`,
   `project_update` with `expected_revision`.
 

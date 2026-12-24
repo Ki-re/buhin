@@ -203,7 +203,12 @@ fn again_with(
 ) -> Page {
     let is_changed =
         matches!(failure, Failure::Op(one) if one.code() == ErrorCode::RevisionConflict);
-    let stored = project.filter(|_| is_changed).map(form_values);
+    // Without a revision nobody knows whether it was changed, so the form shows what is stored
+    // before it can replace that.
+    let is_unknown = revision(values).is_err();
+    let stored = project
+        .filter(|_| is_changed || is_unknown)
+        .map(form_values);
     let differing: Vec<_> = CONTROLS
         .iter()
         .map(|control| control.name)
@@ -237,7 +242,7 @@ struct ProjectForm<'a> {
     /// The project that is changed. `None` for a new one, and when it is gone.
     project: Option<&'a Project>,
     values: &'a Values,
-    /// The stored texts, after a revision conflict.
+    /// The stored texts, when the entered ones may be based on others.
     stored: Option<&'a Values>,
     problem: Option<&'a Problem>,
     key: &'a str,
@@ -298,10 +303,7 @@ fn form_page(request: &PageRequest, status: StatusCode, content: &ProjectForm<'_
         .collect();
     // The revision that the entered values are based on, or the current one after the page
     // showed what is stored now.
-    let revision = match (project, revision(values)) {
-        (Some(project), sent) if stored.is_some() || sent.is_err() => project.revision.to_string(),
-        _ => values.get(REVISION).to_owned(),
-    };
+    let revision = stored.unwrap_or(values).get(REVISION).to_owned();
     let hidden = [(REVISION, revision.as_str())];
     let form = form(&Form {
         prefix: Prefix::Project,

@@ -196,6 +196,16 @@ fn the_bom_can_be_sorted() {
         expected.iter().all(|href| downloads.contains(href)),
         "{downloads:?}"
     );
+    // Capital letters do not come first.
+    let input = json!({ "initial_stock": 5 });
+    let parts = ["beta", "Gamma", "alpha"].map(|name| lamp.part(name, input.clone()));
+    lamp.project("Radio", json!({}));
+    lamp.lines(
+        "radio",
+        json!(parts.map(|part| json!({ "part_id": part, "quantity": 1 }))),
+    );
+    let page = lamp.open("/projects/radio?sort=part&dir=desc", 200);
+    assert_eq!(names(&page), ["Gamma", "beta", "alpha"]);
     let page = lamp.open("/projects/lamp?sort=none&dir=up", 200);
     assert!(page.texts("input[name=sort]").is_empty());
 }

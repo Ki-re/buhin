@@ -301,6 +301,9 @@ fn an_edit_without_its_revision_saves_nothing() {
             page.text()
         );
         assert_eq!(web.stored("lamp"), stored);
+        // The next submit would replace this.
+        assert!(page.text().contains("Now stored"));
+        assert!(page.text().contains("Theirs"));
         let again = Sheet::of(&page, "/projects/lamp");
         assert_eq!(again.get("name"), "Mine");
         assert_eq!(
