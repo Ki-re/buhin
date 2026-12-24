@@ -395,3 +395,21 @@ fn a_bom_allocated_by_many_is_allocated_once() {
     }
     assert_store_consistent(home.home());
 }
+
+#[test]
+fn one_of_many_parts_with_the_same_listing_is_created() {
+    let home = TestHome::new();
+    for round in 1..=ROUNDS {
+        let results = race(&home, THREADS, |buhin, index| {
+            let input = json!({
+                "name": format!("part {round} of {index}"), "category": "other",
+                "offers": [{"supplier": "LCSC", "sku": format!("C{round}"), "currency": "USD"}],
+            });
+            call(buhin, "part_create", input)
+        });
+        assert_eq!(wins(&results, "possible_duplicate"), 1);
+        let count = i64::try_from(round).unwrap();
+        assert_eq!(number(&home, "SELECT count(*) FROM offers"), count);
+    }
+    assert_store_consistent(home.home());
+}
