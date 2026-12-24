@@ -210,8 +210,8 @@ Each requirement is verified by an automated test unless marked (manual).
   same key + same input returns the original result, marked `replayed: true`,
   without repeating the effect, even if files the first call read are gone.
   Same key with a different input fails with `idempotency_conflict`.
-- R34. Updates of parts and projects accept `expected_revision`; a stale revision
-  fails with `revision_conflict` and changes nothing.
+- R34. `part_update` and `project_update` accept `expected_revision`; a stale
+  revision fails with `revision_conflict` and changes nothing.
 - R35. `store_check` verifies every invariant and reports violations.
 - R36. An acknowledged write survives power loss.
 
