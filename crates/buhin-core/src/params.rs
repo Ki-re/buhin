@@ -75,6 +75,16 @@ pub enum ParamMatch {
 
 /// Resolves one parameter; `field` is what an error names in `details.field`.
 pub fn resolve(field: &str, key: &str, value: &Value) -> Result<StoredParam> {
+    let (known, value) = resolve_value(field, key, value)?;
+    Ok(StoredParam {
+        warning: known.is_none().then(|| unknown_key(key)),
+        key: known.unwrap_or_else(|| key.to_owned()),
+        value,
+    })
+}
+
+/// The canonical key, `None` for one that is not in the dictionary, and the value to store.
+fn resolve_value(field: &str, key: &str, value: &Value) -> Result<(Option<String>, ParamValue)> {
     if matches!(value, Value::Null | Value::Array(_) | Value::Object(_)) {
         return Err(
             Error::invalid_input(field, format!("`{key}` must have a single value"))
@@ -90,15 +100,12 @@ pub fn resolve(field: &str, key: &str, value: &Value) -> Result<StoredParam> {
     let Some(param) = resolve_param(key) else {
         validate::param_key(field, key)?;
         let num = value.as_f64();
-        return Ok(StoredParam {
-            key: key.to_owned(),
-            value: ParamValue {
-                text: given,
-                num,
-                unit: num.map(|_| String::new()),
-            },
-            warning: Some(unknown_key(key)),
-        });
+        let value = ParamValue {
+            text: given,
+            num,
+            unit: num.map(|_| String::new()),
+        };
+        return Ok((None, value));
     };
     let key = param.key();
     let kind = param.def.kind;
@@ -123,34 +130,42 @@ pub fn resolve(field: &str, key: &str, value: &Value) -> Result<StoredParam> {
             unit: Some(quantity.unit().to_owned()),
         }
     };
-    Ok(StoredParam {
-        key,
-        value,
-        warning: None,
-    })
+    Ok((Some(key), value))
 }
 
 /// Resolves the parameters of one part; an error names `<field>.<key>`.
 pub fn resolve_all(field: &str, params: &BTreeMap<String, Value>) -> Result<StoredParams> {
+    let (values, unknown) = resolve_values(field, params)?;
+    let warnings = unknown.iter().map(|key| unknown_key(key)).collect();
+    Ok(StoredParams { values, warnings })
+}
+
+/// Like [`resolve_all`], with the keys that are not in the dictionary in place of the warnings.
+/// Making those takes long for many keys.
+pub(crate) fn resolve_values(
+    field: &str,
+    params: &BTreeMap<String, Value>,
+) -> Result<(BTreeMap<String, ParamValue>, Vec<String>)> {
     validate::param_count(field, params.len())?;
-    let mut stored = StoredParams::default();
+    let mut values = BTreeMap::new();
+    let mut unknown = Vec::new();
     for (key, value) in params {
         let field = format!("{field}.{key}");
-        let param = resolve(&field, key, value)?;
-        if stored.values.contains_key(&param.key) {
+        let (known, value) = resolve_value(&field, key, value)?;
+        if known.is_none() {
+            unknown.push(key.clone());
+        }
+        let stored_key = known.unwrap_or_else(|| key.clone());
+        if values.contains_key(&stored_key) {
             return Err(Error::invalid_input(
                 &field,
-                format!(
-                    "`{key}` stands for `{}`, which the same input already gives",
-                    param.key
-                ),
+                format!("`{key}` stands for `{stored_key}`, which the same input already gives"),
             )
             .with_hint("Give each parameter once, under its canonical key."));
         }
-        stored.values.insert(param.key, param.value);
-        stored.warnings.extend(param.warning);
+        values.insert(stored_key, value);
     }
-    Ok(stored)
+    Ok((values, unknown))
 }
 
 /// Resolves a filter to the canonical key and what its value must be; `field` is what an error
@@ -604,6 +619,23 @@ mod tests {
             resolve_all("params", &BTreeMap::new()).unwrap(),
             StoredParams::default()
         );
+    }
+
+    #[test]
+    fn values_alone_are_those_of_the_whole_result() {
+        let params =
+            map(json!({"zest": 2, "r": "10k", "vcc_min": 3, "flavour": "sweet", "mpq": true}));
+        let stored = resolve_all("params", &params).unwrap();
+        let (values, unknown) = resolve_values("params", &params).unwrap();
+        assert_eq!(values, stored.values);
+        assert_eq!(unknown, ["flavour", "mpq", "zest"]);
+        let warnings: Vec<_> = unknown.iter().map(|key| unknown_key(key)).collect();
+        assert_eq!(stored.warnings, warnings);
+        for (key, value) in &params {
+            let one = resolve("params", key, value).unwrap();
+            assert_eq!(values[&one.key], one.value);
+            assert_eq!(one.warning.is_some(), unknown.contains(key), "{key}");
+        }
     }
 
     #[test]

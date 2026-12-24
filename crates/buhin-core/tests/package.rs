@@ -3,9 +3,11 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use buhin_core::{Buhin, Error};
@@ -433,14 +435,17 @@ fn parts_that_look_alike_are_listed_up_to_a_bound() {
     assert_eq!(listed(&output, "skipped").len(), COUNT);
 
     let path = alike(2000);
-    let oldest: Vec<_> = (0..20)
-        .map(|index| json!({"part_id": uuid(1000 + 10 * index), "name": "lamp"}))
-        .collect();
+    let stored: BTreeSet<_> = (0..COUNT).map(|index| uuid(1000 + 10 * index)).collect();
     let output = side.import(&path, json!({}));
     assert_eq!(listed(&output, "conflicts").len(), COUNT);
     for conflict in items(&output["conflicts"]) {
         assert_eq!(conflict["reason"], "similar");
-        assert_eq!(conflict["local"], json!(oldest));
+        // Which ones is not promised.
+        let local = items(&conflict["local"]).map(|part| part["part_id"].as_str().unwrap());
+        let local: BTreeSet<_> = local.map(str::to_owned).collect();
+        assert_eq!(items(&conflict["local"]).count(), 20);
+        assert_eq!(local.len(), 20);
+        assert!(local.is_subset(&stored), "{local:?}");
     }
 
     // Nothing depends on them when they are allowed.
@@ -452,6 +457,60 @@ fn parts_that_look_alike_are_listed_up_to_a_bound() {
             (&json!("create"), None)
         );
     }
+    side.check();
+}
+
+/// Inspects and imports the package and checks how long each takes.
+#[track_caller]
+fn is_quick(side: &Side, path: &Path, bound: Duration) {
+    for op in ["package_inspect", "package_import"] {
+        let start = Instant::now();
+        side.call(op, json!({"path": path}));
+        let taken = start.elapsed();
+        assert!(taken < bound, "{op}: {taken:?}");
+    }
+}
+
+#[test]
+fn parts_that_look_alike_do_not_make_an_import_slow() {
+    const COUNT: usize = 500;
+    const LISTINGS: usize = 20;
+    let dir = TempDir::new().unwrap();
+    let side = Side::new();
+    let alike = |first: usize| {
+        let parts = (0..COUNT).map(|index| {
+            let id = first + 100 * index;
+            let offers: Vec<_> = (1..=LISTINGS)
+                .map(|listing| {
+                    let url = format!("https://example.com/{listing}");
+                    merged(
+                        offer(id + listing, "LCSC", &format!("C{listing}")),
+                        json!({"url": url}),
+                    )
+                })
+                .collect();
+            part(id, "lamp", json!({"offers": offers}))
+        });
+        package(&dir, &parts.collect::<Vec<_>>())
+    };
+    side.call("package_import", json!({"path": alike(1_000_000)}));
+    // Reading every part that shares a key took five minutes for each call.
+    is_quick(&side, &alike(2_000_000), Duration::from_secs(30));
+    side.check();
+}
+
+#[test]
+fn unknown_parameters_do_not_make_an_import_slow() {
+    let dir = TempDir::new().unwrap();
+    let side = Side::new();
+    let params: serde_json::Map<_, _> = (0..100)
+        .map(|index| (format!("{}{index:03}", "x".repeat(61)), json!("1")))
+        .collect();
+    let parts: Vec<_> = (0..100)
+        .map(|index| part(index, &format!("lamp {index}"), json!({"params": params})))
+        .collect();
+    // Looking for similar keys in the dictionary took over 100 seconds for each call.
+    is_quick(&side, &package(&dir, &parts), Duration::from_secs(10));
     side.check();
 }
 

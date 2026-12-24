@@ -19,8 +19,8 @@ use crate::patch::{Patch, non_null};
 use crate::store::ledger::{self, Movement};
 use crate::store::offers::{NewOffer, set_offer};
 use crate::store::parts::{
-    DuplicateKeys, MatchedKey, NewPart, find_duplicates, identity_value, insert_part, known,
-    load_part, load_summary, update_part, write_params,
+    DuplicateKeys, MatchedKey, NewPart, find_duplicates, find_hard_duplicate, identity_value,
+    insert_part, known, load_part, load_summary, update_part, write_params,
 };
 use crate::store::search::{PartFilter, find_parts, reindex_part};
 use crate::validate;
@@ -561,12 +561,8 @@ impl Op for PartUpdate {
             });
         }
 
-        let duplicates = find_duplicates(tx, &part.keys())?;
-        if let Some((other, _)) = duplicates
-            .iter()
-            .find(|(other, key)| *key == MatchedKey::Hard && *other != id)
-        {
-            return Err(hard_key_conflict(tx, *other)?);
+        if let Some(other) = find_hard_duplicate(tx, &part.keys())?.filter(|other| *other != id) {
+            return Err(hard_key_conflict(tx, other)?);
         }
         update_part(tx, id, &part)?;
         write_params(tx, id, &params)?;
@@ -828,7 +824,7 @@ fn hard_key_conflict(tx: &Tx<'_>, existing: PartId) -> Result<Error> {
 }
 
 fn check_duplicates(tx: &Tx<'_>, keys: &DuplicateKeys, allow_duplicate: bool) -> Result<()> {
-    let duplicates = find_duplicates(tx, keys)?;
+    let duplicates = find_duplicates(tx, keys, None)?;
     if let Some((id, _)) = duplicates.iter().find(|(_, key)| *key == MatchedKey::Hard) {
         return Err(hard_key_conflict(tx, *id)?);
     }

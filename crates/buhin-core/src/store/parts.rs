@@ -1,6 +1,6 @@
 //! Reading and writing parts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::{OptionalExtension, Row, ToSql, params};
 use serde_json::{Map, Value};
@@ -389,16 +389,71 @@ pub(crate) enum MatchedKey {
     Identity,
 }
 
+impl MatchedKey {
+    /// What makes a stored part share the key: `?1` is the number of rows to read, and the
+    /// values of the key follow. A subquery is read completely, so it has the limit too.
+    fn condition(self) -> &'static str {
+        match self {
+            Self::Hard => "id = ?2",
+            Self::Mpn => "mpn_key = ?2",
+            Self::SupplierSku => {
+                "id IN (SELECT part_id FROM offers JOIN suppliers ON suppliers.id = supplier_id
+                        WHERE sku_key = ?2 AND name_key = ?3 LIMIT ?1)"
+            }
+            Self::Url => "id IN (SELECT part_id FROM offers WHERE url_key = ?2 LIMIT ?1)",
+            Self::Name => "name_key = ?2",
+            // The `+` keeps SQLite from reading the whole category through its index.
+            Self::Identity => {
+                "+category = ?2 AND id IN
+                   (SELECT part_id FROM part_params WHERE key = ?3 AND num = ?4 LIMIT ?1)"
+            }
+        }
+    }
+
+    fn sql(self) -> String {
+        let condition = self.condition();
+        format!("SELECT seq, id, package FROM parts WHERE {condition} LIMIT ?1")
+    }
+}
+
+/// The last condition lets SQLite use the unique index, which has only the parts that meet it.
+const HARD_KEY: &str = "SELECT id FROM parts WHERE mpn_key = ?1 AND mfr_key = ?2 AND mfr_key <> ''";
+
+/// The part with this manufacturer and MPN (SPEC R7).
+pub(crate) fn find_hard_duplicate(tx: &Tx<'_>, keys: &DuplicateKeys) -> Result<Option<PartId>> {
+    let found = tx
+        .conn()
+        .prepare_cached(HARD_KEY)?
+        .query_row(params![keys.mpn_key, keys.mfr_key], |row| row.get(0))
+        .optional()?;
+    Ok(found)
+}
+
 /// The parts that share a key with the candidate, oldest first, once per shared key.
+///
+/// With a limit, at most that many different parts, and no query reads more rows than that. The
+/// part with the hard key is always among them; which others are, when more exist, is not
+/// promised. Rows that share only the identity value count as read, so parts in another package
+/// or category can hide one that matches by [`MatchedKey::Identity`].
 pub(crate) fn find_duplicates(
     tx: &Tx<'_>,
     keys: &DuplicateKeys,
+    limit: Option<usize>,
 ) -> Result<Vec<(PartId, MatchedKey)>> {
+    // SQLite reads a negative limit as none.
+    let rows_to_read = limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX));
     let mut found = BTreeMap::new();
-    let mut find = |key: MatchedKey, condition: &str, values: &[&dyn ToSql]| -> Result<()> {
-        let sql = format!("SELECT seq, id, package FROM parts WHERE {condition}");
-        let mut statement = tx.conn().prepare_cached(&sql)?;
-        let mut rows = statement.query(values)?;
+    let mut parts = HashSet::new();
+    let mut find = |key: MatchedKey, values: &[&dyn ToSql]| -> Result<()> {
+        if limit.is_some_and(|limit| parts.len() >= limit) {
+            return Ok(());
+        }
+        let mut statement = tx.conn().prepare_cached(&key.sql())?;
+        let values: Vec<&dyn ToSql> = [&rows_to_read as &dyn ToSql]
+            .into_iter()
+            .chain(values.iter().copied())
+            .collect();
+        let mut rows = statement.query(&*values)?;
         while let Some(row) = rows.next()? {
             let package: Option<String> = row.get(2)?;
             let package = package.as_deref().map(package_key).unwrap_or_default();
@@ -409,45 +464,32 @@ pub(crate) fn find_duplicates(
             }
             let (seq, id): (i64, PartId) = (row.get(0)?, row.get(1)?);
             found.insert((seq, key), id);
+            parts.insert(id);
+            if limit.is_some_and(|limit| parts.len() >= limit) {
+                break;
+            }
         }
         Ok(())
     };
 
+    if let Some(id) = find_hard_duplicate(tx, keys)? {
+        find(MatchedKey::Hard, &[&id])?;
+    }
     if let Some(mpn_key) = &keys.mpn_key {
-        if !keys.mfr_key.is_empty() {
-            find(
-                MatchedKey::Hard,
-                "mpn_key = ?1 AND mfr_key = ?2",
-                &[mpn_key, &keys.mfr_key],
-            )?;
-        }
-        find(MatchedKey::Mpn, "mpn_key = ?1", &[mpn_key])?;
+        find(MatchedKey::Mpn, &[mpn_key])?;
     }
     for offer in &keys.offers {
         if let Some(sku_key) = &offer.sku_key {
-            find(
-                MatchedKey::SupplierSku,
-                "id IN (SELECT part_id FROM offers JOIN suppliers ON suppliers.id = supplier_id
-                        WHERE sku_key = ?1 AND name_key = ?2)",
-                &[sku_key, &offer.supplier_key],
-            )?;
+            find(MatchedKey::SupplierSku, &[sku_key, &offer.supplier_key])?;
         }
         if let Some(url_key) = &offer.url_key {
-            find(
-                MatchedKey::Url,
-                "id IN (SELECT part_id FROM offers WHERE url_key = ?1)",
-                &[url_key],
-            )?;
+            find(MatchedKey::Url, &[url_key])?;
         }
     }
-    find(MatchedKey::Name, "name_key = ?1", &[&keys.name_key])?;
+    find(MatchedKey::Name, &[&keys.name_key])?;
     let identity_param = find_category(&keys.category).and_then(|c| c.identity_param);
     if let (Some(param), Some(value)) = (identity_param, keys.identity) {
-        find(
-            MatchedKey::Identity,
-            "category = ?1 AND id IN (SELECT part_id FROM part_params WHERE key = ?2 AND num = ?3)",
-            &[&keys.category, &param, &value],
-        )?;
+        find(MatchedKey::Identity, &[&keys.category, &param, &value])?;
     }
     Ok(found.into_iter().map(|((_, key), id)| (id, key)).collect())
 }
@@ -764,16 +806,21 @@ mod tests {
                 (identity("capacitor", 1e4, "SOT23"), &[]),
                 (identity("other", 1e4, "SOT23"), &[]),
             ] {
-                let found = find_duplicates(tx, &keys).unwrap();
+                let found = find_duplicates(tx, &keys, None).unwrap();
                 let expected: Vec<_> = expected.iter().map(|key| (id, *key)).collect();
                 assert_eq!(found, expected, "{keys:?}");
+                let hard = found
+                    .iter()
+                    .find(|(_, key)| *key == Hard)
+                    .map(|(id, _)| *id);
+                assert_eq!(find_hard_duplicate(tx, &keys).unwrap(), hard, "{keys:?}");
             }
 
             // A part without a package matches whatever the candidate has.
             tx.conn()
                 .execute("UPDATE parts SET package = NULL", [])
                 .unwrap();
-            let found = find_duplicates(tx, &identity("resistor", 1e4, "0805")).unwrap();
+            let found = find_duplicates(tx, &identity("resistor", 1e4, "0805"), None).unwrap();
             assert_eq!(found, [(id, Identity)]);
             reindex_part(tx, id).unwrap();
         });
@@ -787,12 +834,146 @@ mod tests {
                 name_key: "a".to_owned(),
                 ..DuplicateKeys::default()
             };
-            let found: Vec<PartId> = find_duplicates(tx, &keys)
+            let found: Vec<PartId> = find_duplicates(tx, &keys, None)
                 .unwrap()
                 .into_iter()
                 .map(|(id, _)| id)
                 .collect();
             assert_eq!(found, ids);
+        });
+    }
+
+    #[test]
+    fn a_limit_bounds_what_is_found_by_each_key() {
+        const LIMIT: usize = 3;
+        in_store(|tx| {
+            let part = |number: usize, package: &str| NewPart {
+                manufacturer: Some(format!("maker {number}")),
+                mpn: Some("RC0805".to_owned()),
+                package: Some(package.to_owned()),
+                category: "resistor".to_owned(),
+                ..new_part("10k resistor")
+            };
+            let add_alike = |number: usize, package: &str| {
+                let id = add(tx, &part(number, package));
+                add_param(tx, id, "resistance", "10 kΩ", Some(1e4));
+                let offer = add_offer(tx, id, "LCSC", "C1");
+                set_offer(tx, offer, "url_key = 'example.com/1'");
+                id
+            };
+            let alike: Vec<_> = (0..2 * LIMIT).map(|n| add_alike(n, "0805")).collect();
+
+            let all = DuplicateKeys {
+                identity: Some(1e4),
+                offers: vec![OfferKeys {
+                    supplier_key: "lcsc".to_owned(),
+                    sku_key: Some("C1".to_owned()),
+                    url_key: Some("example.com/1".to_owned()),
+                }],
+                // The youngest, which no other query would find first.
+                ..part(2 * LIMIT - 1, "0805").keys()
+            };
+            let none = DuplicateKeys::default;
+            let mpn = DuplicateKeys {
+                mpn_key: all.mpn_key.clone(),
+                ..none()
+            };
+            let [sku, url] = [true, false].map(|is_sku| {
+                let mut offers = all.offers.clone();
+                if is_sku {
+                    offers[0].url_key = None;
+                } else {
+                    offers[0].sku_key = None;
+                }
+                DuplicateKeys { offers, ..none() }
+            });
+            let name = DuplicateKeys {
+                name_key: all.name_key.clone(),
+                ..none()
+            };
+            let identity = |package: &str| DuplicateKeys {
+                category: all.category.clone(),
+                identity: all.identity,
+                package_key: package_key(package),
+                ..none()
+            };
+            let find = |keys: &DuplicateKeys, limit| -> Vec<PartId> {
+                let found = find_duplicates(tx, keys, limit).unwrap();
+                let mut ids: Vec<_> = found.into_iter().map(|(id, _)| id).collect();
+                ids.dedup();
+                ids
+            };
+            for keys in [&all, &mpn, &sku, &url, &name, &identity("0805")] {
+                assert_eq!(find(keys, None), alike, "{keys:?}");
+                let found = find(keys, Some(LIMIT));
+                assert_eq!(found.len(), LIMIT, "{keys:?}");
+                assert!(found.iter().all(|id| alike.contains(id)), "{keys:?}");
+            }
+            let hard = alike.last().copied();
+            assert_eq!(find_hard_duplicate(tx, &all).unwrap(), hard);
+            assert!(find(&all, Some(1)).iter().eq(&hard));
+
+            // Those in another package are read, not listed.
+            assert_eq!(find(&identity("SOT-23"), Some(LIMIT)), []);
+            let other = add_alike(2 * LIMIT, "SOT-23");
+            assert_eq!(find(&identity("SOT-23"), None), [other]);
+            assert!(find(&identity("0805"), Some(LIMIT)).len() <= LIMIT);
+        });
+    }
+
+    #[test]
+    fn every_lookup_of_a_key_uses_its_index() {
+        use MatchedKey::{Hard, Identity, Mpn, Name, SupplierSku, Url};
+        let by_id = "parts USING INDEX sqlite_autoindex_parts_1 (id=?)";
+        in_store(|tx| {
+            for (sql, expected) in [
+                (
+                    HARD_KEY.to_owned(),
+                    &["parts USING INDEX parts_mfr_mpn (mpn_key=? AND mfr_key=?)"][..],
+                ),
+                (Hard.sql(), &[by_id]),
+                (Mpn.sql(), &["parts USING INDEX parts_mpn_key (mpn_key=?)"]),
+                (
+                    SupplierSku.sql(),
+                    &[
+                        by_id,
+                        "suppliers USING INDEX sqlite_autoindex_suppliers_2 (name_key=?)",
+                        "offers USING INDEX offers_sku (sku_key=? AND supplier_id=?)",
+                    ],
+                ),
+                (
+                    Url.sql(),
+                    &[by_id, "offers USING INDEX offers_url_key (url_key=?)"],
+                ),
+                (
+                    Name.sql(),
+                    &["parts USING INDEX parts_name_key (name_key=?)"],
+                ),
+                (
+                    Identity.sql(),
+                    &[
+                        by_id,
+                        "part_params USING COVERING INDEX part_params_key_num (key=? AND num=?)",
+                    ],
+                ),
+            ] {
+                let mut plan = tx
+                    .conn()
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .unwrap();
+                let values = vec![None::<i64>; plan.parameter_count()];
+                let steps: Vec<String> = plan
+                    .query_map(rusqlite::params_from_iter(values), |row| row.get("detail"))
+                    .unwrap()
+                    .collect::<rusqlite::Result<_>>()
+                    .unwrap();
+                let read: Vec<_> = steps
+                    .iter()
+                    .filter(|step| step.starts_with("SEARCH") || step.starts_with("SCAN"))
+                    .map(|step| step.trim_start_matches("SEARCH "))
+                    .collect();
+                assert_eq!(read, expected, "{sql}");
+            }
         });
     }
 }
