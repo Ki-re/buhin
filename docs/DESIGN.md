@@ -2292,14 +2292,15 @@ hostile text (every free text field holds `<b title="x">&'`).
 - P13. Every value of `class` is in section 8.2.
 - P14. The elements and attributes `disabled`, `aria-disabled`, `readonly`,
   `placeholder`, `target`, `type="number"`, `<iframe>`, `<object>`, `<embed>`,
-  `<svg>`, `<font>`, `<center>`, `align`, `bgcolor`, `width` and `height` do not
-  occur. The only value of `inputmode` is `numeric`.
-- P15. Every POST form contains the hidden field `csrf`, and `idempotency_key`
-  unless it has `enctype="multipart/form-data"` or is the login form. No form is
-  inside another form.
+  `<svg>`, `<font>`, `<center>`, `<noscript>`, `<template>`, `align`, `bgcolor`,
+  `width` and `height` do not occur. The only value of `inputmode` is `numeric`.
+- P15. Every POST form contains the hidden field `csrf`. A form with
+  `enctype="multipart/form-data"` and the login form have no `idempotency_key`; every
+  other POST form has it as a hidden field. No form is inside another form.
 - P16. An `href` is internal when it starts with `#`, or with `/` that no second `/`
-  follows. Every other `href` starts with `http://` or `https://`, and its `<a>` has
-  `rel="noopener noreferrer"`.
+  follows, and contains no backslash, white space or control character, with which a
+  browser could leave the site. Every other `href` starts with `http://` or
+  `https://` in any letter case, and its `<a>` has `rel="noopener noreferrer"`.
 - P17. Every `<table>` is inside `[role="region"][tabindex="0"]`, has a
   `<caption>` with text, and every `<th>` has a `scope`.
 - P18. Every element with `aria-invalid="true"` has an `aria-describedby` that
@@ -2317,7 +2318,8 @@ hostile text (every free text field holds `<b title="x">&'`).
   `name`, for a radio followed by `-` and its `value`. A file input is the last
   control of its form.
 - P22. Every `action` and `formaction` with its method, and the path of every internal
-  `href` that starts with `/`, is in the tables of sections 4, 4.12 or under `/static/`.
+  `href` that starts with `/`, is in the tables of sections 4 or 4.12 or is one of the
+  three files under `/static/`. An `href` needs an address that answers GET.
   Every query parameter in an `href`, and every `name` in a GET form, is listed for
   its URL in section 4.13.
 - P23. `cell-optional` occurs only on `/parts`.
