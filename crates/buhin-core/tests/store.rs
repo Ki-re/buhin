@@ -211,6 +211,69 @@ fn damage_to_the_rows_is_reported() {
 }
 
 #[test]
+fn every_balance_is_compared_with_the_sum_so_far() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    // The numbers of the movements are not those of one part.
+    add_part(&buhin, "a", 7);
+    let part = add_part(&buhin, "b", 0);
+    let add = |quantity: i64| {
+        let input = json!({"part_id": part, "quantity": quantity, "reason": "adjust"});
+        let added = call(&buhin, "stock_add", input).unwrap();
+        added["movement"]["seq"].as_i64().unwrap()
+    };
+    let (first, second) = (add(2), add(3));
+    let messages = || -> Vec<String> {
+        let report = call(&buhin, "store_check", json!({})).unwrap();
+        let violations = report["violations"].as_array().cloned().unwrap_or_default();
+        assert_eq!(report["ok"], violations.is_empty());
+        let messages = violations.iter().map(|violation| {
+            assert_eq!(violation["check"], "stock");
+            violation["message"].as_str().unwrap().to_owned()
+        });
+        messages.collect()
+    };
+    let set_balance = |seq: i64, balance: i64| {
+        sql(
+            &home,
+            &format!("UPDATE stock_movements SET balance_after = {balance} WHERE seq = {seq}"),
+        );
+    };
+    sql(&home, "DROP TRIGGER stock_movements_no_update");
+
+    // The sum and the last balance still fit the stock.
+    set_balance(first, 1);
+    let names_the_first = |messages: &[String]| {
+        let [message] = messages else {
+            panic!("{messages:?}");
+        };
+        assert!(message.contains(&part), "{message}");
+        assert!(message.contains(&format!("movement {first} ")), "{message}");
+    };
+    names_the_first(&messages());
+
+    // One violation per part, for its earliest movement, also when the stock is wrong too.
+    set_balance(second, 6);
+    names_the_first(&messages());
+    sql(
+        &home,
+        &format!("UPDATE parts SET on_hand = 9 WHERE id = '{part}'"),
+    );
+    let both = messages();
+    names_the_first(&both);
+    assert!(both[0].contains("has 9 on hand"), "{both:?}");
+    assert!(both[0].contains("add up to 5"), "{both:?}");
+
+    sql(
+        &home,
+        &format!("UPDATE parts SET on_hand = 5 WHERE id = '{part}'"),
+    );
+    set_balance(first, 2);
+    set_balance(second, 5);
+    assert_store_consistent(home.home());
+}
+
+#[test]
 fn damage_to_the_content_is_reported() {
     let home = TestHome::new();
     let buhin = home.open();

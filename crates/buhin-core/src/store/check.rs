@@ -80,23 +80,35 @@ fn check_database(tx: &Tx<'_>, violations: &mut Vec<Violation>) -> Result<()> {
 
 fn check_stock(tx: &Tx<'_>, violations: &mut Vec<Violation>) -> Result<()> {
     let mut statement = tx.conn().prepare(
-        "SELECT * FROM (
-           SELECT id, on_hand,
-             (SELECT coalesce(sum(delta), 0) FROM stock_movements WHERE part_id = parts.id) AS total,
-             coalesce((SELECT balance_after FROM stock_movements WHERE part_id = parts.id
-                       ORDER BY seq DESC LIMIT 1), 0) AS balance
-           FROM parts)
-         WHERE total <> on_hand OR balance <> on_hand",
+        "SELECT id, on_hand, coalesce(total, 0), wrong
+         FROM parts LEFT JOIN (
+           SELECT part_id, sum(delta) AS total,
+             min(seq) FILTER (WHERE balance_after <> running) AS wrong
+           FROM (SELECT seq, part_id, delta, balance_after,
+                   sum(delta) OVER (PARTITION BY part_id ORDER BY seq) AS running
+                 FROM stock_movements)
+           GROUP BY part_id) ON part_id = id
+         WHERE coalesce(total, 0) <> on_hand OR wrong IS NOT NULL
+         ORDER BY parts.seq",
     )?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
-        let (id, on_hand, total, balance): (PartId, i64, i64, i64) =
+        let (id, on_hand, total, wrong): (PartId, i64, i64, Option<i64>) =
             (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+        let mut problems = Vec::new();
+        if total != on_hand {
+            problems.push(format!(
+                "it has {on_hand} on hand, but its movements add up to {total}"
+            ));
+        }
+        if let Some(seq) = wrong {
+            problems.push(format!(
+                "the balance after movement {seq} is not the sum of the movements up to it"
+            ));
+        }
         violations.push(violation(
             "stock",
-            format!(
-                "part {id} has {on_hand} on hand, but its movements add up to {total} and end at {balance}"
-            ),
+            format!("the stock of part {id} is wrong: {}", problems.join("; ")),
         ));
     }
     Ok(())

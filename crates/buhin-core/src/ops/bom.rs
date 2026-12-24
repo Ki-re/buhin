@@ -288,10 +288,14 @@ impl Op for BomGet {
     const DESCRIPTION: &'static str = "Read the bill of materials of a project with availability \
         and costs for `builds` builds. Each line has what is required, what the project already \
         took (`allocated`), what is on hand and the `shortage`; the selected offer with its price; \
-        what to buy to cover the shortage; and the other offers as `alternatives`. \
+        what to buy to cover the shortage; and the other offers as `alternatives`. An alternative \
+        without `unit_price`, `line_cost` and `buy_cost` has no recorded price, or its cost is too \
+        large for the line. An `unpriced` line still names a supplier when the part has an offer \
+        that is not retired. \
         `pinned_offer_id` is the offer the line was pinned to, if any. Totals are per currency and \
-        never converted. Read `bom.warnings` and `unpriced_lines` before you quote a total. This \
-        changes nothing.";
+        never converted. A line can be unpriced, or a total missing, because the amount is too \
+        large. Read `bom.warnings` and `unpriced_lines` before you quote a total. This changes \
+        nothing.";
     const KIND: OpKind = OpKind::Read;
     const PATHS: Paths = Paths::None;
     type Input = BomGetInput;
@@ -362,7 +366,8 @@ impl Op for BomExport {
     const DESCRIPTION: &'static str = "Get the costed bill of materials of a project as text: \
         `csv` for a spreadsheet, `markdown` for a document, `json` for a program (the same as \
         `bom` in bom_get). It returns the text in `content` with a suggested `filename` and writes \
-        no file. The command line saves it: `buhin bom_export project=lamp format=csv --raw \
+        no file. A cost or a total that is too large is left out; `warnings` in `json` says \
+        which. The command line saves the text: `buhin bom_export project=lamp format=csv --raw \
         content --out lamp-bom.csv`.";
     const KIND: OpKind = OpKind::Read;
     const PATHS: Paths = Paths::None;

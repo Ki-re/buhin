@@ -111,7 +111,11 @@ pub struct PartSummary {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
     /// Its size.
-    #[serde(default, skip_serializing_if = "Dimensions::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "known_dimensions",
+        skip_serializing_if = "Dimensions::is_empty"
+    )]
     pub dimensions: Dimensions,
     /// The lowest unit price in each currency.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -287,6 +291,39 @@ fn optional_measure<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option
     struct Measure(#[serde(deserialize_with = "measure")] f64);
 
     Ok(Option::<Measure>::deserialize(deserializer)?.map(|Measure(value)| value))
+}
+
+const DIMENSIONS_FIELDS: &[&str] = &[
+    "length_mm",
+    "width_mm",
+    "height_mm",
+    "diameter_mm",
+    "pin_pitch_mm",
+    "pin_count",
+    "row_spacing_mm",
+    "weight_g",
+    "mounting_holes",
+    "notes",
+];
+const MOUNTING_HOLE_FIELDS: &[&str] = &["x_mm", "y_mm", "diameter_mm"];
+
+/// Reads the dimensions of an answer: fields that this version does not know are dropped, also in
+/// a mounting hole. The types themselves stay strict, because they are input too.
+fn known_dimensions<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Dimensions, D::Error> {
+    fn keep(value: &mut Value, fields: &[&str]) {
+        if let Value::Object(object) = value {
+            object.retain(|name, _| fields.contains(&name.as_str()));
+        }
+    }
+
+    let mut value = Value::deserialize(deserializer)?;
+    keep(&mut value, DIMENSIONS_FIELDS);
+    if let Some(Value::Array(holes)) = value.get_mut("mounting_holes") {
+        for hole in holes {
+            keep(hole, MOUNTING_HOLE_FIELDS);
+        }
+    }
+    Dimensions::deserialize(value).map_err(D::Error::custom)
 }
 
 /// What a supplier asks for a part.
@@ -635,6 +672,46 @@ mod tests {
         ] {
             let error = serde_path_to_error::deserialize::<_, Dimensions>(json).unwrap_err();
             assert_eq!(error.path().to_string(), field);
+        }
+    }
+
+    #[test]
+    fn the_known_fields_are_those_of_the_schemas() {
+        for (schema, known) in [
+            (schemars::schema_for!(Dimensions), DIMENSIONS_FIELDS),
+            (schemars::schema_for!(MountingHole), MOUNTING_HOLE_FIELDS),
+        ] {
+            let schema = json!(schema);
+            let mut fields: Vec<_> = schema["properties"].as_object().unwrap().keys().collect();
+            let mut known = known.to_vec();
+            fields.sort();
+            known.sort();
+            assert_eq!(fields, known);
+        }
+    }
+
+    #[test]
+    fn a_summary_with_a_wrong_known_dimension_is_refused() {
+        let read = |dimensions: Value| {
+            serde_json::from_value::<PartSummary>(json!({
+                "id": ID, "name": "a", "category": "other", "stock_unit": "pcs", "on_hand": 0,
+                "archived": false, "dimensions": dimensions,
+            }))
+        };
+        read(full_dimensions()).unwrap();
+        for wrong in [
+            json!(null),
+            json!("2 mm"),
+            json!({"length_mm": -0.1}),
+            json!({"weight_g": "1"}),
+            json!({"pin_count": 1.5}),
+            json!({"notes": 1}),
+            json!({"mounting_holes": {}}),
+            json!({"mounting_holes": [1]}),
+            json!({"mounting_holes": [{"x_mm": -1, "y_mm": 0, "diameter_mm": 3}]}),
+            json!({"mounting_holes": [{"x_mm": 1, "y_mm": 0, "later": 3}]}),
+        ] {
+            assert!(read(wrong.clone()).is_err(), "{wrong}");
         }
     }
 

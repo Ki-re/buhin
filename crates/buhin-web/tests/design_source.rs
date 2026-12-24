@@ -385,7 +385,8 @@ const COLOR_FUNCTIONS: [&str; 12] = [
     "light-dark",
 ];
 
-const SYSTEM_COLORS: [&str; 19] = [
+/// The system colours of CSS Color 4, then its deprecated ones.
+const SYSTEM_COLORS: [&str; 42] = [
     "accentcolor",
     "accentcolortext",
     "activetext",
@@ -405,6 +406,29 @@ const SYSTEM_COLORS: [&str; 19] = [
     "selecteditem",
     "selecteditemtext",
     "visitedtext",
+    "activeborder",
+    "activecaption",
+    "appworkspace",
+    "background",
+    "buttonhighlight",
+    "buttonshadow",
+    "captiontext",
+    "inactiveborder",
+    "inactivecaption",
+    "inactivecaptiontext",
+    "infobackground",
+    "infotext",
+    "menu",
+    "menutext",
+    "scrollbar",
+    "threeddarkshadow",
+    "threedface",
+    "threedhighlight",
+    "threedlightshadow",
+    "threedshadow",
+    "window",
+    "windowframe",
+    "windowtext",
 ];
 
 fn s2(css: &str) -> Vec<String> {
@@ -586,6 +610,24 @@ fn s7(paths: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Whether a `use` names the macro of `maud`, or gives the crate another name. The macro would
+/// then not be found by its own. The code has no white space.
+fn imports_the_macro(code: &str) -> bool {
+    code.split(';').any(|statement| {
+        let Some((_, names)) = ["usemaud", "use::maud"]
+            .iter()
+            .find_map(|start| statement.split_once(start))
+        else {
+            return false;
+        };
+        names.starts_with("as")
+            || names.contains('*')
+            || names
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|word| word.starts_with("html") || word.starts_with("selfas"))
+    })
+}
+
 /// Checks a Rust file outside `ui/`.
 fn s8(source: &str) -> Vec<String> {
     let (code, literals) = outside_tests(source);
@@ -599,6 +641,7 @@ fn s8(source: &str) -> Vec<String> {
     };
     words
         .map(str::to_owned)
+        .chain(imports_the_macro(&code).then(|| "an import of maud::html".to_owned()))
         .chain(literals.iter().filter(is_markup).cloned())
         .collect()
 }
@@ -750,6 +793,12 @@ fn s2_components_have_no_colour() {
         "red",
         "RebeccaPurple",
         "CanvasText",
+        "Window",
+        "WindowText",
+        "ButtonShadow",
+        "Menu",
+        "InfoBackground",
+        "Background",
         "var(--border-width) solid black",
     ] {
         assert_eq!(s2(&format!(".x {{ border: {value} }}")).len(), 1, "{value}");
@@ -757,6 +806,9 @@ fn s2_components_have_no_colour() {
     let allowed = ".red { color: currentcolor; white-space: nowrap; fill: transparent; \
                    background-color: inherit; border: 0 solid var(--color-red) }";
     assert_eq!(s2(allowed), NOTHING);
+    // The property and not the deprecated colour `Background`.
+    let transition = ".x { transition: background-color var(--duration) }";
+    assert_eq!(s2(transition), NOTHING);
 }
 
 #[test]
@@ -891,12 +943,20 @@ fn s8_pages_write_no_markup() {
         r#"fn x<'a>(y: &'a str) { y == "<p" }"#,
         "#[cfg(test)] mod tests { fn a() {} } fn x() { html! {} }",
         "#[cfg(test)] mod tests; fn x() { html! {} }",
+        "use maud::html as h;",
+        "use maud::{Html, html as h};",
+        "pub use ::maud::{html\n as h};",
+        "use maud as m;",
+        "use maud::{self as m};",
+        "use maud::*;",
     ] {
         assert_eq!(s8(source).len(), 1, "{source}");
     }
     for source in [
         r#"const X: &str = "a < b <";"#,
         "// html! and \"<p\"\nfn x() {}",
+        "use maud::Html; fn html() {}",
+        "use maud::{Html, Render as R}; use axum::response::html;",
         "/* html! /* nested */ PreEscaped */ fn x() {}",
         "#[cfg(test)]\nmod tests { fn x() { html! {} } const X: &str = \"<p\"; }",
         "#[cfg(test)] fn x() { if a { b(\"}\") } html! {} }",

@@ -9,13 +9,10 @@ use super::parts::load_part;
 use crate::error::Result;
 use crate::id::PartId;
 use crate::model::Part;
-use crate::normalize::name_key;
+use crate::normalize::{is_short_term, name_key};
 use crate::op::Tx;
 use crate::params::ParamMatch;
 use crate::validate::query_terms;
-
-/// The index holds sequences of three characters, so shorter terms need `LIKE`.
-const MIN_MATCH_CHARS: usize = 3;
 
 /// The searchable text of a part, one field per line so that no term spans two fields.
 pub(crate) fn body(part: &Part) -> String {
@@ -209,7 +206,7 @@ fn spelled(stored: &BTreeMap<String, Vec<String>>, wanted: &str) -> Value {
 
 /// The subquery that finds one term, and its parameter.
 fn term_query(term: &str) -> (&'static str, String) {
-    if term.chars().count() >= MIN_MATCH_CHARS {
+    if !is_short_term(term) {
         let phrase = format!("\"{}\"", term.replace('"', "\"\""));
         (
             "SELECT rowid AS seq, rank AS score FROM parts_fts WHERE parts_fts MATCH ?",

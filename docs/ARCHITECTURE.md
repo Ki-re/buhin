@@ -308,24 +308,25 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | `Error`, `ErrorCode`, `Result` | `error.rs` | Stable codes (section 6); `message`, `hint`, `details`, `retryable` |
 | Typed ids | `id.rs` | `PartId`, `OfferId`, `SupplierId`, `ProjectId`, `AttachmentId`, `MovementId`; UUIDv7; the ids of one transaction (`Tx::new_id`) rise in the order they were made; a malformed id is `invalid_input` |
 | `Timestamp` | `time.rs` | RFC 3339 UTC, millisecond precision; supplied by the transaction, never read from the clock inside an operation |
-| `Money`, `Currency` | `money.rs` | `i64` micro-units; decimal string in JSON; a JSON number is accepted through its shortest decimal text; more than six fractional digits or overflow is `invalid_input`; checked arithmetic; half-up rounding helper for derived values; every amount, given or computed, stays within the amount limit: arithmetic whose result exceeds it is an error, so any amount that was written can be read back |
+| `Money`, `Currency` | `money.rs` | `i64` micro-units; decimal string in JSON; a JSON number is accepted through its shortest decimal text; more than six fractional digits or overflow is `invalid_input`; checked arithmetic; half-up rounding helper for derived values; every amount, given or computed, stays within the amount limit: arithmetic whose result exceeds it is an error, except in BOM costing, which leaves the amount out with a warning (SPEC section 7); so any amount that was written can be read back |
 | `Quantity` | `units.rs` | Parse and format electronics notation to SI. The SI value is built from one decimal conversion of mantissa digits and exponent (never by multiplying floats), so equal quantities are equal numbers; the canonical text re-parses to the same number; total, never panics |
 | Catalog, `UnitKind` | `catalog.rs` | SPEC Appendix A and B as static data: categories with identity parameter, stock units, parameter keys with kind and aliases |
 | Normalization | `normalize.rs` | The only place keys are computed (table below) |
 | Validation | `validate.rs` | Field limits (table below) and URL rules, used by operation input and by package import alike |
 | Model | `model.rs` | The shared shapes (below), `serde` + `JsonSchema`, used with the same field names by every operation and by the package manifest |
 | `Patch<T>`, `non_null` | `patch.rs` | `Patch<T>`: three-state field for updates (absent = keep, `null` = clear, value = set) with its JSON Schema. `non_null`: deserializer for an optional update field that cannot be cleared (absent = keep, value = set, `null` = error) |
-| `Home` | `home.rs` | Resolves `BUHIN_HOME`; knows every path in the store |
+| `Home` | `home.rs` | Resolves `BUHIN_HOME` to an absolute directory; knows every path in the store |
 | Store | `store/mod.rs` | Open protocol, migrations, read and write transactions (section 2) |
-| Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2) |
+| Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2). `retry_transient(access)`, public: repeats a file access that Windows denies for a moment |
 | Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock`. `net_use(tx, project, part)` — what a project has used of a part minus what it returned |
 | Project lookup | `store/projects.rs` | `resolve_project(tx, id or slug)` — every operation that accepts a project uses it |
-| Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). `hits_sql(query) → Option<(sql, parameters)>`, public: the term queries of free text over a table named `parts_fts`, giving `(seq, score)`; `None` for a query without terms, which filters nothing. Terms are split at white space or NUL. It has one subquery per term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. Terms that differ only in letter case are one term. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq`. Without a term the order is `name_key`, then `seq` |
+| Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). `hits_sql(query) → Option<(sql, parameters)>`, public: the term queries of free text over a table named `parts_fts`, giving `(seq, score)`; `None` for a query without terms, which filters nothing. Terms are split at white space or NUL. It has one subquery per term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. Terms that differ only in letter case are one term; in a term under three characters this holds for ASCII letters only, which is what `LIKE` folds. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq`. Without a term the order is `name_key`, then `seq` |
 | Parameters | `params.rs` | `resolve` and `resolve_all`: a given key and value to the canonical key, text, number and unit (SPEC R3). `resolve_values`: the same for the import, with the unknown keys in place of the warnings about them. `resolve_filter(field, key, ParamFilter) → (key, ParamMatch)`: the same for a filter `{eq, min, max}`; it holds no SQL. A `ParamMatch::Text` is compared by `name_key`, a `Number` as a range with both ends included |
 | Part loading | `store/parts.rs` | `load_part`, `load_summary`, duplicate lookup by hard and soft keys — one implementation, used by every group |
 | Idempotency | `store/idempotency.rs` | Applied by the registry to every mutating operation; operations never implement it themselves |
 | `Op`, `Tx`, `Env`, `Registry` | `op.rs` | Section 5 |
 | `Buhin` | `buhin.rs` | The public facade: `open`, `registry`, `call`, `run`. `Send`, not `Sync`: one handle per thread |
+| Registry wire types | `registry/mod.rs` | What the client and the server of a registry send each other (SERVER section 5), the notice about texts of strangers, and the checks of a search request and of a page `limit` that both sides make. Always compiled. The cargo feature `registry` is declared for the client and has no code yet |
 | `testkit` | `testkit.rs` (feature `testkit`) | `TestHome`, `assert_store_consistent` (every violation `store_check` reports; orphan blobs are not violations) |
 
 Row writers that more than one group needs live in `store/` beside the loaders
@@ -351,11 +352,11 @@ no database) and `bom/` (costing and rendering, no database).
 | Type | Fields |
 |---|---|
 | `Part` | `id`, `name`, `category`, `description`, `manufacturer`, `mpn`, `package`, `stock_unit`, `location`, `tags`, `dimensions`, `params`, `extra`, `notes`, `on_hand`, `revision`, `archived`, `created_at`, `updated_at`, `offers`, `attachments`, `allocations: [{project_id, slug, quantity}]` |
-| `PartSummary` | `id`, `name`, `category`, `manufacturer`, `mpn`, `package`, `stock_unit`, `on_hand`, `location`, `archived`, `tags`, `params` (key → text), `dimensions`, `best_prices: [{unit_price, currency, supplier}]` (one per currency, SPEC section 6), `attachments: [{id, kind, filename}]` |
+| `PartSummary` | `id`, `name`, `category`, `manufacturer`, `mpn`, `package`, `stock_unit`, `on_hand`, `location`, `archived`, `tags`, `params` (key → text), `dimensions`, `best_prices: [{unit_price, currency, supplier}]` (one per currency, SPEC section 6), `attachments: [{id, kind, filename}]`. Reading one drops the fields it does not know, also inside `dimensions`, which is strict as input |
 | `Supplier` | `id`, `name` |
 | `ParamValue` | output: `{text, num, unit}`; input: a string, number or boolean |
 | `Dimensions` | `length_mm`, `width_mm`, `height_mm`, `diameter_mm`, `pin_pitch_mm`, `pin_count`, `row_spacing_mm`, `weight_g`, `mounting_holes: [{x_mm, y_mm, diameter_mm}]`, `notes` |
-| `Offer` | `id`, `supplier`, `sku`, `url`, `currency`, `pack_qty`, `moq`, `prices: [PriceBreak]`, `notes`, `checked_at`, `retired`. A part's offers are always listed by creation time, then id; that order is the tie-break of every price rule |
+| `Offer` | `id`, `supplier`, `sku`, `url`, `currency`, `pack_qty`, `moq`, `prices: [PriceBreak]`, `notes`, `checked_at`, `retired`. A part's offers are always listed by creation time, then id, with the retired ones last; that order is the tie-break of every price rule, none of which uses a retired offer |
 | `PriceBreak` | `min_qty`, `pack_price`; output also `unit_price` (derived); input takes either |
 | `Attachment` | `id`, `kind`, `filename`, `media_type`, `size`, `sha256`, `notes`, `created_at` |
 | `Movement` | `seq`, `id`, `part_id`, `quantity` (signed), `reason`, `project_id`, `offer_id`, `unit_cost`, `currency`, `balance_after`, `note`, `actor`, `created_at` |
@@ -369,6 +370,7 @@ no database) and `bom/` (costing and rendering, no database).
 | `name_key`, supplier `name_key`, `mfr_key` | Lowercase, whitespace runs collapsed to one space, trimmed. A placeholder gives `''` for `mfr_key` |
 | `mpn_key`, `sku_key` | Uppercase, all whitespace removed. Empty or a placeholder gives `NULL` |
 | `package_key` (not stored) | Uppercase; whitespace, `-` and `_` removed (`SOT-23` = `SOT23`) |
+| `term_key` (not stored) | A search term of three or more characters: as `name_key`. A shorter one: lowercase in ASCII letters only |
 | `offer_key` | `s:` + `sku_key` when the offer has a SKU; else `u:` + `url_key` when it has a URL; else `''`. Unique per part and supplier: it is what makes `offer_set` and import update a listing instead of adding it twice |
 | Placeholders | `-`, `?`, `n/a`, `na`, `none`, `unknown`, `generic`, in any letter case |
 | `url_key` | Host lowercased, a port kept; every leading `www.` or `m.` label is dropped while a dot remains in the host (`m.com` stays); then the path without trailing slashes; then the query parameters named `id`, `pid`, `item`, `itemid`, `item_id`, `product`, `productid`, `product_id`, `sku`, `p`, `v` or `variant`, matched in any letter case, written in lowercase and sorted by name; values keep their case. Scheme, all other parameters and the fragment are dropped |
@@ -410,8 +412,10 @@ quantity limit, because one movement records it.
 (`default-features = false`, `deflate`), and `tempfile` as an optional dependency of
 the `testkit` feature; dev: `tempfile`, `proptest`.
 `buhin-cli`: `clap`, `serde`, `serde_json`.
-`buhin-web`: `axum`, `tokio`, `maud`, `getrandom`; dev: `scraper`
-(`default-features = false`, `errors`), `cssparser`, `sha2`.
+`buhin-web`: `axum` (`default-features = false`), `tokio`, `maud`, `getrandom`,
+`serde_json`, `http-body-util` (`channel`); dev: `scraper`
+(`default-features = false`, `errors`), `cssparser`, `sha2`, `tower` (`util`),
+`tokio` (`test-util`).
 Anything else is a primitive request.
 
 ## 5. Operations
@@ -425,12 +429,13 @@ pub trait Op: 'static {
     const DESCRIPTION: &'static str;  // written for an agent: what it does, when to use it
     const KIND: OpKind;
     const PATHS: Paths;               // no default: every operation states it
+    const NETWORK: bool = false;      // reaches another machine, or manages which ones are reached
     type Input: serde::de::DeserializeOwned + serde::Serialize + schemars::JsonSchema;
     type Output: serde::Serialize + serde::de::DeserializeOwned + schemars::JsonSchema;
     type Prepared: Default;           // `()` for most operations
 
-    /// Slow, lock-free work for a write: hash files, write blobs, read archives.
-    /// Must be idempotent. Runs before the transaction.
+    /// Slow, lock-free work: hash files, write blobs and read archives for a write, and the
+    /// network I/O of a read or a write. Must be idempotent. Runs before the transaction.
     fn prepare(_env: &Env, _input: &Self::Input) -> Result<Self::Prepared> {
         Ok(Self::Prepared::default())
     }
@@ -447,7 +452,7 @@ pub trait Op: 'static {
 ```rust
 impl Buhin {
     pub fn open(home: &Home) -> Result<Buhin>;
-    pub fn registry() -> &'static Registry;   // name, description, kind, paths, input and output JSON Schema
+    pub fn registry() -> &'static Registry;   // name, description, kind, paths, network, input and output JSON Schema
     pub fn call(&self, op: &str, input: serde_json::Value, meta: &CallMeta) -> Result<serde_json::Value>;
     pub fn run<O: Op>(&self, input: O::Input, meta: &CallMeta) -> Result<Reply<O::Output>>;
 }
@@ -469,7 +474,8 @@ What the registry does for every call, so operations do not:
    input serialized back to JSON with object keys sorted recursively — and look
    up `(op, key)`. Same hash → return the stored response with
    `"replayed": true`. Different hash → `idempotency_conflict`.
-5. `prepare`.
+5. `prepare`. When it fails, a call with a key looks up `(op, key)` once more, as in
+   step 4, before the error is returned: the same call may have committed meanwhile.
 6. Begin the transaction. For writes with a key, look up `(op, key)` again: a
    concurrent call with the same key may have committed in the meantime.
 7. `run`. For writes with a key, store the response. Commit. Any error rolls
@@ -534,7 +540,9 @@ Idempotency rows are kept forever in version 1.
   `invalid_input` as a source and are never opened, because on Unix closing them would
   drop SQLite's locks. The directory of a destination must exist (`io` otherwise),
   also when the path ends in a separator, and must not be inside the store
-  (`invalid_input`), whichever path leads there. On Windows a file name that contains
+  (`invalid_input`), whichever path leads there. The one exception is a new file
+  `tmp/upload-…`, which the web view makes for a download and removes when it was
+  sent. On Windows a file name that contains
   a colon or ends with a dot or a space is `invalid_input`. A destination that exists
   and is neither a file nor a link is `io`, with `overwrite` too.
 - Non-fatal findings go in a `warnings: [string]` output field.
@@ -551,12 +559,14 @@ Every interface returns the same error object:
 | `unknown_op` | No such operation in this interface | 2 |
 | `idempotency_key_required` | The operation requires a key | 2 |
 | `not_found` | `details.kind`, `details.id` | 3 |
-| `conflict` | The request conflicts with current state; `details.reason` is `unique_key` (with `details.existing`), `archived`, `return_exceeds_use` or `file_exists` | 4 |
+| `conflict` | The request conflicts with current state; `details.reason` is `unique_key` (with `details.existing`), `archived`, `return_exceeds_use`, `file_exists` or `quota` (an account at a registry is full; `details.limit`, `details.max`) | 4 |
 | `possible_duplicate` | Soft key; `details.candidates` | 4 |
 | `revision_conflict` | `details.expected`, `details.actual` | 4 |
 | `idempotency_conflict` | Key reused with a different input | 4 |
 | `insufficient_stock` | `details.shortages`: `part_id`, `requested`, `on_hand` and `shortage` of each short part; from `bom_allocate` also `name` and `stock_unit` | 4 |
 | `busy` | Store locked for too long; retryable | 5 |
+| `unavailable` | A registry cannot be reached, gives no usable answer or limits requests; `details.reason` is `network`, `response`, `timeout`, `rate` or `busy`; `details.retry_after_s` when known; retryable, except with the reason `response` | 5 |
+| `unauthorized` | A registry needs a token, or refuses this one; `details.reason` is `token`, `scope` or `owner` | 1 |
 | `package_invalid` | Malformed or oversized `.buhin`; `details.pointer`, and for an exceeded limit of the reader `details.limit` and `details.max` | 1 |
 | `io` | A path given by the caller, or a file of the store, could not be read or written | 1 |
 | `store` | The store cannot be used; `details.reason` is `not_a_buhin_store`, `too_new`, `upgraded` or `corrupt` | 1 |
@@ -658,7 +668,7 @@ Rules for both:
   Writes`; `destructiveHint` is false only for read-only tools and for
   operations named `*_create` or `*_add`, which only add (everything else can
   replace or remove something); `idempotentHint` is true; `openWorldHint` is
-  false. The list is one page; any `cursor` is `-32602`.
+  `NETWORK`. The list is one page; any `cursor` is `-32602`.
 - `tools/call`: an unknown tool, a missing `name` or `arguments` that is not an object is
   `-32602`; a missing `arguments` is `{}`. A success is one text content item
   holding the compact JSON result. Every operation error, input validation
@@ -679,19 +689,83 @@ the protocol test for both forms.
 
 ### HTTP and web (`buhin-web`)
 
-`POST /api/v1/ops/<op>` with the input object as body, `GET /api/v1/ops`. Only
-operations with `PATHS == None` are listed and served; the others answer
-`unknown_op`. The web view is server-rendered HTML that calls operations through
-`Buhin::run`, opening one handle per request inside `spawn_blocking`. Its only script
-is htmx, one vendored static file that the binary serves from its own origin.
+The web view is server-rendered HTML that calls operations through `Buhin::run`; the
+API is a loop over the registry through `Buhin::call`. Both open one handle per
+request inside `spawn_blocking`. The only script is htmx, one vendored static file
+that the binary serves from its own origin.
+
+`buhin_web::serve` takes a `Config`: the home, the address to bind (default
+`127.0.0.1:7341`), the public origin and the token. It blocks until Ctrl-C, then gives
+running requests 10 seconds and store work whose client is gone at most 10 more.
+
+- **Loopback** is `127.0.0.1` or `::1`. It has no public origin, and a token only when
+  one is given.
+- **Any other address** needs a public origin: the complete origin that browsers use,
+  such as `https://buhin.example.com`, because behind a TLS proxy the server cannot
+  know scheme and port. The proxy has to pass the `Host` header on. A token that is not
+  given is generated and printed. A given one has at least 32 printable ASCII
+  characters.
+
+**API**
+
+- `GET /api/v1/ops` answers `{ items, total }`. An item has `name`, `description`,
+  `kind` (`read` or `write`), `idempotency_key_required` and `input_schema`.
+- `POST /api/v1/ops/<op>` takes the input object as its body, `{}` when there is none.
+  Success is 200 with the output of the operation, exactly as `Buhin::call` returns it;
+  a replayed write has `replayed: true` in it.
+- Only operations with `PATHS == None && !NETWORK` are listed and served; the others
+  answer `unknown_op`.
+- An error is the error object of section 6 with this status:
+
+  | Error | Status |
+  |---|---|
+  | `invalid_input`, `idempotency_key_required` | 400 |
+  | `unknown_op`, `not_found` | 404 |
+  | `conflict`, `possible_duplicate`, `revision_conflict`, `idempotency_conflict`, `insufficient_stock` | 409 |
+  | `busy` | 503, with `Retry-After: 1` |
+  | `store`, `io`, `package_invalid`, `internal`, and for completeness `unavailable` and `unauthorized`, which no served operation returns | 500 |
+  | The token is missing or wrong: `invalid_input`, field `authorization` | 401, with `WWW-Authenticate: Bearer` |
+  | Rule 1 or 2 is broken: `invalid_input`, field `host`, `origin` or `sec-fetch-site` | 403 |
+  | No such address below `/api/`: `not_found`, kind `address` | 404 |
+  | Wrong method: `invalid_input`, field `method` | 405, with `Allow` |
+  | The body is larger than 8 MiB: `invalid_input` | 413 |
+  | Wrong content type: `invalid_input` | 415 |
+
+  `package_invalid` is 500 here because no served operation reads a package, so it can
+  only be a fault of the server; on a page the user supplied the file, and it is 422
+  (DESIGN section 5.3).
+
+- Responses are `application/json; charset=utf-8`.
+- The header `Idempotency-Key` is the key of the call; a key in the input works too. The
+  actor is `http`, or the value of `X-Buhin-Actor` when it is a valid actor; any other
+  value is ignored.
+
+**Pages**
+
+- A page is a route from `page::get`, `page::post` or `upload::upload`, calls through
+  `PageRequest::run`, and components. The actor is `web`. `run` refuses a write for a GET
+  request, and `post` and `upload` call the page only after the CSRF token was checked.
+- `post` requires the hidden `idempotency_key` and passes it to every write of the page.
+- `problem::answer` is the one place that turns a failure into a status, an error
+  summary and the errors at the controls (DESIGN sections 3.7 and 5.3).
+- A form has at most 1,000 fields and 8 MiB, that of the login 16 KiB, and arrives within
+  60 seconds. Otherwise it is refused with 413 or 408.
+- `page::href` builds an address with a query, such as the link to the next page of a list
+  with its filters. `page::Paging` reads the parameter `page` of a list, gives the `offset`
+  for the operation and renders those links.
+- `format` holds the display formats and reads form fields (DESIGN sections 6.1 and 6.2).
+- The files under `/static/` are part of the binary. They are sent with
+  `Cache-Control: no-cache` and an `ETag` of their content, so an upgrade shows at once.
 
 Rules:
 
 1. `Host` must be `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` on a
-   loopback bind, and the configured name otherwise.
-2. On every non-GET request `Origin`, when present, must equal the server's own
-   origin exactly (`null` is rejected), and `Sec-Fetch-Site`, when present, must
-   be `same-origin` or `none`. HTML forms also carry a per-process CSRF token.
+   loopback bind, and the host of the public origin otherwise. The port may be left out
+   when it is the default one of the scheme. Any other request is 403.
+2. On every request other than GET and HEAD, `Origin`, when present, must equal the
+   server's own origin exactly (`null` is rejected), and `Sec-Fetch-Site`, when present, must
+   be `same-origin` or `none`. HTML forms also carry a per-process CSRF token. That of
+   the login form is another one, because everybody can read that page.
 3. `/api/v1/ops/*` accepts only `Content-Type: application/json`.
 4. GET never changes state. No CORS headers are sent.
 5. Every response carries `X-Content-Type-Options: nosniff`,
@@ -701,19 +775,45 @@ Rules:
    by `buhin serve` or read from `BUHIN_TOKEN`, compared in constant time. API
    clients send it as `Authorization: Bearer`; the web view gets an
    `HttpOnly; SameSite=Strict` cookie from a login form. The token is never
-   accepted in a URL and is required on every route except the login page.
+   accepted in a URL and is required on every route except the login page (`GET` and
+   `POST /login`) and the files under `/static/`. The cookie holds a random value of the
+   process, not the token, and has `Secure` when the public origin is https; it ends with
+   the process. A page request without it is redirected to `/login` (DESIGN section 4.10
+   has the exception for htmx), an API request without the bearer token is 401. A wrong
+   token at the login is answered after one second.
    Non-loopback serving is plain HTTP and belongs behind a TLS proxy.
 7. Uploads are streamed to `tmp/upload-<server id>` with a hard size cap, passed
-   to the path operation in-process, and removed when the call returns; the
-   client's filename goes through `safe_filename`. Upload calls carry no
-   idempotency key: `attachment_add` and `package_import` are repeatable by
-   content. On start, `tmp/upload-*` files older than 24 hours are removed.
-8. Attachment downloads carry `Content-Disposition: attachment` with the safe
-   filename and `Content-Security-Policy: sandbox; default-src 'none'`. The
+   to the path operation in-process, and removed when the call returns.
+   - The client's filename goes through `safe_filename`.
+   - Upload calls carry no idempotency key: `attachment_add` and `package_import` are
+     repeatable by content.
+   - The CSRF token comes before the file, or nothing is written.
+   - A client that sends nothing for 60 seconds is cut off with 408.
+   - A form over one of these limits is refused with 413: 1,000 parts; 8 MiB for the
+     names and texts of the form; the size of the largest file and 8 MiB for the whole
+     body; 64 KiB (`MAX_PART_HEAD`) that arrive while the server waits for the headers of
+     the next part, and what the last read brought with them, which is less than 1 MiB.
+   - These limits hold for every upload that rules 1, 2 and 6 let through, before its
+     CSRF token is checked.
+   - The size of the file does not count for the memory of a request, but its texts do.
+     With the copies that are made of them, 8 MiB of plain text take at most about
+     40 MiB. Text that is not UTF-8, or that has to be escaped when the form is shown
+     again, takes at most about 150 MiB for a moment, also without a CSRF token. These
+     figures count for each simultaneous request.
+   - On start, `tmp/upload-*` files older than 24 hours are removed; the files that a
+     download is made from have such names too. So are `tmp/.buhin-*` files, which an
+     export writes before it gives them their name.
+8. Downloads (attachments, packages and BOMs) carry `Content-Disposition:
+   attachment` with the safe filename and, instead of the policy of rule 5,
+   `Content-Security-Policy: sandbox; default-src 'none'`. The
    content type is `application/octet-stream` except for PNG, JPEG, GIF and WebP,
    which are shown through `<img>` only.
 9. Stored text is always escaped by the templates; no raw-HTML insertion of
    stored data.
+
+The server sets no time limit for request headers, for the body of an API call and for a
+download that nobody reads, so a server that others can reach belongs behind a proxy that
+does.
 
 ## 8. Testing strategy
 

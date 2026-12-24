@@ -2,7 +2,8 @@
 //!
 //! The crate reserves memory for as many entries as a file declares and keeps all their names. It
 //! also tries earlier end records when the last one does not suit it. After this check there is
-//! only one record it can use, and what that record makes it keep is bounded.
+//! only one record it can use, what that record makes it keep is bounded, and every entry in the
+//! central directory is one that the crate sees.
 
 use std::io::{self, Read, Seek, SeekFrom};
 
@@ -15,7 +16,7 @@ const TAIL_BYTES: u64 = 65_557;
 /// The entries of the largest package of FORMAT.md take about 6 MiB.
 const MAX_DIRECTORY_BYTES: u64 = 8 * 1024 * 1024;
 
-/// Refuses a file unless its last end record is sound and touches its central directory.
+/// Refuses a file unless its last end record is sound and describes its central directory.
 pub(super) fn check(source: &mut (impl Read + Seek)) -> Result<()> {
     let length = source.seek(SeekFrom::End(0)).map_err(unreadable)?;
     let tail_start = length.saturating_sub(TAIL_BYTES);
@@ -85,12 +86,29 @@ pub(super) fn check(source: &mut (impl Read + Seek)) -> Result<()> {
             "the central directory must start at its declared offset and end at the end record",
         ));
     }
-    if count > 0 && read(source, offset, 4)? != b"PK\x01\x02" {
+    // An entry behind the declared ones would be seen by other readers only.
+    let directory = read(source, offset, size)?;
+    let rest = (0..count).try_fold(&directory[..], |rest, _| after_record(rest));
+    if rest.is_none_or(|rest| !rest.is_empty()) {
         return Err(invalid(
-            "the central directory of the archive must start with an entry",
+            "the central directory of the archive must have exactly the declared number of entries",
         ));
     }
     Ok(())
+}
+
+/// What follows the first record of a central directory; `None` when there is no whole record.
+fn after_record(directory: &[u8]) -> Option<&[u8]> {
+    let (header, rest) = directory.split_at_checked(46)?;
+    let lengths = header.strip_prefix(b"PK\x01\x02")?.get(24..30)?;
+    // The name, the extra field and the comment, each with a little-endian length.
+    let length = lengths
+        .as_chunks()
+        .0
+        .iter()
+        .map(|length| usize::from(u16::from_le_bytes(*length)))
+        .sum();
+    rest.get(length..)
 }
 
 /// At most `count` bytes from `start` on.

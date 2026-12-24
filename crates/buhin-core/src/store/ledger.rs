@@ -73,7 +73,12 @@ pub(crate) fn post(tx: &Tx<'_>, movement: Movement) -> Result<Posted> {
             .with_hint("Return at most that many; record other found stock as `adjust`."));
         }
     }
-    let balance_after = on_hand + quantity;
+    let balance_after = on_hand.checked_add(quantity).ok_or_else(|| {
+        Error::invalid_input(
+            "quantity",
+            format!("the stock of {on_hand} cannot grow by {quantity}: the sum is too large"),
+        )
+    })?;
     if balance_after < 0 {
         return Err(Error::insufficient_stock([Shortage {
             part_id,
@@ -274,6 +279,7 @@ pub(crate) fn archived(kind: &str, name: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::TransactionBehavior;
     use serde_json::json;
 
     use super::*;
@@ -490,6 +496,27 @@ mod tests {
                 0
             );
         });
+    }
+
+    #[test]
+    fn a_balance_that_is_no_number_is_invalid_input() {
+        let home = TestHome::new();
+        let buhin = home.open();
+        {
+            // Dropped without a commit: no store has this stock.
+            let transaction = buhin.store().begin(TransactionBehavior::Immediate).unwrap();
+            let tx = &Tx::new(&transaction, buhin.env(), "tester");
+            let part = add_part(tx, "a");
+            tx.conn()
+                .execute("UPDATE parts SET on_hand = ?1", [i64::MAX])
+                .unwrap();
+            let error = post(tx, movement(part, 1, Adjust, None)).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::InvalidInput);
+            assert_eq!(error.details()["field"], "quantity");
+            assert_eq!(movement_count(tx), 0);
+            assert_eq!(writable_stock(tx, part).unwrap(), i64::MAX);
+        }
+        assert_store_consistent(home.home());
     }
 
     #[test]

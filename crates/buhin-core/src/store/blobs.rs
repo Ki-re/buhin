@@ -185,7 +185,7 @@ fn install(temp: &Path, blob: &Path) -> Result<()> {
 
 /// Repeats an access to a file that Windows denies for a moment: while a virus
 /// scanner has the file open, for example.
-pub(crate) fn retry_transient<T>(mut access: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+pub fn retry_transient<T>(mut access: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut attempt = 1;
     loop {
         match access() {

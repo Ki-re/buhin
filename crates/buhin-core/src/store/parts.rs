@@ -276,14 +276,15 @@ fn load_params(tx: &Tx<'_>, part: PartId) -> Result<BTreeMap<String, ParamValue>
     Ok(params)
 }
 
-/// All offers, retired ones too, in the order that breaks price ties.
+/// All offers in the order that breaks price ties, with the retired ones last.
 fn load_offers(tx: &Tx<'_>, part: PartId) -> Result<Vec<Offer>> {
     let mut offers: Vec<Offer> = tx
         .conn()
         .prepare_cached(
             "SELECT offers.*, suppliers.name AS supplier
              FROM offers JOIN suppliers ON suppliers.id = offers.supplier_id
-             WHERE part_id = ?1 ORDER BY offers.created_at, offers.id",
+             WHERE part_id = ?1
+             ORDER BY offers.retired_at IS NOT NULL, offers.created_at, offers.id",
         )?
         .query_map([part], |row| {
             let retired_at: Option<String> = row.get("retired_at")?;
@@ -520,7 +521,7 @@ mod tests {
     fn set_offer(tx: &Tx<'_>, id: OfferId, assignments: &str) {
         let sql = format!("UPDATE offers SET {assignments} WHERE id = ?1");
         assert_eq!(tx.conn().execute(&sql, [id]).unwrap(), 1);
-        // The index lists the offers in the order of their creation.
+        // The index lists the offers by creation time, then id, with the retired ones last.
         let part = tx
             .conn()
             .query_row("SELECT part_id FROM offers WHERE id = ?1", [id], |row| {
@@ -554,14 +555,14 @@ mod tests {
                 )
                 .unwrap();
 
-            let later = add_offer(tx, id, "LCSC", "C1");
+            let active = add_offer(tx, id, "LCSC", "C1");
             set_offer(
                 tx,
-                later,
+                active,
                 "created_at = '2026-01-02T00:00:00.000Z', pack_qty = 3",
             );
-            add_price(tx, later, 100, "0.5");
-            add_price(tx, later, 3, "1");
+            add_price(tx, active, 100, "0.5");
+            add_price(tx, active, 3, "1");
             let retired = add_offer(tx, id, "Mouser", "M1");
             set_offer(
                 tx,
@@ -603,17 +604,17 @@ mod tests {
                 json!(part.offers),
                 json!([
                     {
-                        "id": retired, "supplier": "Mouser", "sku": "M1", "currency": "USD",
-                        "url": "https://example.com/M1", "pack_qty": 1, "moq": 5, "notes": "n",
-                        "checked_at": "2026-01-02T00:00:00.000Z", "retired": true,
-                    },
-                    {
-                        "id": later, "supplier": "LCSC", "sku": "C1", "currency": "USD",
+                        "id": active, "supplier": "LCSC", "sku": "C1", "currency": "USD",
                         "pack_qty": 3, "moq": 1, "retired": false,
                         "prices": [
                             {"min_qty": 3, "pack_price": "1", "unit_price": "0.333333"},
                             {"min_qty": 100, "pack_price": "0.5", "unit_price": "0.166667"},
                         ],
+                    },
+                    {
+                        "id": retired, "supplier": "Mouser", "sku": "M1", "currency": "USD",
+                        "url": "https://example.com/M1", "pack_qty": 1, "moq": 5, "notes": "n",
+                        "checked_at": "2026-01-02T00:00:00.000Z", "retired": true,
                     },
                 ])
             );

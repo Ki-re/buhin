@@ -236,6 +236,18 @@ pub fn resolve_filter(
     }
 }
 
+/// Resolves the filters of one search; an error names `<field>.<key>`.
+pub(crate) fn resolve_filters(
+    field: &str,
+    filters: &BTreeMap<String, ParamFilter>,
+) -> Result<Vec<(String, ParamMatch)>> {
+    validate::param_count(field, filters.len())?;
+    filters
+        .iter()
+        .map(|(key, filter)| resolve_filter(&format!("{field}.{key}"), key, filter))
+        .collect()
+}
+
 fn unknown_key(key: &str) -> String {
     let known = closest_keys(key);
     let advice = if known.is_empty() {
