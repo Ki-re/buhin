@@ -54,7 +54,8 @@ pub fn mounting_hole_count(field: &str, count: usize) -> Result<()> {
 pub fn tags(field: &str, tags: &[String]) -> Result<()> {
     max_entries(field, tags.len(), MAX_TAGS)?;
     tags.iter()
-        .try_for_each(|tag| max_chars(field, tag, MAX_TAG))
+        .enumerate()
+        .try_for_each(|(index, tag)| max_chars(&entry(field, index), tag, MAX_TAG))
 }
 
 /// At most 100 parameters per part.
@@ -209,6 +210,15 @@ fn invalid(field: &str, rule: &str) -> Error {
     Error::invalid_input(field, format!("`{field}` {rule}"))
 }
 
+/// The name of a list entry, in the notation of the list's own name.
+fn entry(field: &str, index: usize) -> String {
+    if field.starts_with('/') {
+        format!("{field}/{index}")
+    } else {
+        format!("{field}[{index}]")
+    }
+}
+
 fn max_chars(field: &str, text: &str, max: usize) -> Result<()> {
     if text.chars().count() <= max {
         return Ok(());
@@ -289,7 +299,13 @@ mod tests {
     fn tag_lists() {
         check(tags("f", &vec!["é".repeat(50); 50]), true);
         check(tags("f", &vec!["a".to_owned(); 51]), false);
-        check(tags("f", &["a".repeat(51)]), false);
+        // A tag that is too long is named itself, in the notation of the list's name.
+        let list = ["a".to_owned(), "a".repeat(51)];
+        for (field, entry) in [("tags", "tags[1]"), ("/parts/0/tags", "/parts/0/tags/1")] {
+            let error = tags(field, &list).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::InvalidInput);
+            assert_eq!(error.details()["field"], entry);
+        }
     }
 
     #[test]
