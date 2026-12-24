@@ -348,7 +348,7 @@ no database) and `bom/` (costing and rendering, no database).
 | Type | Fields |
 |---|---|
 | `Part` | `id`, `name`, `category`, `description`, `manufacturer`, `mpn`, `package`, `stock_unit`, `location`, `tags`, `dimensions`, `params`, `extra`, `notes`, `on_hand`, `revision`, `archived`, `created_at`, `updated_at`, `offers`, `attachments`, `allocations: [{project_id, slug, quantity}]` |
-| `PartSummary` | `id`, `name`, `category`, `manufacturer`, `mpn`, `package`, `stock_unit`, `on_hand`, `location`, `archived`, `tags`, `params` (key → text), `dimensions`, `best_prices: [{unit_price, currency, supplier}]` (one per currency, SPEC section 6), `attachments: [{id, kind, filename}]` |
+| `PartSummary` | `id`, `name`, `category`, `manufacturer`, `mpn`, `package`, `stock_unit`, `on_hand`, `location`, `archived`, `tags`, `params` (key → text), `dimensions`, `best_prices: [{unit_price, currency, supplier}]` (one per currency, SPEC section 6), `attachments: [{id, kind, filename}]`. Reading one drops the fields it does not know, also inside `dimensions`, which is strict as input |
 | `Supplier` | `id`, `name` |
 | `ParamValue` | output: `{text, num, unit}`; input: a string, number or boolean |
 | `Dimensions` | `length_mm`, `width_mm`, `height_mm`, `diameter_mm`, `pin_pitch_mm`, `pin_count`, `row_spacing_mm`, `weight_g`, `mounting_holes: [{x_mm, y_mm, diameter_mm}]`, `notes` |

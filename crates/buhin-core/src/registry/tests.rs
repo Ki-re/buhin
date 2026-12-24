@@ -24,7 +24,11 @@ fn full_part() -> Value {
     let mut part = smallest_part();
     let rest = json!({
         "manufacturer": "Example", "mpn": "R-1", "package": "0805", "tags": ["smd"],
-        "params": {"resistance": "10 kΩ"}, "dimensions": {"length_mm": 2.0, "pin_count": 2},
+        "params": {"resistance": "10 kΩ"},
+        "dimensions": {
+            "length_mm": 2.0, "pin_count": 2,
+            "mounting_holes": [{"x_mm": 0.0, "y_mm": 1.0, "diameter_mm": 3.2}],
+        },
         "best_prices": [{"unit_price": "0.01", "currency": "USD", "supplier": "Shop"}],
         "attachments": [{
             "id": "0193f5a0-0000-7000-8000-000000000002", "kind": "datasheet",
@@ -165,20 +169,75 @@ fn every_answer_reads_back_with_and_without_its_optional_fields() {
     }
 }
 
-/// Fields that a newer server adds. `dimensions` is not among the places: its shape is strict
-/// (issue #45).
-#[test]
-fn an_answer_with_unknown_fields_at_the_root_in_package_and_in_part_is_read() {
-    let found = |part: Value, package: Value| json!([{"part": part, "package": package}]);
-    let known: SearchResults = read(&results(found(full_part(), package()))).unwrap();
-    let newer = |value: Value| with(value, "added_later", json!({"a": [1]}));
-    for answer in [
-        newer(results(found(full_part(), package()))),
-        results(found(full_part(), newer(package()))),
-        results(found(newer(full_part()), package())),
-    ] {
-        assert_eq!(read::<SearchResults>(&answer).unwrap(), known, "{answer}");
+/// The JSON pointer of every object in `value`, except `params`: its keys are data, not fields.
+fn objects(value: &Value, at: &str) -> Vec<String> {
+    let inner: Vec<(String, &Value)> = match value {
+        Value::Object(fields) => fields.iter().map(|(k, v)| (k.clone(), v)).collect(),
+        Value::Array(items) => (0..).map(|n: usize| n.to_string()).zip(items).collect(),
+        _ => Vec::new(),
+    };
+    let mut found: Vec<_> = value
+        .is_object()
+        .then(|| at.to_owned())
+        .into_iter()
+        .collect();
+    for (key, value) in inner.iter().filter(|(key, _)| key != "params") {
+        found.extend(objects(value, &format!("{at}/{key}")));
     }
+    found
+}
+
+#[test]
+fn an_answer_with_an_unknown_field_at_any_level_is_read() {
+    fn check<T: Debug + PartialEq + DeserializeOwned>(answer: Value, places: &[&str]) {
+        let known: T = read(&answer).unwrap();
+        assert_eq!(objects(&answer, ""), places);
+        for place in places {
+            let mut newer = answer.clone();
+            newer.pointer_mut(place).unwrap()["added_later"] = json!({"a": [1]});
+            assert_eq!(read::<T>(&newer).unwrap(), known, "{newer}");
+        }
+    }
+    let account = json!({"name": "workshop", "scope": "read", "packages": 3, "bytes": 4});
+    check::<ServerInfo>(
+        with(server_info(), "account", account),
+        &["", "/account", "/limits"],
+    );
+    check::<Published>(published(), &[""]);
+    check::<Withdrawn>(
+        json!({"digest": DIGEST, "publisher": "workshop", "withdrawn_at": TIME}),
+        &[""],
+    );
+    check::<PackageSummary>(
+        summary(json!([full_part()])),
+        &[
+            "",
+            "/package",
+            "/parts",
+            "/parts/items/0",
+            "/parts/items/0/attachments/0",
+            "/parts/items/0/best_prices/0",
+            "/parts/items/0/dimensions",
+            "/parts/items/0/dimensions/mounting_holes/0",
+        ],
+    );
+    check::<SearchResults>(
+        results(json!([{"part": full_part(), "package": package()}])),
+        &[
+            "",
+            "/items/0",
+            "/items/0/package",
+            "/items/0/part",
+            "/items/0/part/attachments/0",
+            "/items/0/part/best_prices/0",
+            "/items/0/part/dimensions",
+            "/items/0/part/dimensions/mounting_holes/0",
+        ],
+    );
+    check::<PublisherPackages>(
+        results(json!([listed_package()])),
+        &["", "/items/0", "/items/0/package"],
+    );
 }
 
 #[test]
