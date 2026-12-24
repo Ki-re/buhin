@@ -286,8 +286,9 @@ Notes:
 - The composite foreign keys guarantee that an offer named by a BOM line or a
   movement belongs to the same part, and they block the deletion of a referenced
   offer; `offer_remove` then sets `retired_at` instead.
-- The only rows ever deleted are unreferenced offers (with their price breaks),
-  BOM lines, attachment rows, parameter rows, and `parts_fts` rows on reindex.
+- The only rows ever deleted are unreferenced offers, the price breaks of an
+  offer that is deleted or whose prices are replaced, BOM lines, attachment
+  rows, parameter rows, and `parts_fts` rows on reindex.
 
 ## 4. Core primitives
 
@@ -310,7 +311,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2) |
 | Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock`. `net_use(tx, project, part)` — what a project has used of a part minus what it returned |
 | Project lookup | `store/projects.rs` | `resolve_project(tx, id or slug)` — every operation that accepts a project uses it |
-| Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). The query builder for `part_search`: one subquery per whitespace-separated term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq` |
+| Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). The query builder for `part_search`: one subquery per whitespace-separated term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. Repeated terms count once. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq` |
 | Part loading | `store/parts.rs` | `load_part`, `load_summary`, duplicate lookup by hard and soft keys — one implementation, used by every group |
 | Idempotency | `store/idempotency.rs` | Applied by the registry to every mutating operation; operations never implement it themselves |
 | `Op`, `Tx`, `Env`, `Registry` | `op.rs` | Section 5 |
@@ -318,7 +319,8 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | `testkit` | `testkit.rs` (feature `testkit`) | `TestHome`, `assert_store_consistent` (every violation `store_check` reports; orphan blobs are not violations) |
 
 Row writers that more than one group needs live in `store/` beside the loaders
-and exist once: inserting a part and writing its parameters (`store/parts.rs`),
+and exist once: inserting a part, updating its descriptive fields and writing
+its parameters (`store/parts.rs`),
 writing an offer with its price breaks, finding or creating its supplier by
 name (`store/offers.rs`),
 attaching a stored blob (`store/attachments.rs`). `part_create`, `part_update`,
@@ -377,6 +379,7 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 | Any quantity | 1 to 1 000 000 000 (`stock_set`, `initial_stock` and a manifest's `stock.on_hand` from 0) |
 | Any amount | 0 to 1 000 000 000 currency units |
 | `idempotency_key` | 1 to 128 printable ASCII characters |
+| `part_search` `query` | 500 characters and 20 distinct terms |
 | Attachment file | 256 MiB |
 
 ### Approved dependencies
@@ -561,18 +564,26 @@ either form:
 - **Modern** (`2026-07-28`): no handshake. A request is modern when its
   `params._meta` carries `io.modelcontextprotocol/protocolVersion`; it must also
   carry `io.modelcontextprotocol/clientCapabilities` (else `-32602`). Methods:
-  `server/discover`, `tools/list`, `tools/call`, `subscriptions/listen`
-  (acknowledged with an empty filter and left open). Every result has
-  `resultType: "complete"` and the server identity in
-  `_meta["io.modelcontextprotocol/serverInfo"]`; `server/discover` and
-  `tools/list` results also have `ttlMs` and `cacheScope: "public"`. Another
-  version is `-32022` with `data.supported` and `data.requested`. There is no
-  `ping` and no `initialize` in this form.
+  `server/discover`, `tools/list`, `tools/call` and `subscriptions/listen`.
+  Every result has `resultType: "complete"` and the server identity in
+  `_meta["io.modelcontextprotocol/serverInfo"]`. The `server/discover` result
+  has `supportedVersions: ["2026-07-28"]`, `capabilities: { "tools": {} }` and
+  `instructions`; it and the `tools/list` result also have `ttlMs` and
+  `cacheScope: "public"`. Any other version is `-32022` with `data.supported:
+  ["2026-07-28"]` and `data.requested`. `subscriptions/listen` is answered with
+  the notification `notifications/subscriptions/acknowledged` (`notifications:
+  {}`, `_meta["io.modelcontextprotocol/subscriptionId"]` = the request's id)
+  and no result: the list of tools never changes. There is no `ping` and no
+  `initialize` in this form.
 - **Legacy** (`2025-11-25`, `2025-06-18`): `initialize` answers with the
   requested revision when it is one of these two, else with `2025-11-25` (never
   an error); then `notifications/initialized`, `ping`, `tools/list`,
   `tools/call`, with none of the modern result fields. `2025-03-26` and older
   are not served (they require JSON-RPC batches).
+- A request without the version key is legacy. Before `initialize` the only
+  such requests served are `initialize` and `ping`; any other is `-32602`
+  naming the missing `_meta` key, and so is `server/discover` without the key
+  at any time.
 
 Rules for both:
 
@@ -583,15 +594,17 @@ Rules for both:
   array, is `-32600`; both without an `id`, and the server keeps reading.
   Notifications are never answered. An unknown method with an `id` is `-32601`.
   The `id` is echoed with its JSON type.
-- The process keeps no state except the legacy revision chosen by `initialize`,
-  takes no lock and touches no file until the first `tools/call`: discovery
-  answers from the static registry in milliseconds, and a client may start the
-  server twice or share it between conversations.
+- The only state the process keeps is what `initialize` gave it: that the
+  legacy handshake happened, and the client's name. It takes no lock and
+  touches no file until the first `tools/call`: discovery answers from the
+  static registry in milliseconds, and a client may start the server twice or
+  share it between conversations.
 - One tool per operation, same name, `description` and the registry's input
   schema. Annotations on every tool: `readOnlyHint` is `KIND == Read && PATHS !=
-  Writes`; `destructiveHint` is true only for operations named `*_remove`;
-  `idempotentHint` is true; `openWorldHint` is false. The list is one page; any
-  `cursor` is `-32602`.
+  Writes`; `destructiveHint` is false only for read-only tools and for
+  operations named `*_create` or `*_add`, which only add (everything else can
+  replace or remove something); `idempotentHint` is true; `openWorldHint` is
+  false. The list is one page; any `cursor` is `-32602`.
 - `tools/call`: an unknown tool or `arguments` that is not an object is
   `-32602`; a missing `arguments` is `{}`. A success is one text content item
   holding the compact JSON result. Every operation error, input validation
@@ -600,10 +613,13 @@ Rules for both:
 - The agent instructions (SPEC R37) open with the search-before-asking rule, fit
   in 2 000 characters and say what matters in the first 500. Tool descriptions
   stay under 2 000 characters.
-- The actor defaults to the client's name when the client gives one.
+- The actor defaults to the client's name when the client gives one: from
+  `initialize` in the legacy form, from the request's
+  `_meta["io.modelcontextprotocol/clientInfo"]` in the modern form.
 
-The served revisions are constants with a link to the specification, and the
-protocol test covers both forms.
+The implementer checks every method name and field against the published
+specification, pins the revisions as constants with a link to it, and writes
+the protocol test for both forms.
 
 ### HTTP and web (`buhin-web`)
 

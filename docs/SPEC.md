@@ -121,7 +121,10 @@ Each requirement is verified by an automated test unless marked (manual).
   listing URL; without either, its supplier alone. A part never has two offers
   with the same identity. `offer_set` addresses an offer by `offer_id`, else by
   identity, else it creates one, so sending the same listing again updates it;
-  setting a retired offer makes it active again.
+  setting a retired offer makes it active again. A change through `offer_id`
+  that would give the offer the identity of another offer of the part, retired
+  or not, fails with `conflict` (`details.reason = "unique_key"`); two offers
+  with one identity in the input of `part_create` are `invalid_input`.
 - R14. Listing URLs must be `http` or `https` without user information.
 
 ### Stock
