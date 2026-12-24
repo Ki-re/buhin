@@ -4,9 +4,10 @@
 mod support;
 
 use serde_json::{Value, json};
+use support::busy::while_busy;
 use support::check::Page;
 use support::forms::{Filled, HOSTILE, UNKNOWN};
-use support::http::Site;
+use support::http::{Answer, Site, answer};
 
 const FORM: &str = "#offer-form";
 
@@ -50,6 +51,78 @@ impl Offers {
     fn stored(&self) -> Value {
         self.site.stored(&self.part)["offers"].take()
     }
+
+    /// The confirmation page of an offer, also after a failure.
+    #[track_caller]
+    fn question(&self, answer: Answer, status: u16, offer: &str) -> Answer {
+        let path = self.url(&format!("/offers/{offer}/remove"));
+        let page = Page {
+            confirmation: true,
+            ..Page::new(&path, "")
+        };
+        answer.assert_page_with(status, page)
+    }
+
+    #[track_caller]
+    fn remove_form(&self, offer: &str) -> Filled {
+        let path = self.url(&format!("/offers/{offer}/remove"));
+        self.question(self.site.get(&path), 200, offer)
+            .form("main form")
+    }
+
+    /// Sends forms at the same time.
+    fn submit_together(&self, forms: &[&Filled]) -> Vec<Answer> {
+        let requests = forms.iter().map(|form| self.site.submit_request(form));
+        let requests: Vec<_> = requests.collect();
+        self.site.runtime.block_on(async {
+            let sent = requests.into_iter();
+            let sent = sent.map(|one| tokio::spawn(answer(self.site.router.clone(), one)));
+            let mut answers = Vec::new();
+            for one in sent.collect::<Vec<_>>() {
+                answers.push(one.await.unwrap());
+            }
+            answers
+        })
+    }
+}
+
+/// The page of the part leads to every page of its offers.
+#[test]
+fn the_links_of_the_part_lead_to_these_pages() {
+    let offers = Offers::new();
+    let site = &offers.site;
+    let part = offers.url("");
+    let follow = |page: &Answer, end: &str, text: &str, heading: &str, archived| {
+        let href = format!("{part}/offers/{end}");
+        let link = format!("main a[href='{href}']");
+        for shown in page.texts(&link) {
+            assert!(shown.contains(text), "{shown}");
+        }
+        // Panics without such a link.
+        let href = page.attribute(&link, "href");
+        let to = Page {
+            archived,
+            ..Page::new(&href, "")
+        };
+        let page = site.get(&href).assert_page_with(200, to);
+        assert_eq!(page.texts("h1"), [heading]);
+    };
+    let page = site.page(&part);
+    assert_eq!(page.texts("main a[href$='/offers/new']").len(), 2);
+    follow(&page, "new", "Add ", "Add offer", false);
+    let offer = offers.add(json!({}));
+    let page = site.page(&part);
+    follow(&page, "new", "Add offer", "Add offer", false);
+    follow(&page, &offer, "Edit Example Parts", "Edit offer", false);
+    site.output("part_archive", &json!({"part_id": offers.part}));
+    follow(
+        &site.get(&part),
+        &offer,
+        "View Example Parts",
+        "Offer",
+        true,
+    );
+    site.assert_consistent();
 }
 
 #[test]
@@ -205,11 +278,21 @@ fn errors_come_back_with_the_form() {
     );
 
     // Found by the operation.
+    let (long, too_long) = ("x".repeat(3000), "x".repeat(200_000));
+    let many: Vec<_> = (1..=51).map(|quantity| format!("{quantity}: 1")).collect();
+    let many = many.join("\r\n");
     for (name, value, says) in [
         ("prices", "1: 1\r\n\r\n1: 2", "line 3: "),
         ("prices", "0: 1", "line 1: "),
-        ("pack_qty", "0", ""),
-        ("url", "ftp://example.com", ""),
+        ("supplier", &long, "this value must be"),
+        ("sku", &long, "this value must be"),
+        ("pack_qty", "0", "this value must be from 1"),
+        ("moq", "0", "this value must be from 1"),
+        ("moq", "1000000001", "this value must be"),
+        ("prices", &many, "this value must have at most 50 entries"),
+        ("prices", "1: 1000000001", "line 1: "),
+        ("notes", &too_long, "this value must be"),
+        ("url", "ftp://example.com", "this value must start with"),
     ] {
         let form = offers.new_form(&[(name, value)]);
         let page = site.submit(&form).assert_page(422, &path);
@@ -232,18 +315,38 @@ fn an_offer_cannot_become_another_one() {
     assert_eq!(page.attribute(".alert a", "href"), href);
     assert_eq!(page.form(FORM).get("sku"), "C1");
 
-    let form = offers.new_form(&[("sku", "C3")]);
-    offers.site.submit(&form).assert_leads_to(&offers.saved());
-    let other = form.with(&[("sku", "C4")]);
-    let page = offers.site.submit(&other).assert_page(409, &other.action);
-    assert!(
-        page.alert()
-            .contains("this form was already saved with other values.")
-    );
+    assert_eq!(page.texts(".alert a"), ["Example Parts, C1"]);
+    let url = ("url", "https://example.com/1");
+    offers.add(json!({"url": url.1}));
+    let form = offers.edit_form(&second, &[("sku", ""), url]);
+    let page = offers.site.submit(&form).assert_page(409, &form.action);
+    assert_eq!(page.texts(".alert a"), ["Example Parts, example.com/1"]);
+
+    // One key is one offer, for each of the forms.
+    let edit = offers.edit_form(&second, &[("notes", "x")]);
+    for form in [offers.new_form(&[("sku", "C3")]), edit] {
+        offers.site.submit(&form).assert_leads_to(&offers.saved());
+        let other = form.with(&[("notes", "other")]);
+        let page = offers.site.submit(&other).assert_page(409, &other.action);
+        let says = "this form was already saved with other values. Open the record to see it.";
+        assert!(page.alert().contains(says));
+        assert_eq!(page.texts(".alert a"), ["10k"]);
+        assert_eq!(page.attribute(".alert a", "href"), offers.url(""));
+        let again = page.form(FORM);
+        for name in ["idempotency_key", "notes"] {
+            assert_eq!(again.get(name), other.get(name));
+        }
+        // Still the same key, so still nothing is saved.
+        offers.site.submit(&again).assert_page(409, &other.action);
+    }
     let old = offers.new_form(&[("sku", "C5"), ("csrf", "old")]);
     let page = offers.site.submit(&old).assert_page(403, &old.action);
+    assert!(page.alert().contains("Submit it again."));
     assert_eq!(page.form(FORM).get("sku"), "C5");
-    assert_eq!(offers.stored().as_array().unwrap().len(), 3);
+    assert_eq!(offers.stored().as_array().unwrap().len(), 4);
+    let again = offers.site.submit(&page.form(FORM));
+    again.assert_leads_to(&offers.saved());
+    assert_eq!(offers.stored().as_array().unwrap().len(), 5);
     offers.site.assert_consistent();
 }
 
@@ -262,15 +365,23 @@ fn an_offer_of_another_part_is_not_found() {
         let mut edit = offers.edit_form(&own, &[]);
         edit.action.clone_from(&path);
         remove.action = format!("{path}/remove");
-        for answer in [
-            site.get(&path),
-            site.get(&remove.action),
-            site.submit(&edit),
-            site.submit(&remove),
+        for (path, answer) in [
+            (&path, site.get(&path)),
+            (&remove.action, site.get(&remove.action)),
+            (&path, site.submit(&edit)),
+            (&remove.action, site.submit(&remove)),
         ] {
-            assert_eq!(answer.status, 404, "{id}");
-            assert_eq!(answer.texts("h1"), ["Offer not found"]);
+            let page = answer.assert_page(404, path);
+            assert_eq!(page.texts("h1"), ["Offer not found"]);
         }
+    }
+    let nowhere = format!("/parts/{UNKNOWN}/offers");
+    let mut add = offers.new_form(&[]);
+    add.action.clone_from(&nowhere);
+    let new = format!("{nowhere}/new");
+    for (path, answer) in [(&new, site.get(&new)), (&nowhere, site.submit(&add))] {
+        let page = answer.assert_page(404, path);
+        assert_eq!(page.texts("h1"), ["Part not found"]);
     }
     assert_eq!(offers.stored().as_array().unwrap().len(), 1);
     assert_ne!(site.stored(&stranger)["offers"], Value::Null);
@@ -292,11 +403,15 @@ fn an_offer_is_removed_or_retired_after_a_question() {
         let path = site.page(&edit).attribute("main > .actions a", "href");
         assert_eq!(path, format!("{edit}/remove"));
         let before = offers.stored();
-        let page = Page {
-            confirmation: true,
-            ..Page::new(&path, "")
-        };
-        let page = site.get(&path).assert_page_with(200, page);
+        let page = offers.question(site.get(&path), 200, &offer);
+        assert_eq!(
+            page.texts(".sentence"),
+            [
+                "The offer and its prices are deleted, which cannot be undone. If a stock \
+                 movement or a BOM line refers to the offer, it is kept as retired instead."
+            ]
+        );
+        assert_eq!(page.texts(".button-danger"), ["Remove offer"]);
         assert_eq!(offers.stored(), before);
         assert_eq!(
             page.texts("h1"),
@@ -328,6 +443,12 @@ fn an_offer_is_removed_or_retired_after_a_question() {
         ["This offer is retired. Saving makes it active again."]
     );
     assert!(page.texts("main a").contains(&"Remove offer".to_owned()));
+    let remove = offers.url(&format!("/offers/{offer}/remove"));
+    let question = offers.question(site.get(&remove), 200, offer);
+    assert_eq!(
+        question.texts("h1"),
+        ["Remove the offer “Example Parts, retired”?"]
+    );
     site.submit(&page.form(FORM))
         .assert_leads_to(&offers.saved());
     assert_eq!(offers.stored()[0]["retired"], false);
@@ -335,11 +456,114 @@ fn an_offer_is_removed_or_retired_after_a_question() {
 }
 
 #[test]
+fn a_removal_that_fails_asks_again() {
+    let offers = Offers::new();
+    let site = &offers.site;
+    let (first, second) = (
+        offers.add(json!({"sku": "C1"})),
+        offers.add(json!({"sku": "C2"})),
+    );
+    let form = offers.remove_form(&first);
+    let key = form.get("idempotency_key").to_owned();
+    let old = form.with(&[("csrf", "old")]);
+    let page = offers.question(site.submit(&old), 403, &first);
+    assert!(page.alert().contains("Submit it again."));
+    assert_eq!(offers.stored().as_array().unwrap().len(), 2);
+    let again = page.form("main form");
+    assert_eq!(again.get("idempotency_key"), key);
+    let removed = offers.url("?notice=removed");
+    site.submit(&again).assert_leads_to(&removed);
+
+    let other = offers.remove_form(&second);
+    let other = other.with(&[("idempotency_key", &key)]);
+    let page = offers.question(site.submit(&other), 409, &second);
+    let says = "this form was already saved with other values.";
+    assert!(page.alert().contains(says));
+    assert_eq!(page.attribute(".alert a", "href"), offers.url(""));
+    assert_eq!(page.form("main form").get("idempotency_key"), key);
+    assert_eq!(offers.stored().as_array().unwrap().len(), 1);
+    site.assert_consistent();
+}
+
+#[test]
+fn a_part_with_too_many_offers_says_so() {
+    let offers = Offers::new();
+    let site = &offers.site;
+    let form = offers.new_form(&[("sku", "one more")]);
+    let offer =
+        |sku: i32| json!({"supplier": "Example Parts", "currency": "USD", "sku": sku.to_string()});
+    let all: Vec<_> = (0..100).map(offer).collect();
+    let full = site.add_part(json!({"name": "full", "offers": all}));
+    let action = format!("/parts/{full}/offers");
+    let form = Filled { action, ..form };
+    let page = site.submit(&form).assert_page(422, &form.action);
+    assert_eq!(page.invalid(), [""; 0]);
+    assert!(page.alert().contains("at most 100"), "{}", page.alert());
+    assert_eq!(page.form(FORM).get("sku"), "one more");
+    site.assert_consistent();
+}
+
+/// Takes as long as a write waits for another one: 30 seconds.
+#[test]
+fn a_busy_store_gives_the_forms_back() {
+    let offers = Offers::new();
+    let offer = offers.add(json!({"notes": "old"}));
+    let changes = [("sku", "C1"), ("notes", "kept")];
+    let (add, edit) = (
+        offers.new_form(&changes),
+        offers.edit_form(&offer, &changes),
+    );
+    let remove = offers.remove_form(&offer);
+    let before = offers.stored();
+    let answers = while_busy(&offers.site, || {
+        offers.submit_together(&[&add, &edit, &remove])
+    });
+    let [added, edited, removed]: [Answer; 3] = answers.try_into().unwrap();
+    let pages = [
+        (added.assert_page(503, &add.action), FORM, &add),
+        (edited.assert_page(503, &edit.action), FORM, &edit),
+        (offers.question(removed, 503, &offer), "main form", &remove),
+    ];
+    for (page, selector, sent) in &pages {
+        let says = "the inventory is busy and nothing was saved. Submit the form again.";
+        assert!(page.alert().contains(says));
+        let again = page.form(selector);
+        for (name, value) in &sent.fields {
+            assert_eq!(again.get(name), value, "{name}");
+        }
+    }
+    assert_eq!(offers.stored(), before);
+    offers.site.assert_consistent();
+}
+
+#[test]
+fn racing_forms_save_one_offer() {
+    let offers = Offers::new();
+    // The same form three times, and another one for the same listing.
+    let (one, other) = (
+        offers.new_form(&[("sku", "C1")]),
+        offers.new_form(&[("sku", "C1")]),
+    );
+    for answer in offers.submit_together(&[&one, &one, &one, &other]) {
+        answer.assert_leads_to(&offers.saved());
+    }
+    let stored = offers.stored();
+    assert_eq!(stored.as_array().unwrap().len(), 1);
+    let remove = offers.remove_form(stored[0]["id"].as_str().unwrap());
+    for answer in offers.submit_together(&[&remove, &remove]) {
+        answer.assert_leads_to(&offers.url("?notice=removed"));
+    }
+    assert_eq!(offers.stored(), Value::Null);
+    offers.site.assert_consistent();
+}
+
+#[test]
 fn the_offers_of_an_archived_part_are_only_shown() {
     let offers = Offers::new();
     let site = &offers.site;
-    let prices = json!([{"min_qty": 1, "pack_price": "0.5"}]);
-    let more = json!({"sku": "C1", "prices": prices, "notes": "Reel.",
+    let prices =
+        json!([{"min_qty": 1, "pack_price": "0.5"}, {"min_qty": 20, "pack_price": "0.21"}]);
+    let more = json!({"sku": "C1", "pack_qty": 10, "prices": prices, "notes": "Reel.",
         "checked_at": "2026-12-24T10:00:00.000Z"});
     let offer = offers.add(more);
     let add = offers.new_form(&[]);
@@ -376,7 +600,19 @@ fn the_offers_of_an_archived_part_are_only_shown() {
             "Last checked"
         ]
     );
-    assert_eq!(page.texts("dd")[5], "1: 0.5");
+    assert_eq!(
+        page.texts("dd"),
+        [
+            "Example Parts",
+            "C1",
+            "USD",
+            "10\u{a0}pcs",
+            "1\u{a0}pcs",
+            "1\u{a0}pcs: 0.5\u{a0}USD\n20\u{a0}pcs: 0.21\u{a0}USD",
+            "Reel.",
+            "2026-12-24"
+        ]
+    );
     let new = offers.url("/offers/new");
     for (path, answer) in [
         (&new, site.get(&new)),
@@ -428,7 +664,8 @@ fn recorded_text_is_escaped() {
         ..hostile(&remove)
     };
     site.get(&remove).assert_page_with(200, page);
-    assert_eq!(site.get(&offers.url("/offers")).status, 405);
+    let list = offers.url("/offers");
+    site.get(&list).assert_page(405, &list);
     site.output("part_archive", &json!({"part_id": offers.part}));
     let page = Page {
         archived: true,

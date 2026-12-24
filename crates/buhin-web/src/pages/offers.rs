@@ -12,15 +12,19 @@ use buhin_core::{Error, validate};
 
 use super::parts::{Fields, Page, Question, confirm, explain, href, load, parents, refusal};
 use crate::app::App;
-use crate::format::{entries, offer_text, parse_date, parse_money, parse_quantity};
+use crate::format::{
+    entries, money, parse_date, parse_money, parse_quantity, quantity, supplier_text,
+};
 use crate::page::{Failure, Notice, PageRequest, Values, get, post, redirect};
 use crate::problem::{ControlPlace, FormPlace, LineNumbers, Problem};
 use crate::ui::alert::{Alert, alert};
 use crate::ui::button::{Variant, actions, button, link_button};
+use crate::ui::code::code;
 use crate::ui::controls::Control;
 use crate::ui::description_list::description_list;
 use crate::ui::form::{Form, Prefix, Submit, form};
 use crate::ui::sentence::sentence;
+use crate::ui::time::date;
 use crate::ui::{join, recorded_text};
 
 const EDIT: &str = "Edit offer";
@@ -105,26 +109,36 @@ fn show_new(request: &PageRequest) -> Result<Response, Failure> {
 
 fn show_edit(request: &PageRequest) -> Result<Response, Failure> {
     let (part, offer) = load_offer(request)?;
-    let values = shown(&offer);
     match part.archived {
-        true => Ok(view(&part, &values)),
-        false => render(request, &part, Some(&offer), &values, None),
+        true => Ok(view(&part, &offer)),
+        false => render(request, &part, Some(&offer), &shown(&offer), None),
     }
 }
 
 /// The offer of an archived part.
-fn view(part: &Part, values: &Values) -> Response {
-    let items: Vec<_> = CONTROLS
-        .iter()
-        .filter_map(|control| {
-            let value = values.optional(control.name)?;
-            let value = match control.name {
-                "prices" | "notes" => recorded_text::block(value),
-                _ => recorded_text::line(value),
-            };
-            Some((join(&[&control.label]), value))
-        })
-        .collect();
+fn view(part: &Part, offer: &Offer) -> Response {
+    let in_units = |number| quantity(number, &part.stock_unit);
+    let block = |text: &str| (!text.is_empty()).then(|| recorded_text::block(text));
+    let prices = offer.prices.iter().map(|price| {
+        let pack_price = money(price.pack_price, &offer.currency);
+        format!("{}: {pack_price}", in_units(price.min_qty))
+    });
+    let prices: Vec<_> = prices.collect();
+    // In the order of the controls.
+    let values = [
+        Some(recorded_text::line(&offer.supplier)),
+        offer.sku.as_deref().map(code),
+        offer.url.as_deref().map(recorded_text::line),
+        Some(join(&[&offer.currency.as_str()])),
+        Some(join(&[&in_units(offer.pack_qty)])),
+        Some(join(&[&in_units(offer.moq)])),
+        block(&prices.join("\n")),
+        block(&offer.notes),
+        offer.checked_at.map(date),
+    ];
+    let items = CONTROLS.iter().zip(values);
+    let items = items.filter_map(|(control, value)| Some((join(&[&control.label]), value?)));
+    let items: Vec<_> = items.collect();
     let title = join(&[&"This part is archived. Restore it to change it."]);
     Page {
         title: "Offer",
@@ -363,7 +377,7 @@ fn remove_page(request: &PageRequest, failure: Option<&Failure>) -> Result<Respo
     ));
     let question = Question {
         before: "Remove the offer ",
-        name: &offer_text(&offer),
+        name: &supplier_text(&offer.supplier, offer.sku.as_deref(), offer.url.as_deref()),
         after: "?",
         sentence: "The offer and its prices are deleted, which cannot be undone. If a stock \
                    movement or a BOM line refers to the offer, it is kept as retired instead.",

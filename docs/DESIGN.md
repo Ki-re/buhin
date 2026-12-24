@@ -1652,6 +1652,9 @@ the record itself:
   are "Error: enter a supplier." and "Error: enter a currency code, for example USD."
 - **Hints of the offer form.** Price breaks: "One per line: smallest quantity and price of
   a pack, for example “100: 0.21”." Last checked: "For example 2026-12-24."
+- **Offer of an archived part.** The description list has the labels of the form, without the
+  fields that are empty. Quantities have the stock unit and prices the currency
+  (section 6.2): "100 pcs: 0.21 USD".
 - **Last checked** becomes `checked_at` at midnight UTC of that day
   (`2026-12-24T00:00:00.000Z`). When the date is still that of the stored timestamp, the
   stored timestamp is sent, so that saving another field does not change the time. The

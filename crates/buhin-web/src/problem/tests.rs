@@ -308,9 +308,11 @@ fn a_unique_key_links_to_the_record_that_has_it() {
             "Example Parts, C1",
         ),
         (
-            taken(json!({ "id": "o1", "supplier": "Example Parts" })),
+            taken(
+                json!({ "id": "o1", "supplier": "Example Parts", "url": "https://example.com/1" }),
+            ),
             &offer,
-            "Example Parts",
+            "Example Parts, example.com/1",
         ),
     ] {
         let problem = problem(PART_PAGE, existing, &FORM);
