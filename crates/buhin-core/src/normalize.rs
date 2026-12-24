@@ -125,6 +125,10 @@ pub fn safe_filename(text: &str) -> String {
         name = format!("{stem}{extension}")
             .trim_end_matches([' ', '.'])
             .to_owned();
+        // What is left of a name padded with spaces can be a device name.
+        if is_device_name(&name) {
+            name.insert(0, '_');
+        }
     }
     if name.is_empty() {
         name.push_str("file");
@@ -371,6 +375,15 @@ mod tests {
         let name = safe_filename(&format!("{} .{}", "a".repeat(118), "b".repeat(40)));
         assert_eq!(name, "a".repeat(118));
 
+        // The cut can leave a device name behind.
+        let gap = " ".repeat(130);
+        assert_eq!(safe_filename(&format!("con{gap}x")), "_con");
+        let long_extension = "b".repeat(40);
+        assert_eq!(
+            safe_filename(&format!("com1{gap}.{long_extension}")),
+            "_com1"
+        );
+
         assert_eq!(safe_filename(&"a".repeat(120)).len(), 120);
         assert_eq!(
             safe_filename(&format!("con.{}", "b".repeat(116))).len(),
@@ -390,6 +403,7 @@ mod tests {
             ])
             .prop_map(String::from),
             1 => "[a-z]{30,130}",
+            1 => "[ .]{100,130}",
         ];
         prop::collection::vec(piece, 0..24).prop_map(|pieces| pieces.concat())
     }
