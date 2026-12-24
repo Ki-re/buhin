@@ -1,0 +1,492 @@
+//! Static files, uploads and downloads.
+#![cfg(test)]
+
+mod support;
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request};
+use buhin_core::Error;
+use buhin_core::home::Home;
+use buhin_web::page::{Notice, get, html, redirect};
+use buhin_web::problem::{Answer as Shown, ControlPlace, FormPlace, answer};
+use buhin_web::temp::TempFile;
+use buhin_web::ui::form::Prefix;
+use buhin_web::upload::upload;
+use buhin_web::{App, Config, protect};
+use maud::html as markup;
+use support::http::{Answer, Site, set};
+
+#[test]
+fn static_files_are_checked_on_each_use() {
+    let site = Site::new();
+    for (path, media_type, start) in [
+        ("/static/buhin.css", "text/css; charset=utf-8", ":root"),
+        (
+            "/static/htmx.min.js",
+            "text/javascript; charset=utf-8",
+            "var htmx",
+        ),
+        ("/static/logo.svg", "image/svg+xml", "<svg "),
+    ] {
+        let file = site.get(path);
+        assert_eq!(file.status, 200);
+        assert_eq!(file.header("content-type"), media_type);
+        assert_eq!(file.header("cache-control"), "no-cache");
+        assert!(file.text().contains(start), "{path}");
+        let tag = file.header("etag");
+        let known = |tags: &str| {
+            let mut request = site.request(Method::GET, path);
+            set(&mut request, "if-none-match", tags);
+            site.send(request)
+        };
+        for tags in [tag, &format!("\"other\", {tag}")] {
+            let answer = known(tags);
+            assert_eq!(answer.status, 304);
+            assert_eq!(answer.body, b"");
+            assert_eq!(answer.header("etag"), tag);
+        }
+        assert_eq!(known("\"other\"").status, 200);
+    }
+    let tags = ["/static/buhin.css", "/static/logo.svg"].map(|path| site.get(path));
+    assert_ne!(tags[0].header("etag"), tags[1].header("etag"));
+}
+
+const CAP: u64 = 4 * 1024 * 1024;
+const ACTION: &str = "/parts/0193f1c0-0000-7000-8000-000000000001/attachments";
+
+/// What the page got: path, name, content and the field `notes`.
+type Received = Arc<Mutex<Vec<(PathBuf, String, Vec<u8>, String)>>>;
+
+/// A form with a file. A file with the content `fail` is refused.
+fn upload_pages(received: &Received) -> Router<App> {
+    const CONTROLS: &[ControlPlace<'_>] = &[ControlPlace {
+        path: Some("path"),
+        is_file: true,
+        ..ControlPlace::new(Prefix::File, "file", "File")
+    }];
+    let received = Arc::clone(received);
+    let submit =
+        move |_: &_, values: &buhin_web::page::Values, upload: &buhin_web::upload::Upload| {
+            let content = fs::read(upload.path()).unwrap();
+            let refused = content == b"fail";
+            received.lock().unwrap().push((
+                upload.path().to_owned(),
+                upload.filename().to_owned(),
+                content,
+                values.get("notes").to_owned(),
+            ));
+            if refused {
+                return Err(Error::invalid_input("path", "refused").into());
+            }
+            Ok(redirect("/parts", Notice::Saved)?)
+        };
+    let page = get(|request| {
+        let csrf = request.csrf();
+        Ok(html(
+            200.try_into().unwrap(),
+            markup! { input type="hidden" name="csrf" value=(csrf); },
+        ))
+    });
+    Router::new().route("/parts", page).route(
+        ACTION,
+        upload(CAP, submit, |request, values, failure| {
+            let form = FormPlace {
+                not_done: "the file was not added",
+                controls: CONTROLS,
+                ..FormPlace::default()
+            };
+            let Shown::Form(problem) = answer(request, failure, &form) else {
+                panic!("the form again");
+            };
+            let page = markup! {
+                (problem.alert)
+                p { (values.get("notes")) }
+                @if let Some(error) = problem.error("file") { em { (error) } }
+            };
+            Ok(html(problem.status, page))
+        }),
+    )
+}
+
+/// A part of a form: its name, a file name, and the content.
+type Part<'a> = (&'a str, Option<&'a str>, &'a [u8]);
+
+fn multipart(parts: &[Part<'_>]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (name, filename, content) in parts {
+        write!(
+            body,
+            "--xx\r\nContent-Disposition: form-data; name=\"{name}\""
+        )
+        .unwrap();
+        if let Some(filename) = filename {
+            write!(body, "; filename=\"{filename}\"").unwrap();
+        }
+        body.extend_from_slice(b"\r\n\r\n");
+        body.extend_from_slice(content);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(b"--xx--\r\n");
+    body
+}
+
+struct Uploads {
+    site: Site,
+    received: Received,
+    csrf: String,
+}
+
+impl Uploads {
+    fn new() -> Self {
+        let received = Received::default();
+        let site = Site::with(upload_pages(&received));
+        let csrf = site.get("/parts").hidden("csrf");
+        Self {
+            site,
+            received,
+            csrf,
+        }
+    }
+
+    fn request(&self, body: Vec<u8>) -> Request<Body> {
+        let mut request = self.site.request(Method::POST, ACTION);
+        set(
+            &mut request,
+            "content-type",
+            "multipart/form-data; boundary=xx",
+        );
+        *request.body_mut() = Body::from(body);
+        request
+    }
+
+    #[track_caller]
+    fn send(&self, parts: &[Part<'_>]) -> Answer {
+        let answer = self.site.send(self.request(multipart(parts)));
+        assert_eq!(temp_files(self.site.home()), [] as [PathBuf; 0]);
+        answer
+    }
+
+    fn csrf(&self) -> Part<'_> {
+        ("csrf", None, self.csrf.as_bytes())
+    }
+
+    fn received(&self) -> usize {
+        self.received.lock().unwrap().len()
+    }
+}
+
+fn temp_files(home: &Home) -> Vec<PathBuf> {
+    let entries = fs::read_dir(home.tmp()).unwrap();
+    entries.map(|entry| entry.unwrap().path()).collect()
+}
+
+#[test]
+fn a_file_exists_while_its_page_works_on_it() {
+    let uploads = Uploads::new();
+    // More than the limit that axum has when nobody sets one.
+    let content = vec![7; 3 * 1024 * 1024];
+    let answer = uploads.send(&[
+        uploads.csrf(),
+        ("notes", None, b"a\r\nb"),
+        ("file", Some("reel.png"), &content),
+    ]);
+    assert_eq!(answer.status, 303);
+    let received = uploads.received.lock().unwrap();
+    let (path, filename, found, notes) = &received[0];
+    assert_eq!(path.parent().unwrap(), uploads.site.home().tmp());
+    let name = path.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("upload-"), "{name}");
+    assert_eq!(filename, "reel.png");
+    assert!(*found == content);
+    assert_eq!(notes, "a\nb");
+}
+
+#[test]
+fn a_file_is_removed_after_an_error() {
+    let uploads = Uploads::new();
+    let answer = uploads.send(&[
+        uploads.csrf(),
+        ("notes", None, b"kept"),
+        ("file", Some("x"), b"fail"),
+    ]);
+    assert_eq!(answer.status, 422);
+    assert_eq!(answer.texts("em"), ["refused."]);
+    assert_eq!(answer.texts("p:not([class])"), ["kept"]);
+    assert_eq!(uploads.received(), 1);
+}
+
+#[test]
+fn a_file_over_the_limit_is_refused_and_leaves_nothing() {
+    let uploads = Uploads::new();
+    let limit = usize::try_from(CAP).unwrap();
+    let fits = vec![0; limit];
+    let answer = uploads.send(&[uploads.csrf(), ("file", Some("x"), &fits)]);
+    assert_eq!(answer.status, 303);
+    for size in [limit + 1, 3 * limit] {
+        let content = vec![0; size];
+        let answer = uploads.send(&[
+            uploads.csrf(),
+            ("notes", None, b"kept"),
+            ("file", Some("x"), &content),
+        ]);
+        assert_eq!(answer.status, 413);
+        assert_eq!(answer.texts("p:not([class])"), ["kept"]);
+        let error = "the file is larger than 4 MiB. Choose a smaller file.";
+        assert_eq!(answer.texts("em"), [error]);
+        let title = answer.texts(".alert-title").concat();
+        assert!(title.ends_with("Choose the file again."), "{title}");
+    }
+    let text = vec![b'x'; 8 * 1024 * 1024 + 1];
+    let answer = uploads.send(&[uploads.csrf(), ("notes", None, &text)]);
+    assert_eq!(answer.status, 413);
+    assert_eq!(uploads.received(), 1);
+}
+
+#[test]
+fn a_hostile_file_name_is_only_a_name() {
+    let uploads = Uploads::new();
+    for (sent, safe) in [
+        ("../../../evil.txt", "evil.txt"),
+        ("C:\\\\Windows\\\\evil.txt", "evil.txt"),
+        ("CON", "_CON"),
+        ("a<b>:|?*.png", "a_b_____.png"),
+        ("...", "file"),
+        ("ñ.png", "ñ.png"),
+    ] {
+        let answer = uploads.send(&[uploads.csrf(), ("file", Some(sent), b"x")]);
+        assert_eq!(answer.status, 303, "{sent}");
+        let received = uploads.received.lock().unwrap();
+        let (path, filename, ..) = received.last().unwrap();
+        assert_eq!(filename, safe);
+        assert_eq!(path.parent().unwrap(), uploads.site.home().tmp());
+    }
+}
+
+#[test]
+fn a_file_needs_the_token_before_it() {
+    let uploads = Uploads::new();
+    let file = ("file", Some("x"), &b"x"[..]);
+    for parts in [
+        &[file][..],
+        &[file, uploads.csrf()],
+        &[("csrf", None, b"wrong"), file],
+        &[("csrf", None, b"wrong")],
+    ] {
+        let answer = uploads.send(parts);
+        assert_eq!(answer.status, 403);
+        let title = answer.texts(".alert-title").concat();
+        assert!(title.ends_with("Submit it again. Choose the file again."));
+    }
+    assert_eq!(uploads.received(), 0);
+}
+
+#[test]
+fn a_form_has_one_file() {
+    let uploads = Uploads::new();
+    for parts in [
+        &[uploads.csrf()][..],
+        &[uploads.csrf(), ("file", Some(""), b"")],
+    ] {
+        let answer = uploads.send(parts);
+        assert_eq!(answer.status, 422);
+        assert_eq!(answer.texts("em"), ["choose a file."]);
+    }
+    let file = ("file", Some("x"), &b"x"[..]);
+    assert_eq!(uploads.send(&[uploads.csrf(), file, file]).status, 400);
+    assert_eq!(uploads.received(), 0);
+}
+
+#[test]
+fn a_body_that_is_no_form_is_refused() {
+    let uploads = Uploads::new();
+    let status = |media_type: &str, body: &[u8]| {
+        let mut request = uploads.request(body.to_vec());
+        set(&mut request, "content-type", media_type);
+        uploads.site.send(request).status
+    };
+    let form = "multipart/form-data; boundary=xx";
+    assert_eq!(status("application/x-www-form-urlencoded", b"a=b"), 415);
+    assert_eq!(status("multipart/form-data", b"--xx--"), 415);
+    assert_eq!(status(form, b"nothing"), 400);
+    let whole = multipart(&[uploads.csrf(), ("file", Some("x"), b"x")]);
+    assert_eq!(status(form, &whole[..whole.len() - 12]), 400);
+    assert_eq!(temp_files(uploads.site.home()), [] as [PathBuf; 0]);
+    assert_eq!(uploads.received(), 0);
+}
+
+/// Waits for something that another thread does.
+#[track_caller]
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_connection_that_drops_leaves_no_file() {
+    let home = buhin_core::testkit::TestHome::new();
+    home.open();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let received = Received::default();
+    let listen = tokio::net::TcpListener::bind("127.0.0.1:0");
+    let listener = runtime.block_on(listen).unwrap();
+    let bound = listener.local_addr().unwrap();
+    let config = Config {
+        home: home.home().clone(),
+        bind: bound,
+        public_origin: None,
+        token: None,
+    };
+    let app = App::new(&config, bound).unwrap();
+    let router = protect(upload_pages(&received), app);
+    // It ends with the process.
+    std::thread::spawn(move || runtime.block_on(async { axum::serve(listener, router).await }));
+
+    let mut page = TcpStream::connect(bound).unwrap();
+    write!(
+        page,
+        "GET /parts HTTP/1.1\r\nHost: {bound}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut text = String::new();
+    page.read_to_string(&mut text).unwrap();
+    let csrf = text.split("value=\"").nth(1).unwrap();
+    let csrf = csrf.split('"').next().unwrap();
+
+    let form = [
+        ("csrf", None, csrf.as_bytes()),
+        ("file", Some("x"), &[0; 200_000][..]),
+    ];
+    let body = multipart(&form);
+    let mut connection = TcpStream::connect(bound).unwrap();
+    write!(
+        connection,
+        "POST {ACTION} HTTP/1.1\r\nHost: {bound}\r\nContent-Length: {}\r\n\
+         Content-Type: multipart/form-data; boundary=xx\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
+    connection.write_all(&body[..body.len() / 2]).unwrap();
+    wait_until("the upload starts", || temp_files(home.home()).len() == 1);
+    drop(connection);
+    wait_until("the file is removed", || temp_files(home.home()).is_empty());
+    assert!(received.lock().unwrap().is_empty());
+}
+
+/// A site that sends this content as a file.
+fn download_site(content: Vec<u8>, filename: &'static str, media_type: &'static str) -> Site {
+    Site::with(Router::new().route(
+        "/sharing/export",
+        get(move |request| {
+            let temp = TempFile::new(request.home())?;
+            fs::write(temp.path(), &content).unwrap();
+            Ok(buhin_web::download::download_file(
+                temp, filename, media_type,
+            )?)
+        }),
+    ))
+}
+
+#[test]
+fn a_download_is_the_file_and_never_a_page() {
+    // Not a multiple of the size of a piece.
+    let content: Vec<u8> = (0..300_001_u32).map(|n| (n % 251) as u8).collect();
+    let site = download_site(content.clone(), "../Größe.svg", "image/svg+xml");
+    let answer = site.get("/sharing/export");
+    assert_eq!(answer.status, 200);
+    assert!(answer.body == content);
+    assert_eq!(answer.header("content-length"), "300001");
+    assert_eq!(answer.header("content-type"), "application/octet-stream");
+    assert_eq!(
+        answer.header("content-disposition"),
+        "attachment; filename=\"Gr__e.svg\"; filename*=UTF-8''Gr%C3%B6%C3%9Fe.svg"
+    );
+    assert_eq!(
+        answer.header("content-security-policy"),
+        "sandbox; default-src 'none'"
+    );
+    assert_eq!(answer.header("x-content-type-options"), "nosniff");
+    assert_eq!(answer.header("referrer-policy"), "same-origin");
+    // The file is closed and removed after the last piece was taken.
+    wait_until("the file is removed", || {
+        site.runtime.block_on(tokio::task::yield_now());
+        temp_files(site.home()).is_empty()
+    });
+}
+
+#[test]
+fn only_pictures_keep_their_type() {
+    for (media_type, sent) in [
+        ("image/png", "image/png"),
+        ("image/jpeg", "image/jpeg"),
+        ("image/gif", "image/gif"),
+        ("image/webp", "image/webp"),
+        ("image/svg+xml", "application/octet-stream"),
+        ("text/html", "application/octet-stream"),
+        ("image/png; x=\r\ny", "application/octet-stream"),
+        ("", "application/octet-stream"),
+    ] {
+        let answer = download_site(Vec::new(), "x", media_type).get("/sharing/export");
+        assert_eq!(answer.header("content-type"), sent);
+        assert_eq!(answer.body, b"");
+    }
+}
+
+#[test]
+fn a_download_that_nobody_reads_is_removed() {
+    let site = download_site(vec![0; 1_000_000], "x", "");
+    let request = site.request(Method::GET, "/sharing/export");
+    let router = site.router.clone();
+    let response = site
+        .runtime
+        .block_on(tower::ServiceExt::oneshot(router, request))
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(temp_files(site.home()).len(), 1);
+    drop(response);
+    wait_until("the file is removed", || {
+        site.runtime.block_on(tokio::task::yield_now());
+        temp_files(site.home()).is_empty()
+    });
+}
+
+#[test]
+fn a_file_that_is_missing_is_an_error() {
+    let site = Site::with(Router::new().route(
+        "/sharing/export",
+        get(|request| {
+            let temp = TempFile::new(request.home())?;
+            Ok(buhin_web::download::download_file(temp, "x", "")?)
+        }),
+    ));
+    assert_eq!(site.get("/sharing/export").status, 500);
+}
+
+#[test]
+fn text_in_memory_can_be_downloaded() {
+    let site = Site::with(Router::new().route(
+        "/projects/{slug}/bom/export",
+        get(|_| {
+            Ok(buhin_web::download::download(
+                "a,b\n", "bom.csv", "text/csv",
+            )?)
+        }),
+    ));
+    let answer = site.get("/projects/lamp/bom/export");
+    assert_eq!(answer.body, b"a,b\n");
+    assert_eq!(answer.header("content-type"), "application/octet-stream");
+}

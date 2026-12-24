@@ -1,0 +1,144 @@
+//! The server process.
+
+use std::future::Future;
+use std::time::Duration;
+
+use buhin_core::{Buhin, Error, Result};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tokio::time::timeout;
+
+use crate::app::{App, Config, router};
+use crate::temp;
+
+/// How long requests may take to finish after the end was asked for.
+const GRACE: Duration = Duration::from_secs(10);
+
+/// Serves the web view and the HTTP API until Ctrl-C. The address, and the token when this call
+/// generated it, are printed to standard error.
+pub fn serve(config: &Config) -> Result<()> {
+    let print = |app: &App| {
+        eprintln!("Buhin is at {}", app.address());
+        if let (Some(token), None) = (app.token(), &config.token) {
+            eprintln!("Access token: {token}");
+        }
+        eprintln!("Press Ctrl-C to stop.");
+    };
+    serve_until(config, print, async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            // Without the signal, only the end of the process stops the server.
+            std::future::pending::<()>().await;
+        }
+    })
+}
+
+/// Calls `ready` when requests are accepted, and returns after `shutdown`.
+fn serve_until(
+    config: &Config,
+    ready: impl FnOnce(&App),
+    shutdown: impl Future<Output = ()>,
+) -> Result<()> {
+    // An unusable store is reported now and not by every request.
+    Buhin::open(&config.home)?;
+    temp::sweep_stale(&config.home);
+    // The store is synchronous, so the work is done by the pool for blocking calls.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| Error::io(format!("cannot start the server: {error}")))?;
+    let result = runtime.block_on(async {
+        let cannot_bind = |error| {
+            Error::io(format!("cannot listen on {}: {error}", config.bind))
+                .with_hint("Choose another address, or stop the program that uses this one.")
+        };
+        let listener = TcpListener::bind(config.bind).await.map_err(cannot_bind)?;
+        let bound = listener.local_addr().map_err(cannot_bind)?;
+        let app = App::new(config, bound)?;
+        ready(&app);
+        let (stop, stopped) = oneshot::channel::<()>();
+        let server = axum::serve(listener, router(app)).with_graceful_shutdown(async {
+            // An error means that `stop` was dropped, which is the signal.
+            let _ = stopped.await;
+        });
+        let server = tokio::spawn(server.into_future());
+        shutdown.await;
+        drop(stop);
+        // A connection that stays open does not keep the process alive.
+        let _ = timeout(GRACE, server).await;
+        Ok(())
+    });
+    runtime.shutdown_timeout(GRACE);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Instant;
+
+    use buhin_core::ErrorCode;
+    use buhin_core::testkit::TestHome;
+
+    use super::*;
+
+    fn config(home: &TestHome, bind: SocketAddr) -> Config {
+        Config {
+            home: home.home().clone(),
+            bind,
+            public_origin: None,
+            token: None,
+        }
+    }
+
+    #[test]
+    fn answers_a_socket_and_stops_when_told() {
+        let home = TestHome::new();
+        let config = config(&home, "127.0.0.1:0".parse().unwrap());
+        let (tell_address, address) = mpsc::channel();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let server = thread::spawn(move || {
+            let ready = |app: &App| tell_address.send(app.address()).unwrap();
+            serve_until(&config, ready, async { stopped.await.unwrap() })
+        });
+        let address = address.recv().unwrap();
+        let host = address.strip_prefix("http://").unwrap();
+        let mut connection = TcpStream::connect(host).unwrap();
+        let body = r#"{"name":"Lamp"}"#;
+        write!(
+            connection,
+            "POST /api/v1/ops/project_create HTTP/1.1\r\nHost: {host}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut start = [0; 17];
+        connection.read_exact(&mut start).unwrap();
+        assert_eq!(&start, b"HTTP/1.1 200 OK\r\n");
+        // The connection is still open.
+        let before = Instant::now();
+        stop.send(()).unwrap();
+        server.join().unwrap().unwrap();
+        assert!(before.elapsed() < GRACE);
+        assert!(TcpStream::connect(host).is_err());
+        buhin_core::testkit::assert_store_consistent(home.home());
+    }
+
+    #[test]
+    fn reports_what_keeps_it_from_starting() {
+        let home = TestHome::new();
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = config(&home, taken.local_addr().unwrap());
+        let start = |config: &Config| {
+            let ready = |_: &App| panic!("it must not start");
+            serve_until(config, ready, async {}).unwrap_err()
+        };
+        let error = start(&config);
+        assert_eq!(error.code(), ErrorCode::Io);
+        assert!(error.hint().is_some());
+        std::fs::write(home.home().database(), "This is not a database.").unwrap();
+        assert_eq!(start(&config).code(), ErrorCode::Store);
+    }
+}
