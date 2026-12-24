@@ -462,7 +462,8 @@ fn a_stale_revision_changes_nothing() {
     let id = json!(add_part(&buhin, "a", 0));
     let input = |revision: i64, patch: Value| json!({"part_id": id, "expected_revision": revision, "patch": patch});
     call(&buhin, "part_update", input(1, json!({"name": "b"}))).unwrap();
-    for patch in [json!({"name": "c"}), json!({})] {
+    // The revision is looked at before the values.
+    for patch in [json!({"name": "c"}), json!({}), json!({"name": ""})] {
         let error = fails(&buhin, "part_update", input(1, patch), "revision_conflict");
         assert_eq!(error.details()["expected"], 1);
         assert_eq!(error.details()["actual"], 2);
@@ -520,6 +521,38 @@ fn a_similar_part_does_not_stop_an_edit() {
     let id = json!(add_part(&buhin, "b", 0));
     let patch = json!({"name": "a", "manufacturer": "Other", "mpn": "X1"});
     assert_eq!(update(&buhin, &id, patch)["part"]["revision"], 2);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn a_new_name_is_the_one_that_counts_as_similar() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let id = json!(add_part(&buhin, "before", 0));
+    let category = get(&buhin, &id)["category"].take();
+    update(&buhin, &id, json!({"name": "After"}));
+    let input = |name: &str| json!({"name": name, "category": category});
+    let error = fails(&buhin, "part_create", input("after"), "possible_duplicate");
+    let candidates = error.details()["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0]["id"], id);
+    call(&buhin, "part_create", input("before")).unwrap();
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn a_new_manufacturer_is_the_one_that_stays_unique() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let input = |name: &str, manufacturer: &str, mpn: &str| json!({"name": name, "category": "ic", "manufacturer": manufacturer, "mpn": mpn});
+    let id = create(&buhin, input("a", "Old", "X1"))["id"].take();
+    update(&buhin, &id, json!({"manufacturer": "New"}));
+    let mut taken = input("b", "new", "x1");
+    taken["allow_duplicate"] = json!(true);
+    let error = fails(&buhin, "part_create", taken, "conflict");
+    assert_eq!(error.details()["reason"], "unique_key");
+    assert_eq!(error.details()["existing"]["id"], id);
+    create(&buhin, input("c", "old", "x1"));
     assert_store_consistent(home.home());
 }
 
