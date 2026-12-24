@@ -471,6 +471,7 @@ fn assert_no_marker<T>(result: &Result<Package<T>>) {
         Err(error) => {
             assert_eq!(error.code(), ErrorCode::PackageInvalid);
             assert!(!has_marker(&json!(error).to_string()), "{error:?}");
+            assert!(error.message().len() < 400, "{error}");
         }
     }
 }
@@ -604,6 +605,22 @@ fn a_damaged_file_is_not_quoted() {
     let error = open(package_of(&not_text)).unwrap_err();
     assert_invalid(&error, "");
     assert_eq!(error.message(), "manifest.json is not UTF-8 text");
+
+    // What the archive crate says about a damaged directory and a damaged manifest.
+    let valid = package_of(sample().to_string().as_bytes());
+    let mut directory = valid.clone();
+    let second = directory.windows(4).rposition(|w| w == b"PK\x01\x02");
+    directory[second.unwrap()] = 0;
+    let mut compressed = valid;
+    patch(&mut compressed, "manifest.json", 30 + 13, 38, &[0xff, 0xff]);
+    for (bytes, message) in [
+        (directory, "the file is not a readable ZIP archive"),
+        (compressed, "`manifest.json` cannot be read"),
+    ] {
+        let error = open(bytes).unwrap_err();
+        assert_invalid(&error, "");
+        assert_eq!(error.message(), message);
+    }
 
     let other = "x".repeat(MARKER.len());
     let mut repeated = zip_entries([(MARKER, &b""[..]), (&other, b"")]);
