@@ -13,19 +13,33 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 text_enum! {
     /// The stable error codes.
     ErrorCode {
+        /// The input breaks a rule.
         InvalidInput = "invalid_input",
+        /// There is no such operation in this interface.
         UnknownOp = "unknown_op",
+        /// The operation requires a key and got none.
         IdempotencyKeyRequired = "idempotency_key_required",
+        /// Nothing has the given id.
         NotFound = "not_found",
+        /// The request conflicts with the current state.
         Conflict = "conflict",
+        /// An existing part looks like the new one.
         PossibleDuplicate = "possible_duplicate",
+        /// The record changed since it was read.
         RevisionConflict = "revision_conflict",
+        /// The key was used with a different input.
         IdempotencyConflict = "idempotency_conflict",
+        /// There is less stock than requested.
         InsufficientStock = "insufficient_stock",
+        /// The store was locked for too long.
         Busy = "busy",
+        /// The `.buhin` file is malformed or oversized.
         PackageInvalid = "package_invalid",
+        /// A path given by the caller could not be read or written.
         Io = "io",
+        /// The store cannot be used.
         Store = "store",
+        /// A bug.
         Internal = "internal",
     }
 }
@@ -55,9 +69,13 @@ impl ErrorCode {
 text_enum! {
     /// Why a request conflicts with the current state (`details.reason`).
     ConflictReason {
+        /// Another record has this unique key.
         UniqueKey = "unique_key",
+        /// The part or project is archived.
         Archived = "archived",
+        /// The project would return more than it used.
         ReturnExceedsUse = "return_exceeds_use",
+        /// The destination file exists.
         FileExists = "file_exists",
     }
 }
@@ -65,9 +83,13 @@ text_enum! {
 text_enum! {
     /// Why the store cannot be used (`details.reason`).
     StoreReason {
+        /// The database belongs to another program.
         NotABuhinStore = "not_a_buhin_store",
+        /// A newer version of Buhin created the store.
         TooNew = "too_new",
+        /// A newer version of Buhin upgraded the store while it was open.
         Upgraded = "upgraded",
+        /// The stored data is damaged.
         Corrupt = "corrupt",
     }
 }

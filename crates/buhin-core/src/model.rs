@@ -17,39 +17,61 @@ use crate::time::Timestamp;
 /// A component with everything known about it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Part {
+    /// The part.
     pub id: PartId,
+    /// What the part is called.
     pub name: String,
+    /// A category of the catalog.
     pub category: String,
+    /// What the part is.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// Who makes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manufacturer: Option<String>,
+    /// Manufacturer part number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mpn: Option<String>,
+    /// Case or package such as `0805`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
+    /// The unit stock is counted in.
     pub stock_unit: String,
+    /// Where it is stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+    /// Free labels.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Its size.
     #[serde(default, skip_serializing_if = "Dimensions::is_empty")]
     pub dimensions: Dimensions,
+    /// Values by parameter key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, ParamValue>,
+    /// Free-form data.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub extra: Map<String, Value>,
+    /// Remarks.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
+    /// Stock on hand.
     pub on_hand: i64,
+    /// Goes up with every edit; stock changes leave it alone.
     pub revision: i64,
+    /// Whether the part is archived.
     pub archived: bool,
+    /// When it was added.
     pub created_at: Timestamp,
+    /// When it was last edited.
     pub updated_at: Timestamp,
+    /// What suppliers ask for it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offers: Vec<Offer>,
+    /// Its files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// The stock projects have taken.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allocations: Vec<Allocation>,
 }
@@ -57,30 +79,43 @@ pub struct Part {
 /// What a search result says about a part: enough to choose without a second call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PartSummary {
+    /// The part.
     pub id: PartId,
+    /// What the part is called.
     pub name: String,
+    /// A category of the catalog.
     pub category: String,
+    /// Who makes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manufacturer: Option<String>,
+    /// Manufacturer part number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mpn: Option<String>,
+    /// Case or package such as `0805`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
+    /// The unit stock is counted in.
     pub stock_unit: String,
+    /// Stock on hand.
     pub on_hand: i64,
+    /// Where it is stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+    /// Whether the part is archived.
     pub archived: bool,
+    /// Free labels.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     /// Canonical text by parameter key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
+    /// Its size.
     #[serde(default, skip_serializing_if = "Dimensions::is_empty")]
     pub dimensions: Dimensions,
     /// The lowest unit price in each currency.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub best_prices: Vec<BestPrice>,
+    /// Its files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentRef>,
 }
@@ -88,31 +123,42 @@ pub struct PartSummary {
 /// The lowest unit price of a part in one currency.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BestPrice {
+    /// Derived: rounded half-up.
     pub unit_price: Money,
+    /// The currency of the price.
     pub currency: Currency,
+    /// The name of the supplier who asks it.
     pub supplier: String,
 }
 
 /// An attachment as listed in a part summary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AttachmentRef {
+    /// The attachment.
     pub id: AttachmentId,
+    /// What the file is.
     pub kind: AttachmentKind,
+    /// The name of the file.
     pub filename: String,
 }
 
 /// The stock of a part that a project has drawn and not returned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Allocation {
+    /// The project.
     pub project_id: ProjectId,
+    /// The slug of the project.
     pub slug: String,
+    /// The number of stock units.
     pub quantity: i64,
 }
 
 /// A shop or distributor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Supplier {
+    /// The supplier.
     pub id: SupplierId,
+    /// What the supplier is called.
     pub name: String,
 }
 
@@ -133,6 +179,7 @@ pub struct ParamValue {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Dimensions {
+    /// Along X.
     #[serde(
         default,
         deserialize_with = "optional_measure",
@@ -140,6 +187,7 @@ pub struct Dimensions {
     )]
     #[schemars(range(min = 0))]
     pub length_mm: Option<f64>,
+    /// Along Y.
     #[serde(
         default,
         deserialize_with = "optional_measure",
@@ -147,6 +195,7 @@ pub struct Dimensions {
     )]
     #[schemars(range(min = 0))]
     pub width_mm: Option<f64>,
+    /// Above the board or table.
     #[serde(
         default,
         deserialize_with = "optional_measure",
@@ -154,6 +203,7 @@ pub struct Dimensions {
     )]
     #[schemars(range(min = 0))]
     pub height_mm: Option<f64>,
+    /// For a round part.
     #[serde(
         default,
         deserialize_with = "optional_measure",
@@ -161,6 +211,7 @@ pub struct Dimensions {
     )]
     #[schemars(range(min = 0))]
     pub diameter_mm: Option<f64>,
+    /// Between the centres of neighbouring pins.
     #[serde(
         default,
         deserialize_with = "optional_measure",
@@ -168,8 +219,10 @@ pub struct Dimensions {
     )]
     #[schemars(range(min = 0))]
     pub pin_pitch_mm: Option<f64>,
+    /// The number of pins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_count: Option<u32>,
+    /// Between the centres of two pin rows.
     #[serde(
         default,
         deserialize_with = "optional_measure",
@@ -177,6 +230,7 @@ pub struct Dimensions {
     )]
     #[schemars(range(min = 0))]
     pub row_spacing_mm: Option<f64>,
+    /// Weight in grams.
     #[serde(
         default,
         deserialize_with = "optional_measure",
@@ -184,8 +238,10 @@ pub struct Dimensions {
     )]
     #[schemars(range(min = 0))]
     pub weight_g: Option<f64>,
+    /// The holes to mount it by.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounting_holes: Vec<MountingHole>,
+    /// Remarks on the measurements.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
 }
@@ -201,12 +257,15 @@ impl Dimensions {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MountingHole {
+    /// Centre, from the left edge.
     #[serde(deserialize_with = "measure")]
     #[schemars(range(min = 0))]
     pub x_mm: f64,
+    /// Centre, from the lower edge.
     #[serde(deserialize_with = "measure")]
     #[schemars(range(min = 0))]
     pub y_mm: f64,
+    /// The width of the hole.
     #[serde(deserialize_with = "measure")]
     #[schemars(range(min = 0))]
     pub diameter_mm: f64,
@@ -230,19 +289,29 @@ fn optional_measure<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option
 /// What a supplier asks for a part.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Offer {
+    /// The offer.
     pub id: OfferId,
+    /// The name of the supplier.
     pub supplier: String,
+    /// The supplier's order number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sku: Option<String>,
+    /// The listing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// The currency of the prices.
     pub currency: Currency,
+    /// Stock units in one pack.
     pub pack_qty: i64,
+    /// Minimum order quantity in stock units.
     pub moq: i64,
+    /// Price breaks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prices: Vec<PriceBreak>,
+    /// Remarks.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
+    /// When the price was last checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<Timestamp>,
     /// A retired offer is history: it is not used for costing.
@@ -252,7 +321,9 @@ pub struct Offer {
 /// The price of one pack from a quantity on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PriceBreak {
+    /// The smallest order in stock units that gets this price.
     pub min_qty: i64,
+    /// The price of one pack.
     pub pack_price: Money,
     /// Derived: the pack price divided by the pack quantity, rounded half-up.
     pub unit_price: Money,
@@ -261,12 +332,19 @@ pub struct PriceBreak {
 text_enum! {
     /// What an attachment is.
     AttachmentKind {
+        /// A 3D model such as STEP or STL.
         Model3d = "model3d",
+        /// The source of a model, such as OpenSCAD or CadQuery.
         Source = "source",
+        /// The manufacturer's datasheet.
         Datasheet = "datasheet",
+        /// A picture.
         Image = "image",
+        /// A PCB footprint.
         Footprint = "footprint",
+        /// A schematic symbol.
         Symbol = "symbol",
+        /// Anything else.
         Other = "other",
     }
 }
@@ -274,27 +352,41 @@ text_enum! {
 /// A file attached to a part.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Attachment {
+    /// The attachment.
     pub id: AttachmentId,
+    /// What the file is.
     pub kind: AttachmentKind,
+    /// The name of the file.
     pub filename: String,
+    /// Media type such as `application/pdf`.
     pub media_type: String,
     /// Bytes.
     pub size: u64,
+    /// The SHA-256 of the content in lowercase hexadecimal.
     pub sha256: String,
+    /// Remarks.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
+    /// When it was attached.
     pub created_at: Timestamp,
 }
 
 text_enum! {
     /// Why the stock changed.
     MovementReason {
+        /// Bought.
         Purchase = "purchase",
+        /// Came back from a project.
         Return = "return",
+        /// Came with an imported package.
         Import = "import",
+        /// Taken for a project.
         Use = "use",
+        /// Damaged.
         Broken = "broken",
+        /// Missing.
         Lost = "lost",
+        /// Corrected to match a count, or the initial stock.
         Adjust = "adjust",
     }
 }
@@ -304,32 +396,44 @@ text_enum! {
 pub struct Movement {
     /// The order of the ledger.
     pub seq: i64,
+    /// The movement.
     pub id: MovementId,
+    /// The part.
     pub part_id: PartId,
     /// Positive when stock was added, negative when it was taken.
     pub quantity: i64,
+    /// Why the stock changed.
     pub reason: MovementReason,
+    /// The project it went to or came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<ProjectId>,
+    /// The offer it was bought from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer_id: Option<OfferId>,
+    /// The cost of one stock unit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit_cost: Option<Money>,
+    /// The currency of the cost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<Currency>,
     /// The stock on hand after this movement.
     pub balance_after: i64,
+    /// A remark.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// Who made the change.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub actor: String,
+    /// When it was recorded.
     pub created_at: Timestamp,
 }
 
 text_enum! {
     /// Whether a project accepts changes.
     ProjectStatus {
+        /// It accepts changes.
         Active = "active",
+        /// It accepts nothing but its restoration.
         Archived = "archived",
     }
 }
@@ -337,23 +441,32 @@ text_enum! {
 /// Something that is built from parts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Project {
+    /// The project.
     pub id: ProjectId,
+    /// A short unique name that can stand for the id.
     pub slug: String,
+    /// What the project is called.
     pub name: String,
+    /// What it is.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     /// The currency the BOM is costed in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<Currency>,
+    /// Whether it accepts changes.
     pub status: ProjectStatus,
+    /// Goes up with every edit.
     pub revision: i64,
+    /// When it was created.
     pub created_at: Timestamp,
+    /// When it was last edited.
     pub updated_at: Timestamp,
 }
 
 /// A part a project needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BomLine {
+    /// The part.
     pub part_id: PartId,
     /// The number needed for one build.
     pub quantity: i64,
@@ -363,6 +476,7 @@ pub struct BomLine {
     /// The offer this line is pinned to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer_id: Option<OfferId>,
+    /// Remarks.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
 }
@@ -545,5 +659,14 @@ mod tests {
         let schema = json!(schemars::schema_for!(Dimensions));
         assert_eq!(schema["additionalProperties"], json!(false));
         assert_eq!(schema["properties"]["length_mm"]["minimum"], json!(0));
+        let schema = json!(schemars::schema_for!(Project));
+        assert_eq!(
+            schema["properties"]["status"],
+            json!({
+                "description": "Whether it accepts changes.",
+                "type": "string",
+                "enum": ["active", "archived"],
+            })
+        );
     }
 }

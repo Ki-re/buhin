@@ -10,21 +10,37 @@ use crate::text::text_enum;
 text_enum! {
     /// How the value of a parameter is read.
     UnitKind {
+        /// Ohms.
         Resistance = "resistance",
+        /// Farads.
         Capacitance = "capacitance",
+        /// Henries.
         Inductance = "inductance",
+        /// Volts.
         Voltage = "voltage",
+        /// Amperes.
         Current = "current",
+        /// Watts.
         Power = "power",
+        /// Hertz.
         Frequency = "frequency",
+        /// Metres.
         Length = "length",
+        /// Degrees Celsius.
         Temperature = "temperature",
+        /// Percent.
         Ratio = "ratio",
+        /// Ampere-hours.
         Charge = "charge",
+        /// Candelas.
         LuminousIntensity = "luminous_intensity",
+        /// Revolutions per minute.
         RotationalSpeed = "rotational_speed",
+        /// Degrees.
         Angle = "angle",
+        /// A number without a unit.
         Number = "number",
+        /// Free text.
         Text = "text",
     }
 }
@@ -61,8 +77,11 @@ pub struct ParamDef {
 text_enum! {
     /// Which end of a range a quantity key names.
     Bound {
+        /// The lowest value.
         Min = "min",
+        /// The highest value.
         Max = "max",
+        /// The typical value.
         Typ = "typ",
     }
 }
