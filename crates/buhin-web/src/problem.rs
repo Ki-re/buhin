@@ -23,6 +23,9 @@ use crate::ui::{join, recorded_text};
 
 const FILE_AGAIN: &str = " Choose the file again.";
 
+/// The error of a select whose entered value can no longer be chosen (DESIGN section 3.8).
+pub(crate) const GONE: &str = "this choice is no longer available. Choose again.";
+
 /// The address of a request.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct At<'a> {
@@ -299,7 +302,8 @@ pub struct FormPlace<'a> {
     /// The part or project in the address, loaded again. `None` when there is none, or none any
     /// more.
     pub record: Option<Record<'a>>,
-    /// Id, name and stock unit of the parts that can run short.
+    /// Id, name and stock unit of the parts that can run short, for an error that names only
+    /// their ids.
     pub parts: &'a [(PartId, &'a str, &'a str)],
     /// After a revision conflict, the names of the controls that show a stored value.
     pub differing: &'a [&'a str],
@@ -472,16 +476,18 @@ impl FormPlace<'_> {
     /// 3.7, "From an error to its control").
     fn locate(&self, error: &Error) -> (Option<usize>, String) {
         let text = full_sentence(error.message());
-        let field = error.details().get("field");
-        let field = field.and_then(|field| field.as_str()).unwrap_or_default();
+        let input = error.details().get("field");
+        let input = input.and_then(|input| input.as_str()).unwrap_or_default();
         let field = ["patch.", "lines[0]."]
             .iter()
-            .find_map(|start| field.strip_prefix(start))
-            .unwrap_or(field);
+            .find_map(|start| input.strip_prefix(start))
+            .unwrap_or(input);
         let mut path = field;
         loop {
             if let Some(at) = self.controls.iter().position(|one| one.supplies(path)) {
                 let entry = field.strip_prefix(path).unwrap_or_default();
+                // The user knows the control, not the path in the input of the operation.
+                let text = text.replace(&format!("`{input}`"), "this value");
                 return (Some(at), self.with_line(at, entry, text));
             }
             match path.rfind(['.', '[']).and_then(|end| path.get(..end)) {
@@ -521,8 +527,7 @@ impl FormPlace<'_> {
     fn unavailable(&self, status: StatusCode, kind: Option<&str>) -> Option<Answer> {
         let mut controls = self.controls.iter();
         let select = controls.position(|control| kind.is_some() && control.selects == kind)?;
-        let text = "this choice is no longer available. Choose again.".to_owned();
-        Some(self.at_controls(status, vec![(select, text)]))
+        Some(self.at_controls(status, vec![(select, GONE.to_owned())]))
     }
 
     fn duplicates(&self, status: StatusCode, error: &Error) -> Answer {
@@ -627,13 +632,16 @@ impl FormPlace<'_> {
         let shortages = shortages.and_then(|shortages| shortages.as_array());
         let mut items = Vec::new();
         for shortage in shortages.into_iter().flatten() {
-            let id = shortage.get("part_id").and_then(|value| value.as_str());
+            let text = |key: &str| shortage.get(key).and_then(|value| value.as_str());
             let number = |key: &str| shortage.get(key).and_then(|value| value.as_i64());
-            let part = self
-                .parts
-                .iter()
-                .find(|(part, ..)| id == Some(part.to_string().as_str()));
-            let (Some((_, name, unit)), Some(on_hand), Some(short)) =
+            let part = text("name").zip(text("stock_unit")).or_else(|| {
+                let mut parts = self.parts.iter();
+                let id = text("part_id");
+                let (_, name, unit) =
+                    parts.find(|(part, ..)| id == Some(part.to_string().as_str()))?;
+                Some((*name, *unit))
+            });
+            let (Some((name, unit)), Some(on_hand), Some(short)) =
                 (part, number("on_hand"), number("shortage"))
             else {
                 continue;

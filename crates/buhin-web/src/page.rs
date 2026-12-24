@@ -25,6 +25,7 @@ use crate::app::{App, random_hex, same_secret};
 use crate::problem::{self, At};
 use crate::ui::alert::{Alert, alert};
 use crate::ui::join;
+use crate::ui::pagination::{Pagination, pagination};
 
 /// The actor of every write of a page.
 const ACTOR: &str = "web";
@@ -399,6 +400,55 @@ pub fn href(path: &str, query: &[(&str, &str)]) -> String {
     format!("{path}?{}", query.join("&"))
 }
 
+/// The page of a list that an address asks for (DESIGN section 3.13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Paging {
+    number: u32,
+}
+
+impl Paging {
+    /// The rows of a page, which is the `limit` of the operation.
+    pub const ROWS: u32 = 50;
+
+    /// Reads the parameter `page`. What is not a positive number is the first page.
+    pub fn of(query: &Values) -> Self {
+        let text = query.get("page");
+        let is_number = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        // A number that is too large is a page after the last one too.
+        let number = text
+            .parse()
+            .unwrap_or(if is_number { u32::MAX } else { 1 })
+            .max(1);
+        Self { number }
+    }
+
+    /// The rows before this page, which is the `offset` of the operation.
+    pub fn offset(self) -> u32 {
+        (self.number - 1).saturating_mul(Self::ROWS)
+    }
+
+    /// The links to the pages before and after this one. `filters` are the other parameters of
+    /// the list at `path`, and `total` is the number of rows on all pages.
+    pub fn links(self, path: &str, filters: &[(&str, &str)], total: i64) -> Html {
+        let total = u64::try_from(total).unwrap_or_default();
+        let before = u64::from(self.offset());
+        let last = total.min(before + u64::from(Self::ROWS));
+        let page = |number: u32| {
+            let number = number.to_string();
+            href(path, &[filters, &[("page", &number)]].concat())
+        };
+        let previous = (self.number > 1).then(|| page(self.number - 1));
+        let next = (last < total).then(|| page(self.number.saturating_add(1)));
+        pagination(&Pagination {
+            first: before + 1,
+            last,
+            total,
+            previous: previous.as_deref(),
+            next: next.as_deref(),
+        })
+    }
+}
+
 /// Encodes every byte that has a meaning in an address or a header.
 pub(crate) fn percent_encoded(text: &str) -> String {
     text.bytes()
@@ -437,7 +487,7 @@ pub fn notice_alert(query: &Values) -> Option<Html> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::testing::text;
+    use crate::ui::testing::{attribute, elements, text};
 
     #[test]
     fn a_notice_goes_through_the_address() {
@@ -475,6 +525,59 @@ mod tests {
             assert_eq!(values.get(name), value);
         }
         assert_eq!(href("/parts", &[("tag", "")]), "/parts");
+    }
+
+    #[test]
+    fn a_page_of_a_list_is_a_positive_number() {
+        let paging = |text: &str| Paging::of(&vec![("page".to_owned(), text.to_owned())].into());
+        for (text, offset) in [
+            ("", 0),
+            ("0", 0),
+            ("1", 0),
+            ("x", 0),
+            ("-2", 0),
+            ("2.5", 0),
+            ("2", 50),
+            ("007", 300),
+            // The offset would not fit, and the page number itself would not.
+            ("99999999", u32::MAX),
+            ("99999999999999999999", u32::MAX),
+        ] {
+            assert_eq!(paging(text).offset(), offset, "{text}");
+        }
+        let links = |text: &str, total| {
+            let filters = [("status", "all"), ("query", "")];
+            let markup = paging(text).links("/projects", &filters, total);
+            let address = |rel: &str| {
+                let selector = format!("[rel={rel}]");
+                match elements(&markup, &selector) {
+                    0 => String::new(),
+                    _ => attribute(&markup, &selector, "href").unwrap(),
+                }
+            };
+            (address("prev"), address("next"), text_of(&markup))
+        };
+        let (first, third) = ("/projects?status=all&page=1", "/projects?status=all&page=3");
+        let none = String::new;
+        assert_eq!(links("1", 50), (none(), none(), none()));
+        assert_eq!(
+            links("2", 100),
+            (first.into(), none(), "51 to 100 of 100".into())
+        );
+        assert_eq!(
+            links("2", 101),
+            (first.into(), third.into(), "51 to 100 of 101".into())
+        );
+        let (_, second, rows) = links("1", 51);
+        assert_eq!(second, "/projects?status=all&page=2");
+        assert_eq!(rows, "1 to 50 of 51");
+    }
+
+    fn text_of(pagination: &Html) -> String {
+        match elements(pagination, "nav") {
+            0 => String::new(),
+            _ => text(pagination, "nav > p"),
+        }
     }
 
     #[test]

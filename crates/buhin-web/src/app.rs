@@ -10,7 +10,7 @@ use axum::middleware::from_fn_with_state;
 use buhin_core::home::Home;
 use buhin_core::{Error, Result};
 
-use crate::{api, assets, guard, login};
+use crate::{api, assets, guard, login, pages};
 
 /// The largest JSON or form body, and the largest sum of the texts of an upload form.
 pub(crate) const MAX_BODY: usize = 8 * 1024 * 1024;
@@ -245,7 +245,8 @@ pub fn router(app: App) -> Router {
         Router::new()
             .merge(api::routes())
             .merge(assets::routes())
-            .merge(login::routes()),
+            .merge(login::routes())
+            .merge(pages::projects::routes()),
         app,
     )
 }

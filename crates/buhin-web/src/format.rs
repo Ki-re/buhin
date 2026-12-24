@@ -37,6 +37,16 @@ pub fn amounts(amounts: &[(Money, Currency)]) -> String {
     amounts.join(", ")
 }
 
+/// What identifies an offer among those of its part: the supplier with the SKU, or with the
+/// listing URL without its scheme (DESIGN section 3.8).
+pub fn offer_text(supplier: &str, sku: Option<&str>, url: Option<&str>) -> String {
+    let url = url.map(|url| url.split_once("://").map_or(url, |(_, rest)| rest));
+    match sku.or(url) {
+        Some(detail) => format!("{supplier}, {detail}"),
+        None => supplier.to_owned(),
+    }
+}
+
 /// A no-break space keeps the unit on the line of the number.
 fn with_unit(value: impl Display, unit: &str) -> String {
     format!("{value}\u{a0}{unit}")
@@ -217,6 +227,23 @@ mod tests {
     fn counts_with_the_right_form() {
         for (number, text) in [(0, "0 parts"), (1, "1 part"), (2, "2 parts")] {
             assert_eq!(counted(number, "part", "parts"), text);
+        }
+    }
+
+    #[test]
+    fn an_offer_is_its_supplier_and_the_first_detail_it_has() {
+        let url = Some("https://example.com/item/7?a=http://b");
+        for (sku, url, expected) in [
+            (Some("C17414"), url, "Example Parts, C17414"),
+            (None, url, "Example Parts, example.com/item/7?a=http://b"),
+            (
+                None,
+                Some("HTTP://example.com"),
+                "Example Parts, example.com",
+            ),
+            (None, None, "Example Parts"),
+        ] {
+            assert_eq!(offer_text("Example Parts", sku, url), expected);
         }
     }
 
