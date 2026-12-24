@@ -85,7 +85,10 @@ Each requirement is verified by an automated test unless marked (manual).
   first. All filters that are given must hold. Archived parts are left out
   unless asked for. A parameter filter is `eq`, or `min`, `max` or both with the
   ends included; its values are read like parameter input (R3), and a part
-  without the parameter does not match. Parameter texts, tags and suppliers are
+  without the parameter does not match. Each stored key stands for itself:
+  `supply_voltage` does not look at `supply_voltage_max`. A key that is not in
+  the dictionary is no error and finds the parts saved with it; for such a key a
+  string is compared with the text and a number with the number. Parameter texts, tags and suppliers are
   compared in any letter case and spacing. Supplier, SKU and URL must hold for
   one offer that is not retired; free text also finds the SKUs and suppliers of
   retired offers, which the part still shows. An MPN or SKU that stands for
