@@ -392,6 +392,7 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 | `part_search` `query` | 500 characters and 20 distinct terms |
 | `project_list` `query` | 200 characters, single line; compared like a `name_key`, and blank means no filter |
 | `limit` of a list | 1 to 500 |
+| BOM lines set or removed in one call | 1 to 500 |
 | Attachment file | 256 MiB |
 
 ### Approved dependencies
