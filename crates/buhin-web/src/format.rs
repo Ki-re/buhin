@@ -2,9 +2,10 @@
 
 use std::fmt::Display;
 
-use buhin_core::model::{AttachmentKind, MovementReason};
+use buhin_core::model::{AttachmentKind, MovementReason, Offer, Project, ProjectStatus};
 use buhin_core::money::{Currency, Money};
-use buhin_core::{Error, Result};
+use buhin_core::time::Timestamp;
+use buhin_core::{Error, Result, normalize};
 
 /// A stock quantity: `1250 pcs`.
 pub fn quantity(quantity: i64, unit: &str) -> String {
@@ -84,6 +85,35 @@ pub fn reason_label(reason: MovementReason) -> &'static str {
         MovementReason::Lost => "Lost",
         MovementReason::Adjust => "Adjusted",
     }
+}
+
+/// What tells the offers of a part apart: `Example Parts, C17414`.
+pub fn offer_text(offer: &Offer) -> String {
+    // A SKU such as `n/a` stands for none and can be that of several offers.
+    let sku = offer.sku.as_deref();
+    let sku = sku.filter(|sku| normalize::sku_key(sku).is_some());
+    let url = offer.url.as_deref();
+    let listing =
+        sku.or_else(|| url.map(|url| url.split_once("://").map_or(url, |(_, rest)| rest)));
+    let listing = listing.map_or(String::new(), |listing| format!(", {listing}"));
+    let retired = if offer.retired { " (retired)" } else { "" };
+    format!("{}{listing}{retired}", offer.supplier)
+}
+
+/// What tells the projects apart: `Desk lamp (lamp)`.
+pub fn project_text(project: &Project) -> String {
+    let archived = match project.status {
+        ProjectStatus::Active => "",
+        ProjectStatus::Archived => ", archived",
+    };
+    format!("{} ({}{archived})", project.name, project.slug)
+}
+
+/// Reads a date, such as `2026-12-24`, as midnight UTC.
+pub fn parse_date(field: &str, text: &str) -> Result<Timestamp> {
+    format!("{}T00:00:00.000Z", text.trim())
+        .parse()
+        .map_err(|_| Error::invalid_input(field, "enter a date, for example 2026-12-24."))
 }
 
 /// Reads a stock quantity, with or without the unit of the part: `1250`, `1250 pcs`.
@@ -286,6 +316,65 @@ mod tests {
         assert_refused(parse_money("some.field", "0,21"), "not a comma");
         assert_refused(parse_money("some.field", "-1"), "negative");
         assert_refused(parse_money("some.field", "0.21 USD"), "decimal");
+    }
+
+    #[test]
+    fn offers_and_projects_are_told_apart() {
+        let id = "0193f1c0-0000-7000-8000-000000000001";
+        let offer = Offer {
+            id: id.parse().unwrap(),
+            supplier: "Example Parts".to_owned(),
+            sku: Some("C17414".to_owned()),
+            url: Some("https://example.com/item/7".to_owned()),
+            currency: "USD".parse().unwrap(),
+            pack_qty: 1,
+            moq: 1,
+            prices: Vec::new(),
+            notes: String::new(),
+            checked_at: None,
+            retired: false,
+        };
+        assert_eq!(offer_text(&offer), "Example Parts, C17414");
+        let placeholder = Offer {
+            sku: Some("n/a".to_owned()),
+            retired: true,
+            ..offer.clone()
+        };
+        assert_eq!(
+            offer_text(&placeholder),
+            "Example Parts, example.com/item/7 (retired)"
+        );
+        let bare = Offer {
+            sku: None,
+            url: None,
+            ..offer
+        };
+        assert_eq!(offer_text(&bare), "Example Parts");
+
+        let at = "2026-12-24T10:00:00.000Z".parse().unwrap();
+        let mut project = Project {
+            id: id.parse().unwrap(),
+            slug: "lamp".to_owned(),
+            name: "Desk lamp".to_owned(),
+            description: String::new(),
+            currency: None,
+            status: ProjectStatus::Active,
+            revision: 1,
+            created_at: at,
+            updated_at: at,
+        };
+        assert_eq!(project_text(&project), "Desk lamp (lamp)");
+        project.status = ProjectStatus::Archived;
+        assert_eq!(project_text(&project), "Desk lamp (lamp, archived)");
+    }
+
+    #[test]
+    fn reads_a_date_as_midnight() {
+        let date = parse_date("some.field", " 2026-12-24 ").unwrap();
+        assert_eq!(date.to_string(), "2026-12-24T00:00:00.000Z");
+        for text in ["", "24.12.2026", "2026-02-30", "2026-12-24T10:00:00Z"] {
+            assert_refused(parse_date("some.field", text), "for example 2026-12-24");
+        }
     }
 
     #[test]

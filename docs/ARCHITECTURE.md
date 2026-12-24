@@ -790,7 +790,8 @@ Rules:
      again, takes at most about 150 MiB for a moment, also without a CSRF token. These
      figures count for each simultaneous request.
    - On start, `tmp/upload-*` files older than 24 hours are removed; the files that a
-     download is made from have such names too.
+     download is made from have such names too. So are `tmp/.buhin-*` files, which an
+     export writes before it gives them their name.
 8. Downloads (attachments, packages and BOMs) carry `Content-Disposition:
    attachment` with the safe filename and, instead of the policy of rule 5,
    `Content-Security-Policy: sandbox; default-src 'none'`. The

@@ -44,6 +44,7 @@ const FORM: FormPlace<'_> = FormPlace {
     parts: &[],
     differing: &[],
     lines: &[],
+    gone: &[],
 };
 
 const FILE_FORM: FormPlace<'_> = FormPlace {
@@ -202,6 +203,44 @@ fn an_old_form_is_shown_again() {
         title(&problem),
         "Error: this form was open for too long and nothing was saved. Submit it again."
     );
+}
+
+#[test]
+fn a_choice_that_is_gone_is_named_beside_every_other_failure() {
+    let form = FormPlace {
+        gone: &["project"],
+        ..FORM
+    };
+    let gone = link_to(
+        "#part-project",
+        "Project: this choice is no longer available. Choose again.",
+    );
+    // The failure keeps its status and its title.
+    for (failure, status, starts) in [
+        (Failure::Csrf, 403, "Error: this form was open for too long"),
+        (Error::busy().into(), 503, "Error: the inventory is busy"),
+    ] {
+        let problem = problem(PART_PAGE, failure, &form);
+        assert_eq!(problem.status, status);
+        assert!(title(&problem).starts_with(starts));
+        assert_eq!(links(&problem), std::slice::from_ref(&gone));
+        assert_eq!(
+            error_at(&problem, "project"),
+            "this choice is no longer available. Choose again."
+        );
+    }
+    // With errors at other controls it takes its place in the order of the form.
+    let invalid = Failure::Invalid(vec![
+        Error::invalid_input("reason", "choose what happened."),
+        Error::invalid_input("name", "enter a name."),
+    ]);
+    let several = problem(PART_PAGE, invalid, &form);
+    assert_eq!(several.status, 422);
+    let hrefs: Vec<_> = links(&several).into_iter().map(|(href, _)| href).collect();
+    assert_eq!(hrefs, ["#part-name", "#part-project", "#part-change-use"]);
+    // The operation found it too: one error is enough.
+    let missing = Error::not_found("project", "lamp");
+    assert_eq!(links(&problem(PART_PAGE, missing, &form)), [gone]);
 }
 
 #[test]
