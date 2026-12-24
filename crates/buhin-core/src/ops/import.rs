@@ -1,5 +1,6 @@
 //! Bringing a package into the store (docs/FORMAT.md, "Import semantics").
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::{io, thread};
@@ -258,9 +259,11 @@ pub(super) fn plan(
 ) -> Result<Vec<Planned>> {
     let mut all = Vec::new();
     let mut claims: HashMap<PartId, u32> = HashMap::new();
+    // A stranger decides how many parts of a package match one stored part.
+    let mut loaded = HashMap::new();
     for (part, params) in package.manifest.parts.iter().zip(params) {
         let part = incoming(part, params, tx.now())?;
-        let matches = find_matches(tx, &part, options)?;
+        let matches = find_matches(tx, &part, options, &mut loaded)?;
         for (target, _) in &matches.targets {
             *claims.entry(target.part_id).or_default() += 1;
         }
@@ -273,7 +276,24 @@ pub(super) fn plan(
         .collect())
 }
 
-fn find_matches(tx: &Tx<'_>, part: &Part, options: &PackageImportInput) -> Result<Matches> {
+/// The stored part; reads it from the store only the first time.
+fn stored_part<'a>(
+    tx: &Tx<'_>,
+    id: PartId,
+    loaded: &'a mut HashMap<PartId, Part>,
+) -> Result<&'a Part> {
+    Ok(match loaded.entry(id) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(load_part(tx, id)?),
+    })
+}
+
+fn find_matches(
+    tx: &Tx<'_>,
+    part: &Part,
+    options: &PackageImportInput,
+    loaded: &mut HashMap<PartId, Part>,
+) -> Result<Matches> {
     let keys = descriptive_fields(part).keys();
     let hard = find_hard_duplicate(tx, &keys)?;
     let mut matches = Matches {
@@ -284,11 +304,10 @@ fn find_matches(tx: &Tx<'_>, part: &Part, options: &PackageImportInput) -> Resul
         .into_iter()
         .chain(hard.filter(|id| *id != part.id))
     {
-        match load_part(tx, id) {
-            Ok(stored) => {
-                let refusal = refusal(part, &stored);
-                matches.targets.push((local_part(stored), refusal));
-            }
+        match stored_part(tx, id, loaded) {
+            Ok(stored) => matches
+                .targets
+                .push((local_part(stored), refusal(part, stored))),
             Err(error) if error.code() == ErrorCode::NotFound => {}
             Err(error) => return Err(error),
         }
@@ -305,16 +324,18 @@ fn find_matches(tx: &Tx<'_>, part: &Part, options: &PackageImportInput) -> Resul
         let mut ids: Vec<PartId> = similar.into_iter().map(|(id, _)| id).collect();
         ids.dedup();
         for id in ids {
-            matches.similar.push(local_part(load_part(tx, id)?));
+            matches
+                .similar
+                .push(local_part(stored_part(tx, id, loaded)?));
         }
     }
     Ok(matches)
 }
 
-fn local_part(part: Part) -> LocalPart {
+fn local_part(part: &Part) -> LocalPart {
     LocalPart {
         part_id: part.id,
-        name: part.name,
+        name: part.name.clone(),
     }
 }
 
@@ -524,6 +545,7 @@ fn new_attachment(part_id: PartId, file: &Attachment) -> NewAttachment {
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::StatementStatus;
     use serde_json::json;
 
     use super::*;
@@ -590,6 +612,76 @@ mod tests {
         });
         assert_store_consistent(from.home());
         assert_store_consistent(to.home());
+    }
+
+    #[test]
+    fn a_plan_loads_each_stored_part_once() {
+        const STORED: i32 = 3;
+        let home = TestHome::new();
+        let buhin = home.open();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.buhin");
+        let mut ids = Vec::new();
+        for number in 0..STORED {
+            let part = json!({
+                "name": "lamp", "category": "other", "manufacturer": "m",
+                "mpn": format!("L{number}"), "allow_duplicate": true,
+            });
+            let meta = CallMeta {
+                idempotency_key: Some(number.to_string()),
+                ..CallMeta::default()
+            };
+            let output = buhin.call("part_create", part, &meta).unwrap();
+            ids.push(output["part"]["id"].clone());
+        }
+        let export = json!({"all": true, "dest": path});
+        buhin
+            .call("package_export", export, &CallMeta::default())
+            .unwrap();
+        let mut opened = open(buhin.env(), path.to_str().unwrap()).unwrap();
+        let options = serde_json::from_value(json!({"path": path})).unwrap();
+        let given = opened.package.manifest.parts.clone();
+
+        with_tx(&buhin, |tx| {
+            let new = |part: &ManifestPart| ManifestPart {
+                id: tx.new_id(),
+                ..part.clone()
+            };
+            let without_mpn = |part: &ManifestPart| ManifestPart {
+                mpn: None,
+                ..part.clone()
+            };
+            // Similar to every stored part, by the name.
+            let similar = given.iter().map(|part| new(&without_mpn(part)));
+            // A target of two parts, one by the id and one by the hard key: the most there can be.
+            let by_id = given.iter().map(&without_mpn);
+            let by_hard_key = given.iter().map(&new);
+            opened.package.manifest.parts = similar.chain(by_id).chain(by_hard_key).collect();
+            opened.params = vec![BTreeMap::new(); opened.package.manifest.parts.len()];
+
+            // A lookup of an id that no stored part has does not come this far.
+            let loads = || {
+                let statement = tx
+                    .conn()
+                    .prepare_cached(
+                        "SELECT * FROM attachments WHERE part_id = ?1 ORDER BY created_at, id",
+                    )
+                    .unwrap();
+                statement.reset_status(StatementStatus::Run)
+            };
+            loads();
+            let planned = plan(tx, &opened, &options).unwrap();
+            assert_eq!(loads(), STORED);
+            let reasons: Vec<_> = planned.iter().map(|part| part.reason).collect();
+            let expected = [
+                [Some(ImportReason::Similar); STORED as usize],
+                [Some(ImportReason::SharedTarget); STORED as usize],
+                [Some(ImportReason::SharedTarget); STORED as usize],
+            ];
+            assert_eq!(reasons, expected.concat());
+            assert_eq!(planned[0].local.len(), ids.len());
+        });
+        assert_store_consistent(home.home());
     }
 
     #[test]
