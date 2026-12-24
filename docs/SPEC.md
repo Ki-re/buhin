@@ -199,7 +199,9 @@ Each requirement is verified by an automated test unless marked (manual).
   alike: id, name, stock unit, requested (what the project still needed), on hand
   and shortage. A movement names the line's pinned offer unless that is retired. An
   archived project is refused always, an archived part when something is needed of
-  it, before any shortage is reported. An empty BOM is fully allocated.
+  it, before any shortage is reported. An empty BOM is fully allocated. One call
+  takes at most 1 000 000 000 of a part; when it would take more, it fails with
+  `invalid_input` for `builds` and moves nothing.
 
 ### Attachments
 - R26. A part has zero or more attachments of kind `model3d`, `source`,
@@ -355,7 +357,9 @@ one that is not retired and has at least one price break.
    half-up to 10⁻⁶ once, from exact integers (material cost). At the break for
    the shortage (step 3): `buy_qty` = `order_qty` and `buy_cost = cost(shortage)`
    (both zero when there is no shortage). An unpriced line has no `unit_price`,
-   `line_cost` or `buy_cost`; its `buy_qty` equals the shortage.
+   `line_cost` or `buy_cost`; its `buy_qty` equals the shortage. The pin is
+   reported as stored (`pinned_offer_id`), apart from the selected offer and also
+   when it is retired.
 6. Totals: `material_cost` (the sum of the line costs) and `buy_cost` as maps
    `currency → amount`, plus `unpriced_lines` and `short_lines`. Amounts in different currencies are never
    added or compared.

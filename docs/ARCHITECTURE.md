@@ -289,7 +289,7 @@ Notes:
   (`project_update` does the same for a project). A call that changes nothing,
   such as a patch with the stored values or archiving an archived part, succeeds
   and writes nothing: both keep their values. Changes to a part's stock, offers
-  and attachments touch neither, and so do changes to a project's BOM and
+  and attachments touch neither, and neither do changes to a project's BOM and
   allocations.
 - Ledger order is `seq`, never `id` or `created_at`.
 - The composite foreign keys guarantee that an offer named by a BOM line or a
