@@ -41,7 +41,8 @@ pub struct Page<'a> {
     /// It is a confirmation page of section 5.4, also with an error summary. False when an
     /// archived record refused it and the record's page came instead.
     pub confirmation: bool,
-    /// It is a page of an archived part or project.
+    /// It is a page of an archived part or project. On a BOM page this is the state of the
+    /// project, not of the part.
     pub archived: bool,
     /// It shows test data in which every free text field holds `<b title="x">&'`.
     /// False on a page that shows no stored text, such as an empty form or the login.
@@ -116,8 +117,10 @@ pub fn assert_page_ok(page: &Page) {
     let violations: String = check_page(page).iter().map(|v| format!("\n{v}")).collect();
     assert!(
         violations.is_empty(),
-        "{} breaks docs/DESIGN.md section 8.1:{violations}",
-        page.path
+        "{}{}{} breaks docs/DESIGN.md section 8.1:{violations}",
+        page.path,
+        if page.query.is_empty() { "" } else { "?" },
+        page.query
     );
 }
 
@@ -590,8 +593,13 @@ fn cancel_target(path: &str) -> Option<String> {
     let (_, target) = CANCEL
         .iter()
         .find(|(pattern, _)| matches_address(pattern, path))?;
-    let segments: Vec<&str> = path.split('/').take(target.split('/').count()).collect();
-    Some(segments.join("/"))
+    Some(beginning(path, target.split('/').count()))
+}
+
+/// The first segments of a path. The empty one before the first `/` counts.
+fn beginning(path: &str, segments: usize) -> String {
+    let segments: Vec<&str> = path.split('/').take(segments).collect();
+    segments.join("/")
 }
 
 // The rules of section 8.1.
@@ -954,7 +962,10 @@ fn p15(doc: &Doc, report: &mut Report) {
     // The parser drops a form inside another one as a browser does. Its error depends on
     // the place: "nested forms", or "Unexpected token" directly in a table.
     for error in doc.parse_errors {
-        report.page(format!("the document has a parse error: {error}"));
+        report.page(format!(
+            "the document has a parse error (usual causes: a form inside another form, text \
+             that is not escaped, a missing or misplaced tag): {error}"
+        ));
     }
 }
 
@@ -1021,6 +1032,8 @@ fn p18(doc: &Doc, report: &mut Report) {
     }
 }
 
+/// Inside `<title>` and `<textarea>` markup is text, so raw hostile text there cannot be told
+/// from escaped text: both give the same document.
 fn p19(doc: &Doc, report: &mut Report) {
     for el in doc.all(&["b"]) {
         report.at(el, "<b> is not allowed: stored text was not escaped");
@@ -1096,11 +1109,14 @@ fn p21(doc: &Doc, report: &mut Report) {
             continue;
         };
         for (index, &el) in controls.iter().enumerate() {
-            let mut id = format!("{prefix}-{}", el.attr("name").unwrap_or_default());
+            let field = el.attr("name").unwrap_or_default();
+            let mut id = format!("{prefix}-{field}");
             if is_radio(el) {
                 id = format!("{id}-{}", el.attr("value").unwrap_or_default());
             }
-            if el.attr("id") != Some(id.as_str()) {
+            if field.is_empty() {
+                report.at(el, "the control has no name");
+            } else if el.attr("id") != Some(id.as_str()) {
                 report.at(el, format!("the id of this control is {id:?}"));
             }
             if is_file_input(el) && index + 1 != controls.len() {
@@ -1213,9 +1229,11 @@ fn p25(doc: &Doc, report: &mut Report) {
     if !doc.page.archived {
         return;
     }
+    // The record is in the address: `/parts/{id}` or `/projects/{slug}`.
+    let restore = beginning(doc.page.path, 3) + "/restore";
     let mut restores = 0;
     for form in doc.post_forms() {
-        if form.attr("action").is_some_and(|a| a.ends_with("/restore")) {
+        if form.attr("action") == Some(restore.as_str()) {
             restores += 1;
         } else {
             report.at(form, "the only write of an archived record is its restore");

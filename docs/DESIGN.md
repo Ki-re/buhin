@@ -2337,7 +2337,8 @@ hostile text (every free text field holds `<b title="x">&'`).
 - P24. Every element with the class `field-error` is named by the
   `aria-describedby` of a control with `aria-invalid="true"` or of a `<fieldset
   class="choices">`; for the latter the alert links to its first radio.
-- P25. A page of an archived record has no POST form except the one to `/restore`.
+- P25. A page of an archived record has no POST form except the one to its own
+  `/restore`.
 - P26. On `/projects/{slug}/bom/new`, also when `POST /projects/{slug}/bom` answers
   with its form after an error, no `<option>` has the id of a part with a line in
   this BOM as its value. When such a part matches the search, the page links to its

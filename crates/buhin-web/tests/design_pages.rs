@@ -753,6 +753,8 @@ fn p1_no_styles_and_no_scripts() {
     for markup in [
         r#"<p style="color: red">Red</p>"#,
         r#"<p onclick="go()">Go</p>"#,
+        r#"<p onmouseover="go()">Go</p>"#,
+        r#"<p ONFOCUS="go()">Go</p>"#,
         r#"<p hx-on:click="go()">Go</p>"#,
         r#"<p data-hx-on:click="go()">Go</p>"#,
         "<style></style>",
@@ -909,7 +911,9 @@ fn p6_headings() {
             r#"tabindex="-1"><h2 id="early-title">Early</h2>"#,
         )],
     );
-    breaks_with(&["P6"], &project, "<h3>Deeper</h3>");
+    for level in 3..=6 {
+        breaks_with(&["P6"], &project, &format!("<h{level}>Deeper</h{level}>"));
+    }
 }
 
 #[test]
@@ -971,6 +975,11 @@ fn p8_images() {
     );
     // The logo needs no text only where its name stands beside it.
     breaks_with(&["P8"], &part, r#"<img src="/static/logo.svg" alt="">"#);
+    breaks_with(
+        &["P8"],
+        &part,
+        r#"<img class="site-logo" src="/static/other.svg" alt="">"#,
+    );
 }
 
 #[test]
@@ -1000,7 +1009,13 @@ fn p9_buttons_and_links() {
 #[test]
 fn p10_tabindex_and_autofocus() {
     let list = parts_list();
-    breaks_with(&["P10"], &list, r#"<p tabindex="1">First</p>"#);
+    for tabindex in ["1", "2", "-2"] {
+        breaks_with(
+            &["P10"],
+            &list,
+            &format!(r#"<p tabindex="{tabindex}">First</p>"#),
+        );
+    }
     breaks(
         &["P10"],
         &list,
@@ -1190,6 +1205,23 @@ fn p15_hidden_fields() {
         &["P15"],
         &form,
         &[(
+            key,
+            r#"<div class="field"><label for="project-idempotency_key">Key</label><input class="input" id="project-idempotency_key" name="idempotency_key" type="text" value="example"></div>"#,
+        )],
+    );
+    // The letter case of a type does not matter.
+    breaks(
+        &[],
+        &form,
+        &[(
+            "{csrf}",
+            r#"<input type="HIDDEN" name="csrf" value="example">"#,
+        )],
+    );
+    breaks(
+        &["P15"],
+        &form,
+        &[(
             "</form>",
             r#"<form method="get" action="/parts"></form></form>"#,
         )],
@@ -1221,6 +1253,16 @@ fn p15_hidden_fields() {
         breaks(&["P15"], &part, &[(encoding, other)]);
         breaks(&["P15"], &part, &[(encoding, other), (button, &keyed)]);
     }
+    let file = r#"name="file" type="file""#;
+    breaks(
+        &["P15"],
+        &part,
+        &[
+            (encoding, ""),
+            (button, &keyed),
+            (file, r#"name="file" type="FILE""#),
+        ],
+    );
     // Without the encoding the only error is that, not a missing key.
     let html = part.with(&[(encoding, "")]);
     assert_eq!(check_page(&part.page(&html)).len(), 1);
@@ -1245,6 +1287,12 @@ fn p16_addresses_of_links() {
         "//example.com",
         r"/\example.com",
         "/\t/example.com",
+        "/ /example.com",
+        "/\u{1}/example.com",
+        " /parts",
+        "\u{1}/parts",
+        " https://example.com",
+        "\u{1}https://example.com",
         "javascript:go()",
         "ftp://example.com",
         "parts",
@@ -1307,7 +1355,9 @@ fn p17_tables() {
         breaks(&["P17"], &projects, &[(caption, other), (labelled, "")]);
     }
     let header = r#"<th scope="col">Currency</th>"#;
-    breaks(&["P17"], &projects, &[(header, "<th>Currency</th>")]);
+    for other in ["<th>Currency</th>", r#"<th scope="column">Currency</th>"#] {
+        breaks(&["P17"], &projects, &[(header, other)]);
+    }
 }
 
 #[test]
@@ -1421,6 +1471,18 @@ fn p21_ids_of_forms_and_controls() {
     for other in ["", r#"id="use-form""#, r#"id="take""#] {
         breaks(&["P21"], &project, &[(form, other)]);
     }
+    // The ids agree with each other, but the prefix is not one of section 3.7.
+    breaks(
+        &["P21"],
+        &project,
+        &[
+            (form, r#"id="use-form""#),
+            (r#"for="take-builds""#, r#"for="use-builds""#),
+            (r#"id="take-builds""#, r#"id="use-builds""#),
+            (r#"for="take-partial""#, r#"for="use-partial""#),
+            (r#"id="take-partial""#, r#"id="use-partial""#),
+        ],
+    );
     let field = |id: &str, name: &str| {
         format!(
             r#"<label for="{id}">Builds (required)</label><input class="input input-number" id="{id}" name="{name}""#
@@ -1436,6 +1498,17 @@ fn p21_ids_of_forms_and_controls() {
         &["P21"],
         &project,
         &[(&builds, &field("take-builds", "count"))],
+    );
+    // A control without a name is not sent, whatever its id.
+    let nameless = field("take-", "");
+    for other in [&nameless, &nameless.replace(" name=\"\"", "")] {
+        breaks(&["P21"], &project, &[(&builds, other)]);
+    }
+    // The letter case of a type does not matter.
+    breaks(
+        &[],
+        &sharing(),
+        &[(r#"type="radio" value="all""#, r#"type="RADIO" value="all""#)],
     );
     breaks(
         &["P21"],
@@ -1551,6 +1624,14 @@ fn p23_optional_cells() {
         &projects(),
         &[("<td>USD</td>", r#"<td class="cell-optional">USD</td>"#)],
     );
+    breaks(
+        &["P23"],
+        &part_detail(),
+        &[(
+            r#"<td class="cell-number">+100"#,
+            r#"<td class="cell-number cell-optional">+100"#,
+        )],
+    );
 }
 
 #[test]
@@ -1593,6 +1674,23 @@ fn p25_archived_records() {
             ),
         );
     }
+    // Only the record itself can be restored.
+    let restore = r#"action="/parts/{part}/restore""#;
+    for other in ["/parts/{part2}/restore", "/projects/lamp/restore"] {
+        let other = format!(r#"action="{other}""#);
+        breaks(&["P25"], &archived, &[(restore, &other)]);
+    }
+    // The page of the record also answers a write that it refuses.
+    for (path, action) in [
+        ("/parts/{part}/stock", "/parts/{part}/restore"),
+        ("/projects/lamp/bom/{part}", "/projects/lamp/restore"),
+    ] {
+        let html = archived.with(&[(restore, &format!(r#"action="{action}""#))]);
+        assert_page_ok(&Page {
+            archived: true,
+            ..Page::new(&fill(path), &html)
+        });
+    }
     // A button cannot make another write of the restore form or of a GET form.
     let button = r#"<button class="button" type="submit">Restore part"#;
     breaks(
@@ -1633,6 +1731,13 @@ fn p27_part_before_the_first_field() {
         breaks(&["P27"], &document, &[(part, ""), ("</form>", &moved)]);
     }
     let stock = stock_of_part();
+    for document in [edit_line(), stock_of_part()] {
+        breaks(
+            &["P27"],
+            &document,
+            &[(r#"<dl class="description-list">"#, "<dl>")],
+        );
+    }
     breaks(&["P27"], &stock, &[("<dt>Part</dt>", "<dt>Name</dt>")]);
     // Without the filter, or with one that is not an id, there is no list.
     for url in ["/stock", "/stock?part=resistor", "/stock?project=lamp"] {
@@ -1668,6 +1773,15 @@ fn p31_confirmation_pages() {
         &[(
             r#"action="/parts/{part}/archive""#,
             r#"action="/parts/{part}/restore""#,
+        )],
+    );
+    // A link in place of the form.
+    breaks(
+        &["P31"],
+        &page,
+        &[(
+            r#"<form method="post" action="/parts/{part}/archive">{hidden}<button class="button button-danger" type="submit">Archive part</button></form>"#,
+            r#"<a class="button button-danger" href="/parts">Archive part</a>"#,
         )],
     );
     breaks(&["P31"], &page, &[(">Cancel</a>", ">Back</a>")]);
@@ -1894,6 +2008,14 @@ fn the_assertion_lists_every_violation() {
         );
         assert!(line.contains(r#"id="shiny""#), "{line}");
     }
+
+    // The query tells which page of a loop failed, and a parse error what to look for.
+    let nested = parts_list().with(&[("</main>", "<form><form></form></form></main>")]);
+    let page = Page::new("/parts?query=10k&page=2", &nested);
+    let panic = catch_unwind(|| assert_page_ok(&page)).unwrap_err();
+    let message = panic.downcast_ref::<String>().unwrap();
+    assert!(message.starts_with("/parts?query=10k&page=2 breaks"));
+    assert!(message.contains("a form inside another form"), "{message}");
 
     let long = format!(r#"<p class="{}">"#, "x".repeat(1000));
     let violations = check_page(&Page::new("/", &long));
