@@ -92,7 +92,7 @@ pub fn extra(field: &str, extra: &Map<String, Value>) -> Result<()> {
     Err(invalid(field, "must be at most 64 KiB of JSON"))
 }
 
-/// A listing URL: `http` or `https`, no user information, at most 2 000 characters.
+/// A listing URL: `http` or `https`, a host, a numeric port if any, no user information, at most 2 000 characters.
 pub fn url(field: &str, url: &str) -> Result<()> {
     max_chars(field, url, MAX_URL)?;
     // Browsers drop some of these and read `\` as `/`, so the URL would not mean what it shows.
@@ -112,8 +112,27 @@ pub fn url(field: &str, url: &str) -> Result<()> {
     if authority.contains('@') {
         return Err(invalid(field, "must not contain a user name or password"));
     }
-    if authority.is_empty() || authority.starts_with(':') {
-        return Err(invalid(field, "must name a host"));
+    let host_end = if authority.starts_with('[') {
+        authority.find(']').map_or(0, |bracket| bracket + 1)
+    } else {
+        authority.find(':').unwrap_or(authority.len())
+    };
+    let (host, port) = authority.split_at(host_end);
+    if !host.contains(char::is_alphanumeric) {
+        return Err(invalid(
+            field,
+            "must name a host such as example.com or [::1]",
+        ));
+    }
+    let valid_port = port.is_empty()
+        || port.strip_prefix(':').is_some_and(|digits| {
+            (1..=5).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+        });
+    if !valid_port {
+        return Err(invalid(
+            field,
+            "must have only a port of 1 to 5 digits after its host",
+        ));
     }
     Ok(())
 }
@@ -309,6 +328,9 @@ mod tests {
             "https://example.com/@user",
             "https://example.com?mail=a@example.com",
             "https://[::1]/a",
+            "https://[::1]:8080",
+            "https://例え:1",
+            "https://example.com:65535?a",
             "https://例え.example/部品",
         ] {
             check(url("f", text), true);
@@ -325,6 +347,20 @@ mod tests {
             "https:///a",
             "https://?a",
             "https://:80/",
+            "https://.",
+            "https://-_-/a",
+            "https://...:80/",
+            "https://[]/",
+            "https://[::1",
+            "https://[::1/a]",
+            "https://[::1]a/",
+            "https://[::1]:/",
+            "https://example.com:",
+            "https://example.com:/a",
+            "https://example.com:http/",
+            "https://example.com:+80",
+            "https://example.com:123456",
+            "https://example.com:80:80",
             "https://user@example.com",
             "https://user:secret@example.com/",
             "https://example.com\\@example.org/",

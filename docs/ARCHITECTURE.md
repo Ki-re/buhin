@@ -374,7 +374,7 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 | `tags` | 50 tags of at most 50 characters |
 | Parameters | 100 per part; key `[a-z][a-z0-9_]{0,63}`; text 200 characters |
 | `extra` | 64 KiB serialized |
-| URL | 2 000 characters, `http` or `https`, no user information |
+| URL | 2 000 characters, `http` or `https`, no user information; no white space, control characters or backslashes; a host; a numeric port if any |
 | Offers per part, price breaks per offer, attachments per part | 100, 50, 200 |
 | Any quantity | 1 to 1 000 000 000 (`stock_set`, `initial_stock` and a manifest's `stock.on_hand` from 0) |
 | Any amount | 0 to 1 000 000 000 currency units |
