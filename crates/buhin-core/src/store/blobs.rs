@@ -25,13 +25,13 @@ pub struct BlobStore {
     home: Home,
 }
 
-/// A staging file, removed when it goes out of scope unless it was renamed.
+/// A staging file, removed when it goes out of scope.
 struct TempFile(PathBuf);
 
 impl Drop for TempFile {
     fn drop(&mut self) {
         // A file that stays behind is swept later.
-        let _ = fs::remove_file(&self.0);
+        let _ = retry_transient(|| fs::remove_file(&self.0));
     }
 }
 
@@ -92,7 +92,7 @@ impl BlobStore {
         drop(file);
 
         let blob = self.home.blob(&hash)?;
-        install(&temp.0, &blob).map_err(|error| failed("store the content", &error))?;
+        install(&temp.0, &blob)?;
         Ok((hash, size))
     }
 
@@ -147,38 +147,44 @@ fn copy_hashing(
     }
 }
 
-/// Moves a finished temp file to its place, unless the same content is already there.
-fn install(temp: &Path, blob: &Path) -> io::Result<()> {
+/// Links a finished temp file into its place, unless the same content is already there.
+fn install(temp: &Path, blob: &Path) -> Result<()> {
+    let not_stored = |error: io::Error| failed("store the content", &error);
     let Some(fan_out) = blob.parent() else {
-        return Err(ErrorKind::InvalidInput.into());
+        return Err(not_stored(ErrorKind::InvalidInput.into()));
     };
-    fs::create_dir_all(fan_out)?;
+    fs::create_dir_all(fan_out).map_err(not_stored)?;
     retry_transient(|| {
-        if blob.try_exists()? {
-            return Ok(());
-        }
-        fs::rename(temp, blob).or_else(|error| {
-            // Another writer won.
+        // Unlike a rename, a link never replaces what is there.
+        fs::hard_link(temp, blob).or_else(|error| {
             if blob.try_exists()? {
                 Ok(())
             } else {
                 Err(error)
             }
         })
+    })
+    .map_err(|error| {
+        not_stored(error).with_hint(
+            "The store needs a file system with hard links, such as NTFS, ext4 or APFS; FAT and \
+             exFAT have none. If it is on one without them, move it to another disk and set \
+             BUHIN_HOME to its new place.",
+        )
     })?;
     // Also when the blob was there: its writer may not have got this far, and the row that
     // refers to the blob must not become durable before the blob's name does.
     if cfg!(unix) {
-        File::open(fan_out)?.sync_all()?;
-        if let Some(blobs) = fan_out.parent() {
-            File::open(blobs)?.sync_all()?;
+        for dir in [Some(fan_out), fan_out.parent()].into_iter().flatten() {
+            File::open(dir)
+                .and_then(|dir| dir.sync_all())
+                .map_err(not_stored)?;
         }
     }
     Ok(())
 }
 
-/// Repeats an access to a blob that Windows denies for a moment: while another writer renames the
-/// same content into place, or a virus scanner has the file open.
+/// Repeats an access to a blob that Windows denies for a moment: while a virus
+/// scanner has the file open, for example.
 fn retry_transient<T>(mut access: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut attempt = 1;
     loop {
@@ -269,6 +275,29 @@ mod tests {
             });
             blobs.open(&hash).unwrap();
         });
+        assert_store_consistent(home.home());
+    }
+
+    #[test]
+    fn an_existing_blob_is_not_replaced() {
+        let home = TestHome::new();
+        home.open();
+        let (temp, blob) = (home.home().tmp().join("new"), home.home().tmp().join("old"));
+        fs::write(&temp, "new").unwrap();
+        fs::write(&blob, "old").unwrap();
+        install(&temp, &blob).unwrap();
+        assert_eq!(fs::read(&blob).unwrap(), b"old");
+        assert_store_consistent(home.home());
+    }
+
+    #[test]
+    fn a_failed_link_names_the_required_file_system() {
+        let home = TestHome::new();
+        home.open();
+        let (missing, blob) = (home.home().tmp().join("no"), home.home().tmp().join("blob"));
+        let error = install(&missing, &blob).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Io);
+        assert!(error.hint().unwrap().contains("hard links"));
         assert_store_consistent(home.home());
     }
 
