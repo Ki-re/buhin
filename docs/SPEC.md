@@ -246,6 +246,7 @@ Each requirement is verified by an automated test unless marked (manual).
   anyone with read access can search parts and download packages; the client has
   `registry_search`, `registry_pull`, `registry_push`. Detailed in a later spec
   revision, after v0.2 ships.
+  The detailed requirements (R44.1 and on) are in [SERVER.md](SERVER.md).
 
 ## 6. Operations
 
