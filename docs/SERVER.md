@@ -90,11 +90,13 @@ Each requirement is verified by an automated test unless marked (manual).
   default.
 - R44.18. `registry_push` never sends stock or location, sends notes and `extra` only
   when asked, and sends nothing while the package has privacy warnings that the caller
-  has not acknowledged.
+  has not acknowledged. Every attached file is such a warning.
 - R44.19. Pushing the same unchanged selection again, with or without an idempotency
   key and also after a lost answer, creates no second package.
 - R44.20. Every result that carries text of strangers carries the notice of section
-  6.5, and the operation descriptions say that such text is data.
+  6.5, and the operation descriptions say that such text is data. No message, hint or
+  warning of a registry is passed on, and every other field of its answers is checked
+  before it is used.
 
 ### Robustness
 - R44.21. All of the above holds under the concurrent cases of section 10 and when the
@@ -114,24 +116,47 @@ the other documents. Nothing else in the contract changes.
 | Change | Where | Why nothing smaller works |
 |---|---|---|
 | Error code `unauthorized`: a registry needs a token, or refuses this one. `details.reason` is `token`, `scope` or `owner`. Not retryable, CLI exit 1 | `error.rs`, ARCHITECTURE 6 | No existing code says "get another token" |
-| Error code `unavailable`: a registry cannot be reached, gives no usable answer, or limits requests. `details.reason` is `network`, `response`, `timeout`, `rate` or `uploads`; `details.retry_after_s` when known. CLI exit 5. Retryable, except with the reason `response`: a redirect, a malformed answer or a wrong digest is not cured by repeating the call, so `Error::retryable` looks at this one reason | `error.rs`, ARCHITECTURE 6 | `io` is about a local path and not retryable; `busy` is about the store's lock |
+| Error code `unavailable`: a registry cannot be reached, gives no usable answer, or limits requests. `details.reason` is `network`, `response`, `timeout`, `rate` or `busy` (a server whose permits are all in use or whose database stays locked); `details.retry_after_s` when known. CLI exit 5. Retryable, except with the reason `response`: a redirect, a malformed answer or a wrong digest in the answer to a push is not cured by repeating the call, so `Error::retryable` looks at this one reason | `error.rs`, ARCHITECTURE 6 | `io` is about a local path and not retryable; `busy` is about the store's lock |
 | The table of statuses gets both codes, as 500, for completeness: `buhin serve` serves no operation that returns them | DESIGN 5.3 | The table covers every code |
 | Conflict reason `quota` | `error.rs`, ARCHITECTURE 6 | The other reasons lead the caller to a wrong next step |
 | `const NETWORK: bool = false` in `Op`, and the field `network` of a registry entry: the operation reaches another machine or manages which ones are reached. The HTTP API lists and serves only operations with `PATHS == None && !NETWORK`; MCP sets `openWorldHint = NETWORK`. A registry test asserts that it is true exactly for the names that start with `registry_` | `op.rs`, `buhin-web`, `buhin-cli`, ARCHITECTURE 5 and 7 | `PATHS` cannot express it, and transports must not know operation names |
 | `prepare` is also the place of the network I/O of an operation, for reads and writes. The registry already calls it for both | ARCHITECTURE 5 | The text speaks of writes only |
 | The module `registry/` in `buhin-core`: the wire types of section 5, always compiled; the HTTP client, the registry list and the operations behind the cargo feature `registry`, which `buhin-cli` turns on and `buhin-server` does not | ARCHITECTURE 1 and 4 | Core "has no HTTP" today; the feature keeps an HTTP client and TLS out of the server |
 | One HTTP client crate with its TLS backend (section 6.7) | Approved dependencies of `buhin-core`, optional | TLS cannot be written by hand |
-| `database.rs`: `Database::open(path, &Schema { application_id, migrations })` and `begin(behavior)`, moved out of `store/mod.rs`, which then calls them. Same open protocol, busy retries, version check and error mapping | ARCHITECTURE 2 and 4 | The code is private and tied to one `application_id`; a copy would be a second open protocol |
-| `store/search.rs`: the term queries as a public function `hits_sql(query)` that returns the `UNION ALL` text and its parameters, over a table named `parts_fts` | ARCHITECTURE 4 | SPEC R5 would otherwise be implemented twice |
-| The parameter filter of `part_search` (its type and the function that resolves key, `eq`, `min` and `max` to a condition) is public | The file that has it | Same reason |
+| `database.rs`: `Database::open(path, &Schema { application_id, migrations })` and `begin(behavior)`, moved out of `store/mod.rs`, which then calls them. Same open protocol, busy retries, version check and error mapping. `connection_mut()` lets the server set a progress handler (section 4.4) | ARCHITECTURE 2 and 4 | The code is private and tied to one `application_id`; a copy would be a second open protocol |
+| `store/search.rs`: the term queries as a public function `hits_sql(query: &str) -> Option<(String, Vec<String>)>`: the `UNION ALL` text and its parameters, over a table named `parts_fts`; `None` for a query without terms. In `part_search` and on the server a query without terms (`""`, `" "`) is the same as no query: it filters nothing | ARCHITECTURE 4 | SPEC R5 would otherwise be implemented twice |
+| The parameter filter of `part_search` is public, in the form given below this table. It holds no SQL, because `part_params` is keyed by `part_id` in the store and by `part_seq` on the server; each side writes its own `EXISTS` | `params.rs` | Same reason |
 | `package::listing(part: &ManifestPart, pointer) → Listing { summary, params, text }`: the `PartSummary`, the resolved parameters and the text for the index of a part in a package. It uses the parameter code of `package_import`, the summary code of `load_summary` and the body of `reindex_part` | `package/` | The server must index what an import would store |
+| `Package::open_with(source, ReadLimits { max_manifest_bytes, max_package_parts })`, which `Package::open` calls with the limits of FORMAT.md, and the field `Package::manifest_size`. Reading stops at the manifest limit; the parts are counted before they are validated. The error is `package_invalid`, pointer `""` or `/parts`, with `details.limit` (the field's name) and `details.max` | `package/reader.rs`, `package/manifest.rs` | `open` reads and validates up to 64 MiB before a server could refuse, and does not tell the size |
 | `privacy_warnings` also counts parts with a non-empty `notes` in an offer, an attachment or the dimensions | `package/manifest.rs`, FORMAT "What a package contains" | It looks at the part's own notes only |
 | `registry_set` and `registry_remove` write one small file inside `run` | AGENTS rule 7 | The store's write lock is what keeps two processes from losing an update; a lock of its own would be a second mechanism |
 | Page size of `registry_search`: at most 100 instead of 500 | ARCHITECTURE 5, conventions for lists | Rows written by strangers can be large; this bounds an answer (section 6.7) |
 | `Home::registries()` is `registries.json`; `retry_transient` of the blob store is shared inside the crate and public for the server | `home.rs`, `store/blobs.rs` | One implementation of the Windows rename rule |
 | The exception for path operations also covers operations with `NETWORK`; six rows for the group `registry` | SPEC 4 and 6 | SPEC says that every other operation exists in every interface |
 | SQL also lives in `crates/buhin-server/src/db/`, for the server's own database only | AGENTS rule 3 | The server has a different schema; it never opens a personal store |
-| Approved dependencies of `buhin-server`: `buhin-core`, `axum`, `tokio`, `tokio-util` (`io`, to stream a file as a response), `rusqlite`, `serde`, `serde_json`, `clap` (`env`), `getrandom`, `sha2`, `uuid`; dev: `tempfile`; for section 11 also `buhin-web` and `maud` | ARCHITECTURE 4 | A new crate has no list yet |
+| Approved dependencies of `buhin-server`: `buhin-core`, `axum`, `tokio`, `tokio-util` (`io`, to stream a file as a response), `rusqlite` (`bundled`, `hooks` for the progress handler), `serde`, `serde_json`, `clap` (`env`), `getrandom`, `sha2`, `uuid`; dev: `tempfile`; for section 11 also `buhin-web` and `maud` | ARCHITECTURE 4 | A new crate has no list yet |
+
+The parameter filter:
+
+```rust
+pub struct ParamFilter {
+    pub eq: Option<Value>,
+    pub min: Option<Value>,
+    pub max: Option<Value>,
+}
+pub enum ParamMatch {
+    Text(String),                                  // equal to `text`
+    Number { min: Option<f64>, max: Option<f64> }, // `num` in this range, ends included
+}
+/// The canonical key and what its value must be; `field` is what an error names.
+pub fn resolve_filter(field: &str, key: &str, filter: &ParamFilter)
+    -> Result<(String, ParamMatch)>;
+```
+
+Keys and values are resolved by `params::resolve`, so aliases and notation are those of
+SPEC R3. `eq` gives `Text`, or `Number` with both ends equal when the value has a
+number. `invalid_input`: no field, `eq` together with `min` or `max`, a `min` or `max`
+without a number, and `min` above `max`.
 
 `PartSummary` is reused as it is. For a part in a registry, `on_hand` is 0,
 `archived` is false and `location` is absent; these three say nothing about the
@@ -150,10 +175,10 @@ crates/buhin-server/src/
   db/mod.rs      schema constant, open, transactions
   db/schema.sql  section 4.3
   db/accounts.rs accounts and tokens
-  db/packages.rs rows of a package: insert, withdraw, load, list
+  db/packages.rs rows of a package: insert, load by digest, page of parts, list, withdraw
   db/search.rs   the search query
   auth.rs        token format, lookup, scopes
-  limits.rs      rate limits and upload permits
+  limits.rs      rate limits, upload permits and search permits
   http/mod.rs    router, security headers, error responses, request log
   http/publish.rs, http/packages.rs, http/search.rs   the routes
 ```
@@ -161,7 +186,7 @@ crates/buhin-server/src/
 Dependency direction: `server → core`. A handler reads the request, then does all
 database and file work inside `spawn_blocking` with a database handle opened for that
 request, as the web view does. There is no connection pool and no state shared
-between requests except the settings, the rate limits and the upload permits.
+between requests except the settings, the rate limits and the permits.
 
 The server never opens a personal store and never calls `Buhin`.
 
@@ -174,6 +199,14 @@ buhin-server.db           SQLite database, WAL mode
 packages/ab/abcdef….buhin published files, named by digest (two-character fan-out)
 tmp/                      uploads in progress (same volume as packages/)
 ```
+
+Every command first looks for files in `packages/`, then for the database. When there
+are files and `buhin-server.db` is missing or has 0 bytes, it fails with `store`,
+`corrupt`, before it creates anything; the message names both paths and the hint says to
+restore the database file. Otherwise an empty database would be created, and the next
+start would delete every package as a file without a row. In this order the check never
+fails at a cold start by several processes: a file is only ever written after the
+database exists.
 
 The database is opened with the protocol of ARCHITECTURE section 2: `busy_timeout`
 first, the owner check, WAL, `synchronous = FULL`, foreign keys, migrations inside
@@ -213,7 +246,8 @@ CREATE TABLE packages (
   seq          INTEGER PRIMARY KEY,
   digest       TEXT NOT NULL UNIQUE CHECK (length(digest) = 64),
   account_id   INTEGER NOT NULL REFERENCES accounts (id),
-  size         INTEGER NOT NULL CHECK (size > 0),
+  size         INTEGER NOT NULL CHECK (size > 0),            -- bytes of the file
+  manifest_size INTEGER NOT NULL CHECK (manifest_size > 0),   -- of manifest.json, unpacked
   part_count   INTEGER NOT NULL CHECK (part_count >= 0),
   name         TEXT NOT NULL,
   description  TEXT NOT NULL,
@@ -277,7 +311,7 @@ SELECT p.summary, k.digest, k.name, k.published_at, a.name AS publisher
   FROM parts p
   JOIN packages k ON k.seq = p.package_seq
   JOIN accounts a ON a.id = p.account_id
-  -- only with a free text; <hits> is hits_sql(query), which yields (seq, score)
+  -- only when hits_sql(query) is not None; <hits> is its text, which yields (seq, score)
   JOIN (SELECT seq, count(*) AS terms, sum(score) AS score
           FROM (<hits>) GROUP BY seq) h ON h.seq = p.seq
  WHERE NOT EXISTS (SELECT 1 FROM parts n
@@ -294,13 +328,33 @@ SELECT p.summary, k.digest, k.name, k.published_at, a.name AS publisher
 - A part that a newer package of the same publisher leaves out stays visible from the
   older package until that one is withdrawn.
 - `total` counts all matching rows, in the same transaction.
+- A parameter filter is `EXISTS (SELECT 1 FROM part_params v WHERE v.part_seq = p.seq AND
+  v.key = ? AND …)`, with `v.text = ?` or a range of `v.num` from its `ParamMatch`.
 
 | Filter | Condition |
 |---|---|
 | `category` | Equal; an unknown category is `invalid_input` |
 | `manufacturer`, `mpn` | Equal by `mfr_key`, `mpn_key`; a value without a key, such as `n/a`, is `invalid_input` |
 | `tags` | The part has all of them; compared by `name_key` |
-| `params` | As in `part_search`: a map from key to `{ eq, min, max }`, resolved by the shared function; all must hold; a part without the parameter does not match |
+| `params` | As in `part_search`: a map from key to `{ eq, min, max }`, resolved by `resolve_filter` (section 3); all must hold; a part without the parameter does not match |
+
+**Cost.** A term of one or two characters reads the whole index, and `total` needs every
+match, so a search is bounded in two ways:
+
+- It needs one of `--max-searches` permits, taken after the input was checked and before
+  a blocking thread is used. There is no queue: without a permit the answer is 503
+  `unavailable`, `busy`. The permit moves into the blocking task, so a client that
+  disconnects cannot free it early. Searches therefore never take more than these
+  threads from publishing and downloads.
+- All its statements together have `--search-seconds`. A progress handler on the
+  connection (every 1000 steps of SQLite) compares the clock with the deadline and stops
+  the statement. An interrupt handle would not do: it has no effect between two
+  statements. `db/search.rs` maps `SQLITE_INTERRUPT` to 503 `unavailable`, `timeout`,
+  with the hint to use fewer or longer terms.
+
+As a guide, measured with SQLite 3.51 on 24 MiB of text: one short term takes 0.1 s, 20
+short terms 2.5 s, and the handler stops a query within milliseconds of its deadline. An
+operator whose registry outgrows the default raises `--search-seconds`.
 
 ### 4.5 Publishing
 
@@ -312,8 +366,10 @@ blocking task, so a client that disconnects cannot free it early.
 1. **Receive.** Stream the body to `tmp/<random uuid>`, counting bytes. More than the
    size limit stops the upload. A pause of more than 30 seconds, or more than 10
    minutes in all, ends it too. `fsync` the file.
-2. **Open** the file with `Package::open`, which validates the archive and the whole
-   manifest.
+2. **Open** the file with `Package::open_with` and the settings `--max-manifest-mib` and
+   `--max-package-parts`, which validates the archive and the whole manifest. These
+   limits are far below those of FORMAT.md, because the texts of the manifest are stored
+   and indexed unpacked: without them a file of 0.5 MiB can become 140 MiB of database.
 3. **Index data.** `package::listing` for every part. A parameter that does not parse
    is `package_invalid`, as in `package_import`.
 4. **Registry rules**, the only two beyond those of `package_import`, each
@@ -328,8 +384,9 @@ blocking task, so a client that disconnects cannot free it early.
    1. The token is still not revoked, else `unauthorized`.
    2. Look up the digest. Visible: answer with the existing record, `created: false`.
       Withdrawn: `conflict`, `archived`.
-   3. Check both account limits against the visible packages of the account, else
-      `conflict`, `quota`.
+   3. Check both account limits against the visible packages of the account, this one
+      included, else `conflict`, `quota`. The bytes of a package are `size +
+      manifest_size`: the file and the unpacked manifest.
    4. Insert the package row, the parts, the parameters and the index rows.
    5. Rename the temp file to `packages/<aa>/<digest>.buhin`, creating the fan-out
       directory, replacing a file that is already there, and retrying as the blob
@@ -337,17 +394,20 @@ blocking task, so a client that disconnects cannot free it early.
    6. `COMMIT`.
 7. The temp file is removed on every path that did not rename it.
 
-The rename is inside the transaction because the write lock then orders it against
-every other publication, withdrawal and clean-up of the same digest, with no further
-protocol. It is one directory operation, not slow I/O. A file at the destination
-without a visible row is always left over and may be replaced.
+The rename is inside the transaction because the write lock then orders it against every
+other publication, withdrawal and clean-up of the same digest, with no further protocol.
+It is one directory operation, not slow I/O. What holds the lock longest is the index:
+measured, 2 MiB of manifest take about 2 s with words and 10 s with random characters,
+the worst case, and 4 MiB of random characters 15 to 30 s. This is why
+`--max-manifest-mib` ends at 4: other writers give up after 30 s. A file at the
+destination without a visible row is always left over and may be replaced.
 
 Consequences:
 
 | Case | Result |
 |---|---|
 | The same account publishes a visible digest again | Success, `created: false`, nothing changes. This is how a client retries after a lost answer |
-| Another account publishes a visible digest | Success, `created: false`, `publisher` is the first account. The package stays theirs, and a warning says so |
+| Another account publishes a visible digest | Success, `created: false`, `publisher` is the first account and `owned` is false. The package stays theirs |
 | The same digest with different file bytes (other compression, extra entries, which readers ignore) | The same package by FORMAT.md. The first file stays |
 | Two clients publish one digest at once | Both are validated; the lock orders the commits; one gets `created: true`, the other `created: false` |
 | A withdrawn digest is published again, by anyone | `conflict`, `archived`. A changed package has another digest |
@@ -368,15 +428,18 @@ A download that has opened the file before is completed. A download that finds t
 but no file reads the row again: withdrawn is `not_found`; still visible is `store`,
 `corrupt`.
 
-Removing an account, in one transaction: set `removed_at`, revoke its tokens and
-withdraw its visible packages as `operator`. Its name is never given out again, so
-nobody can take over the identity.
+Removing an account: one transaction sets `removed_at` and revokes its tokens, so that
+nothing new can be published; then each visible package is withdrawn as `operator` in a
+transaction of its own, so that a thousand packages do not hold the write lock at once.
+A removal that was interrupted is completed by repeating the command. Its name is never
+given out again, so nobody can take over the identity.
 
 ### 4.7 Start and stop
 
 At start, before the port is opened:
 
-1. Check the settings, create the directories, open and migrate the database.
+1. Check the settings, look for a lost database (section 4.2), create the directories,
+   open and migrate the database.
 2. Remove files in `tmp/` that are older than 24 hours.
 3. In one `BEGIN IMMEDIATE` transaction, remove every file in `packages/` that has no
    visible row. The lock keeps a publication by another process out.
@@ -397,10 +460,13 @@ by hash. A revoked token fails after the comparison. The answer never says which
 failed.
 
 Rate limits are token buckets in memory, one per address and one per token, each with a
-capacity of one minute's requests and refilled evenly. An IPv6 address counts by its
-/64 network. Every request counts for its address; a request with a valid token also
-counts for the token. When the map has more than 10 000 entries, full buckets are
-dropped. A restart forgets the buckets, which is harmless.
+capacity of one minute's requests and refilled evenly. An IPv4-mapped IPv6 address
+(`::ffff:203.0.113.7`) is first converted to the IPv4 address, whether it is that of the
+connection or a forwarded one; otherwise all IPv4 clients of a dual-stack listener would
+share one bucket. After that an IPv6 address counts by its /64 network. Every request
+counts for its address; a request with a valid token also counts for the token. When the
+map has more than 10 000 entries, full buckets are dropped. A restart forgets the
+buckets, which is harmless.
 
 ### 4.9 Command line
 
@@ -426,9 +492,10 @@ package remove <digest>
 - `token add` prints `{ "token_id", "account", "scope", "token" }`. No other command
   prints a token. An unknown or removed account is `not_found`.
 - The lists are `{ items, total }` without paging: accounts with `name`, `created_at`,
-  `removed_at`, `packages`, `bytes`; tokens with `token_id`, `account`, `scope`,
-  `created_at`, `revoked_at`; packages with `digest`, `name`, `publisher`, `size`,
-  `part_count`, `published_at`, `withdrawn_at`, `withdrawn_by`.
+  `removed_at`, `packages`, `bytes` (as counted for the limit); tokens with `token_id`,
+  `account`, `scope`, `created_at`, `revoked_at`; packages with `digest`, `name`,
+  `publisher`, `size`, `manifest_size`, `part_count`, `published_at`, `withdrawn_at`,
+  `withdrawn_by`.
 - `account remove`, `token revoke` and `package remove` can be repeated. They work
   while the server runs and hold from the next request on.
 
@@ -443,9 +510,13 @@ Each flag can be given as a variable: `BUHIN_SERVER_` and its name in capitals w
 | `--anonymous-read` | off | | Reading needs no token |
 | `--trust-proxy` | off | | Use `X-Forwarded-For` (section 9) |
 | `--max-package-mib` | 128 | 1 to 1024 | Size of one package file |
+| `--max-manifest-mib` | 2 | 1 to 4 | Size of the unpacked `manifest.json` of one package |
+| `--max-package-parts` | 2000 | 1 to 10000 | Parts of one package |
 | `--max-account-packages` | 1000 | 1 or more | Visible packages of one account |
-| `--max-account-mib` | 5120 | 1 or more | Bytes of the visible packages of one account |
+| `--max-account-mib` | 5120 | 1 or more | Bytes of the visible packages of one account: files plus unpacked manifests |
 | `--max-uploads` | 4 | 1 to 64 | Uploads at the same time, for the whole server |
+| `--max-searches` | 4 | 1 to 64 | Searches at the same time, for the whole server |
+| `--search-seconds` | 5 | 1 to 20 | Time for the database work of one search |
 | `--rate-per-token` | 120 | 1 or more | Requests per minute |
 | `--rate-per-address` | 300 | 1 or more | Requests per minute |
 | `--max-page-size` | 100 | 20 to 100 | Largest `limit` |
@@ -493,17 +564,19 @@ The body is the error object of ARCHITECTURE section 6.
 | `unauthorized` | 401 | Any: no token where one is needed, or a token that is not valid. `details.reason` is `token`; the response has `WWW-Authenticate: Bearer` |
 | `unauthorized` | 403 | The token has no `publish` scope (`scope`), or the package belongs to another account (`owner`) |
 | `not_found` | 404 | No such path (`details.kind` = `route`), package or publisher. A withdrawn package is not told apart from an unknown one |
-| `conflict` | 409 | `archived`: the digest was withdrawn. `quota`: an account limit, with `details.limit` (the setting's name) and `details.max` |
+| `conflict` | 409 | `archived`: the digest was withdrawn. `quota`: an account limit, with `details.limit` (`max_account_packages` or `max_account_bytes`) and `details.max` |
 | `package_invalid` | 422 | The package breaks a rule of FORMAT.md or section 4.5; `details.pointer` |
-| `package_invalid` | 413 | The file is over the size limit; `details.pointer` is `""`, `details.max` is the limit in bytes |
+| `package_invalid` | 413 | The package is over a limit of this server: `details.limit` is `max_package_bytes` or `max_manifest_bytes` with the pointer `""`, or `max_package_parts` with the pointer `/parts`; `details.max` |
 | `unavailable` | 408 | An upload was too slow (`timeout`) |
+| `unavailable` | 503 | A search took too long (`timeout`) |
 | `unavailable` | 429 | Any: too many requests (`rate`), with `Retry-After` |
-| `unavailable` | 503 | All upload permits are in use (`uploads`), with `Retry-After` |
+| `unavailable` | 503 | All permits for uploads or for searches are in use (`busy`), with `Retry-After` |
 | `busy` | 503 | Any: the database stayed locked, with `Retry-After: 1` |
 | `store` | 500 | Any: the database or a package file is damaged |
 | `internal` | 500 | Any: a bug, or the disk of the server failed. The message is general; the cause is in the log only |
 
 `invalid_input` and `package_invalid` have the statuses that the web view uses.
+`details.limit` is always a name of section 5.4, in the unit of that name.
 `Retry-After` is in whole seconds and equals `details.retry_after_s`. Messages name
 fields, pointers and limits, never file paths of the server and never text from a
 package. A refused upload is answered without waiting for the rest of the body, and
@@ -532,7 +605,7 @@ No input. A valid token adds `account`.
 | `version` | string | Version of the binary |
 | `package_version` | integer | Newest `version` of the package format it reads |
 | `anonymous_read` | boolean | Whether reading needs no token |
-| `limits` | object | `max_package_bytes`, `max_account_packages`, `max_account_bytes`, `max_uploads`, `requests_per_minute_token`, `requests_per_minute_address`, `default_page_size`, `max_page_size`, all integers |
+| `limits` | object | `max_package_bytes`, `max_manifest_bytes`, `max_package_parts`, `max_account_packages`, `max_account_bytes`, `max_uploads`, `max_searches`, `search_seconds`, `requests_per_minute_token`, `requests_per_minute_address`, `default_page_size`, `max_page_size`, all integers |
 | `account` | object, optional | `name`, `scope`, `packages`, `bytes`: the account of the token and what it uses |
 
 ### 5.5 `POST /api/v1/packages`
@@ -547,13 +620,14 @@ Response: 201 when the package is new, 200 when it was visible already.
 | `digest` | string | Computed by the server |
 | `created` | boolean | Whether this request made it visible |
 | `publisher` | string | The account it belongs to |
+| `owned` | boolean | Whether that is the account of the token. `false` means that another account published this package first and that it stays theirs |
 | `published_at` | timestamp | |
 | `size` | integer | Bytes of the stored file |
 | `part_count` | integer | |
-| `warnings` | array of strings | What the reader tolerated, such as an unknown category; and when the package belongs to another account: "this package was already published by another account and stays theirs" |
+| `warnings` | array of strings | What the reader tolerated, such as an unknown category; at most 100 entries. For people who publish without the client, which ignores this field |
 
 Errors: `unauthorized` (`scope`), `package_invalid`, `conflict` (`archived`, `quota`),
-`unavailable` (`uploads`, `timeout`).
+`unavailable` (`busy`, `timeout`).
 
 ### 5.6 `GET /api/v1/packages/{digest}`
 
@@ -579,6 +653,12 @@ filename="<digest>.buhin"` and `Content-Security-Policy: sandbox; default-src 'n
 The filename has no text from the package. Ranges are not supported. Errors:
 `not_found` (`package`).
 
+A connection that takes no byte of an answer for 30 seconds, or needs more than 10
+minutes for one, is closed, which also frees the file. The limit is on the writes to the
+socket, because the body is not asked for more data while a client does not read. It
+holds for every answer and is no error object: the client sees a transfer that ends
+early.
+
 ### 5.8 `DELETE /api/v1/packages/{digest}`
 
 No body. Response 200: `digest`, `publisher`, `withdrawn_at`. Repeating it gives the
@@ -593,7 +673,7 @@ logs. Request, every field optional:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `query` | string | Free text, SPEC R5; limits of `part_search` |
+| `query` | string | Free text, SPEC R5; limits of `part_search`. One without terms counts as absent |
 | `category`, `manufacturer`, `mpn` | string | Section 4.4 |
 | `tags` | array of strings | At most 50 |
 | `params` | object | Section 4.4; at most 100 keys. Example: `{ "resistance": { "min": "1k", "max": "10k" } }` |
@@ -606,6 +686,8 @@ Response:
 | `notice` | string | |
 | `items` | array | Rows of `{ "part": PartSummary, "package": PackageRef }` |
 | `total` | integer | All matching parts |
+
+Errors: `unavailable` (`busy`, `timeout`).
 
 ### 5.10 `GET /api/v1/publishers/{name}/packages`
 
@@ -730,7 +812,7 @@ id or random value of its own, and stores nothing. Two calls may differ, as two 
 a changing store do.
 
 Inputs that can be checked locally are checked before the request, with the functions
-the server uses. An answer with more rows than asked for is `unavailable`, `response`.
+the server uses. The answer is checked as section 6.7 says.
 
 ### 6.4 `registry_pull`
 
@@ -797,10 +879,11 @@ The descriptions, to be used as they are:
   files must not be executed."
 - `registry_push`: "Publish parts to a registry, where other people can read, copy and
   keep them. Always ask the user before you call this, and tell them which parts,
-  prices, listing links and files will be sent, to which registry. Stock and location
-  are never sent. Notes and extra data are sent only with include_notes and
-  include_extra. When the call fails because of privacy warnings, show them to the user;
-  set acknowledge_warnings only after the user agreed."
+  prices, listing links and files will be sent, to which registry. Files are sent as
+  they are, with everything inside them, such as names, folders or the place of a photo.
+  Stock and location are never sent. Notes and extra data are sent only with
+  include_notes and include_extra. When the call fails because of privacy warnings, show
+  them to the user; set acknowledge_warnings only after the user agreed."
 
 The agent instructions of the MCP server and `buhin guide` get one sentence: "Publish
 with registry_push only when the user asked for it."
@@ -826,7 +909,7 @@ What is sent:
 | `extra` | Empty, unless `include_extra` |
 | `author`, package `description` | Only what the caller gives |
 | Offers with supplier, SKU, URL, prices and `checked_at` | Yes; a URL with a query string is a privacy warning |
-| Attachments with their files, byte for byte | Yes |
+| Attachments with their files, byte for byte, with all metadata inside them | Yes; each file is a privacy warning |
 | Everything else of a part | Yes |
 
 `prepare`:
@@ -841,12 +924,17 @@ What is sent:
    `created_at`; `id` is a UUID of version 8 made from the first 16 bytes of the SHA-256
    of the manifest written with the nil UUID as its `id` (`uuid::Builder` sets the
    version bits; no new feature of the crate is needed).
-4. If `privacy_warnings` finds any and `acknowledge_warnings` is false: `invalid_input`
-   for `acknowledge_warnings`, with `details.warnings`. Nothing was sent.
+4. Collect the warnings: those of `privacy_warnings`, and one for each attachment with
+   the part's name, the filename and the size, saying that the file is sent with
+   whatever is inside it, such as an author, local paths or the position of a photo.
+   Only a push lists files; an export stays on the machine. After 100 files, one last
+   warning gives the number and the size of the others and says to push fewer parts to
+   see each. If there is any warning and `acknowledge_warnings` is false:
+   `invalid_input` for `acknowledge_warnings`, with `details.warnings`. Nothing was sent,
+   and no connection was made.
 5. Write the package with `write_package` to a temp file; blobs never change, so no
    transaction is needed. More than 1 GiB is `invalid_input`.
-6. Upload it with `POST /api/v1/packages`. Compare the digest in the answer with the
-   digest `write_package` returned; a difference is `unavailable`, `response`.
+6. Upload it with `POST /api/v1/packages` and check the answer as section 6.7 says.
 
 `run` returns the answer; the store does not change. The operation is a write because it
 changes something outside, must not be marked read-only for agents, and may have an
@@ -858,10 +946,11 @@ inventory changed in between, the result is another package, which is correct. A
 of Buhin with another `generator` text also makes another package.
 
 Output: `registry`, `digest`, `created`, `publisher`, `published_at`, `name`,
-`part_count`, `size`, `warnings` (the acknowledged ones and those of the server).
-`created: false` means that the registry had exactly this package. For a withdrawn one
-the error is `conflict`, `archived`, with the hint to change the name, the description
-or the parts.
+`part_count`, `size`, `warnings` (the acknowledged ones; for `owned: false` also the
+client's own text that another account published this package first and that it stays
+theirs). `created: false` means that the registry had exactly this package. For a
+withdrawn one the error is `conflict`, `archived`, with the hint to change the name, the
+description or the parts.
 
 There is no operation to withdraw: it is rare, and a request is enough. The file in this
 example holds the `Authorization` line:
@@ -874,8 +963,11 @@ curl -X DELETE -H @token-header.txt https://parts.example.com/api/v1/packages/<d
 
 Rules, whatever the crate:
 
-- Time limits: 10 s to connect, 30 s for a whole JSON exchange, 10 minutes for a whole
-  transfer of a file, and 30 s without progress in a transfer.
+- Time limits: 10 s to connect; 30 s for a whole JSON exchange; 10 minutes for a whole
+  upload or download with its answer; and 30 s without progress while the body of an
+  upload is sent or a file is received. The wait for the answer after an upload is not a
+  lack of progress and is bounded by the 10 minutes only: the server validates and
+  hashes the package and may wait for its lock before it answers.
 - No retries. The errors say `retryable`, every operation can be repeated, and the
   caller decides. This is less code than a second retry policy.
 - No redirects: any 3xx is `unavailable`, `response`. A redirect could carry the token
@@ -891,12 +983,31 @@ Rules, whatever the crate:
 - `User-Agent` is `buhin/<version>`. Nothing about the user, the machine or the actor is
   sent.
 
+**A successful answer** is checked before anything of it is used. A field that is missing
+or breaks a rule makes the whole answer `unavailable`, `response`; fields this document
+does not define are dropped.
+
+| Field | Rule |
+|---|---|
+| `digest` | `validate::sha256`; after a push, equal to the digest `write_package` returned |
+| `publisher` | Equal to its own `slug` |
+| `published_at`, ids, prices, currencies, attachment kinds | Their types of section 4 of ARCHITECTURE |
+| `created`, `owned` | Booleans |
+| `part_count`, `size` of a push | The number of parts that was sent; at least 1, and with `created: true` the number of bytes that was sent |
+| `total` | At least the number of rows |
+| `items` | Not more rows than asked for |
+| `package.name` | `validate::name` |
+| `part` | At most 64 KiB of JSON. Every text, list and number within the limits of `validate.rs`; at most 100 `best_prices`; a `filename` equal to its own `safe_filename`; `on_hand` 0, `archived` false, no `location` |
+| `part.category`, `part.stock_unit` | In the form of `validate::param_key`. A name the catalog does not have is kept: a newer server may know more |
+| `notice`, `warnings` | Ignored |
+
 What a registry's failure becomes:
 
 | Answer | Error |
 |---|---|
-| Error object with `invalid_input`, `unauthorized`, `not_found`, `conflict` or `package_invalid` | The same code |
-| Error object with `unavailable` or `busy` | `unavailable`, with `details.reason` and `details.retry_after_s` when valid |
+| Error object with `invalid_input`, `unauthorized`, `not_found`, `conflict` or `package_invalid`, with a code and a reason that section 5 gives for the route | The same code |
+| Error object with `unavailable` and the reason `rate`, `busy` or `timeout` | `unavailable` with this reason |
+| Error object with `busy` | `unavailable`, `busy` |
 | Any other error object, status, content type or JSON | `unavailable`, `response`, with `details.status` |
 | 502, 503 or 504 without an error object: the proxy is up and the server is not | `unavailable`, `network` |
 | No connection, name or valid certificate | `unavailable`, `network` |
@@ -905,13 +1016,22 @@ What a registry's failure becomes:
 A server that reports `internal` or `store` is `unavailable`, `response`: repeating the
 call at once does not help, and the hint says to tell the operator.
 
-The client builds every error itself. `details.registry` is the registry's name. The
-message is "the registry `<name>` answered: " and the received message, without control
-characters and cut to 200 characters. A received `hint` is dropped, because a hint tells
-an agent what to do next; the client gives its own per code. Of the received `details`
-only a `reason` this document defines, a `field` or `pointer` of at most 200 characters,
-and numbers under `max` and `retry_after_s` are kept. A body that is not an error object
-is never quoted.
+The client builds every error itself. Message and hint are its own texts, one for each
+operation, code and reason, with the name of the registry. No text it received is ever
+part of an error, neither from an error object nor from another body, a header or the
+HTTP crate: it is a stranger's text, and a registry or a proxy can echo the
+`Authorization` header in it. `details` has only:
+
+| Field | Value |
+|---|---|
+| `registry` | The name of the registry |
+| `status` | The HTTP status, for `unavailable`, `response` |
+| `reason` | One that this document defines for the code |
+| `kind`, `id` of `not_found` | From the client's own request: `package` and the digest it asked for. Another received `kind`, such as `route`, is `unavailable`, `response`: the address is not that of a registry |
+| `field` of `invalid_input` | The received one when it is the path of a value the client sent in this request, such as `params.resistance.min`; otherwise the error is `unavailable`, `response` |
+| `pointer` of `package_invalid` | The received one when it leads to a value in the manifest the client sent, otherwise `""` |
+| `limit` | The received one when it is a name of section 5.4 |
+| `max`, `retry_after_s` | The received integers, `max` from 0 and `retry_after_s` from 1 to 3600; otherwise left out |
 
 **The crate.** It must be blocking, because core has no async runtime. That excludes
 `reqwest`, whose blocking interface starts one. Candidates, in the order to try:
@@ -940,15 +1060,15 @@ ARCHITECTURE section 4.
 
 | Threat | Rules that answer it |
 |---|---|
-| **Hostile uploader**: archive bombs, path tricks, false hashes, floods | Only accounts the operator made can publish. Size cap while streaming; at most `--max-uploads` validations at once, each bounded by the limits of FORMAT.md. Blobs are verified into a sink; no entry name or `filename` is ever a path; the stored name is the computed digest. Account and rate limits |
+| **Hostile uploader**: archive bombs, path tricks, false hashes, floods | Only accounts the operator made can publish. Size cap while streaming; at most `--max-uploads` validations at once, each bounded by the limits of FORMAT.md and the lower ones of section 4.10 for the manifest and the parts. The account limit counts unpacked manifests, so compression hides nothing. Blobs are verified into a sink; no entry name or `filename` is ever a path; the stored name is the computed digest. Account and rate limits |
 | **Uploader who takes a name or overwrites others** | The publisher is the account of the token, never the `author` of the manifest. A digest belongs to its first publisher. Versions of a part are compared within one publisher only. Names of removed accounts are not reused |
 | **Package content aimed at agents**: instructions in names, notes, file names | Results are typed fields under a notice; the descriptions say it is data; error messages do not quote it. Page size and summary size are bounded, so a result cannot flood a context without limit. `replace` is never a default |
 | **Package content aimed at people**: scripts, active files | The API sends JSON with `nosniff` and a policy that loads nothing. Files are sent as attachments with a sandbox policy. The server does not execute, render or parse attachments. Pages escape all text |
-| **Hostile or curious anonymous reader** | Reading needs a token by default. Limits per address. Unknown and withdrawn packages look the same. `--anonymous-read` makes the content public to everybody who can reach the server, including web pages in the browsers of those people through DNS tricks; the guide says to use it only for content that may be public |
+| **Hostile or curious anonymous reader** | Reading needs a token by default. Limits per address. Few searches run at once and each has a deadline, so slow ones cannot stop publishing or downloads; they can still use up the search permits, against which `--rate-per-address` or a token for reading helps. A reader that stalls is disconnected. Unknown and withdrawn packages look the same. `--anonymous-read` makes the content public to everybody who can reach the server, including web pages in the browsers of those people through DNS tricks; the guide says to use it only for content that may be public |
 | **Stolen token** | It can do what its scope allows, never more than its account: read tokens for readers. `token revoke` holds from the next request on. Tokens are not in logs, URLs or the database |
 | **Stolen database or backup** | Token hashes of 256-bit secrets are useless. The content is what was published |
-| **Hostile registry operator, or a taken-over registry** | The client verifies digest, sizes and hashes and validates everything as in `package_import`. It imports only on request and skips existing parts. A digest shows that the file is the one that was listed, not that the listing is honest; there are no signatures in v0.3. No redirects; the token goes to its own address only; answers are bounded and errors rebuilt (section 6.7). The operator sees searches and the address of the client; the description says not to send private information |
-| **An agent talked into sending data away** | `registry_push` needs a configured registry with a token, takes no URL, refuses unacknowledged warnings, and is marked as open-world and destructive in MCP, so clients can ask. `registry_set` tells the agent to take addresses only from the user. This protects a cooperative agent; a process that runs as the user can always read the user's files |
+| **Hostile registry operator, or a taken-over registry** | The client verifies digest, sizes and hashes and validates everything as in `package_import`. It imports only on request and skips existing parts. A digest shows that the file is the one that was listed, not that the listing is honest; there are no signatures in v0.3. No redirects; the token goes to its own address only; answers are bounded, every field of them is checked, and errors are rebuilt without any received text (section 6.7). The operator sees searches and the address of the client; the description says not to send private information |
+| **An agent talked into sending data away** | `registry_push` needs a configured registry with a token, takes no URL, refuses unacknowledged warnings, of which every file is one, and is marked as open-world and destructive in MCP, so clients can ask. `registry_set` tells the agent to take addresses only from the user. This protects a cooperative agent; a process that runs as the user can always read the user's files |
 | **A web page in the user's browser that calls `buhin serve`** | No `registry_*` operation is listed or served over HTTP; the answer is `unknown_op`. The local API therefore has no way to make a request to any host or to change where requests go. This comes on top of the `Host`, `Origin` and `Content-Type` rules of ARCHITECTURE section 7 |
 | **A web page that calls the registry server** | No CORS headers and no cookies: a page can neither read an answer nor use a token |
 
@@ -959,15 +1079,24 @@ The settings are in section 4.10. What happens at each:
 | Limit | Default | Status and error | `Retry-After` |
 |---|---|---|---|
 | Package file | 128 MiB | 413 `package_invalid`; at once when `Content-Length` is too large, else when the count passes the limit | No |
+| Unpacked manifest of a package | 2 MiB | 413 `package_invalid`, `max_manifest_bytes`; reading stops at the limit | No; the hint says to publish fewer parts per package |
+| Parts of a package | 2000 | 413 `package_invalid`, `max_package_parts` | No; the same hint |
 | Visible packages of an account | 1000 | 409 `conflict`, `quota` | No; the hint says to withdraw packages or ask the operator |
-| Bytes of an account | 5 GiB | 409 `conflict`, `quota` | No |
+| Bytes of an account, files plus unpacked manifests | 5 GiB | 409 `conflict`, `quota` | No |
 | Requests per token | 120 per minute | 429 `unavailable`, `rate` | Seconds until the next request is allowed, at least 1 |
 | Requests per address | 300 per minute | 429 `unavailable`, `rate` | The same |
-| Uploads at once | 4 | 503 `unavailable`, `uploads`; there is no queue | 5 |
+| Uploads at once | 4 | 503 `unavailable`, `busy`; there is no queue | 5 |
+| Searches at once | 4 | 503 `unavailable`, `busy`; there is no queue | 1 |
+| Time of a search | 5 s | 503 `unavailable`, `timeout`; the statement is stopped | No; the hint says to use fewer or longer terms |
 | Page size | 20, at most 100 | 422 `invalid_input`, `limit` | No |
 | Upload time | 30 s pause, 10 minutes in all (fixed) | 408 `unavailable`, `timeout` | No |
+| Time to send an answer | 30 s pause, 10 minutes in all (fixed) | The connection is closed (section 5.7) | No |
 | JSON body | 64 KiB (fixed) | 413 `invalid_input`, `body` | No |
 | Part summary | 64 KiB (fixed) | 422 `package_invalid` | No |
+
+For the disk, plan the files plus 8 bytes of database for each byte of unpacked manifest;
+measured, text takes 2 to 7. With the defaults one account can therefore use at most
+about 5 GiB of files and 16 GiB of database.
 
 An account limit is checked only at the commit, not before the upload: publishing a
 visible package again has to succeed also when the account is full. Lowering a limit
@@ -978,7 +1107,8 @@ changes nothing that is already published.
 - **Process.** `buhin-server serve --bind 127.0.0.1:8780` behind a reverse proxy that
   terminates TLS. The server speaks plain HTTP/1.1 and has no TLS settings. The proxy
   must pass the `Authorization` header, allow bodies of `--max-package-mib`, allow 10
-  minutes for an upload, limit idle and slow connections, and not log `Authorization`.
+  minutes for an upload and its answer (many proxies give up after 60 s of silence),
+  limit idle and slow connections, and not log `Authorization`.
 - **Forwarded headers.** Without `--trust-proxy` all of them are ignored, and the client
   address is that of the connection. With it, the client address is the last entry of
   the last `X-Forwarded-For` header, which is the one the nearest proxy added; when it
@@ -996,13 +1126,17 @@ changes nothing that is already published.
 - **Backup, stopped.** Stop the server, copy the whole data directory, start it. This is
   the recommended way.
 - **Backup, running.** First take a snapshot of the database with SQLite itself:
-  `sqlite3 buhin-server.db ".backup 'copy.db'"`; then copy `packages/`. Never copy
+  `sqlite3 buhin-server.db ".backup 'copy.db'"`; then copy `packages/`. In the backup the
+  snapshot must be named `buhin-server.db`. Never copy
   `buhin-server.db` alone with a file tool while the server runs: recent changes are in
   the `-wal` file, and the copy can be damaged. The order matters: files are only ever
   added or, after a withdrawal, deleted, so the copy has every file of the snapshot
   except those withdrawn in between. The start of the restored server logs these; remove
   them with `package remove`. `tmp/` is not needed.
-- **Restore.** Put the copy in place as the data directory and start the server.
+- **Restore.** Put the copy in place as the data directory: the database named
+  `buhin-server.db`, without a `-wal` or `-shm` file of another database beside it, and
+  `packages/`. Then start the server. Without a database of this name it refuses to start
+  and deletes nothing (section 4.2).
   Packages that were withdrawn and tokens that were revoked after the backup are back;
   withdraw and revoke them again.
 - **Log.** One line per request on stderr: time, client address, account name or `-`,
@@ -1017,17 +1151,17 @@ changes nothing that is already published.
 
 | Level | Where | What |
 |---|---|---|
-| Unit | next to the code | Token format and comparison, buckets with a given clock, client address, settings |
+| Unit | next to the code | Token format and comparison, buckets with a given clock, client address and its bucket (`203.0.113.7` and `::ffff:203.0.113.7` share one, two mapped addresses do not, as the connection and in `X-Forwarded-For`), settings |
 | Server | `buhin-server/tests/` | Each route over a real socket on a temporary data directory, with every error it can return; the command line as a process |
 | Client | `buhin-core/tests/registry_ops.rs` | Each operation against a small test server that can answer wrongly, slowly, with a redirect or with too much |
 | End to end | `buhin-server/tests/end_to_end.rs` | Two `TestHome`s and a server: push, search, pull |
 
 Every server test ends with `assert_server_consistent`, a test helper: every visible
-package has a file whose digest and size match its row and whose manifest gives the
-rows in `parts`, `part_params` and `parts_fts`; a withdrawn package has none of these
-and no file; there is no file without a visible row, apart from the case of a killed
-process before the next start; no row of `parts_fts` or `part_params` lacks its part.
-Every client test ends with `testkit::assert_store_consistent`.
+package has a file whose digest, size and manifest size match its row and whose manifest
+gives the rows in `parts`, `part_params` and `parts_fts`; a withdrawn package has none
+of these and no file; there is no file without a visible row, apart from the case of a
+killed process before the next start; no row of `parts_fts` or `part_params` lacks its
+part. Every client test ends with `testkit::assert_store_consistent`.
 
 Cases of concurrency and idempotency that must exist:
 
@@ -1053,8 +1187,11 @@ Cases of concurrency and idempotency that must exist:
 - the server killed at random during uploads and withdrawals, then started: consistent,
   and every acknowledged change is there;
 - a package that fails in the last blob: no row, no file, `tmp/` empty;
-- an older binary on a migrated database: `too_new` at start, `upgraded` in a running
-  process;
+- an older binary on a migrated database: `store`, `too_new`, at start and at the next
+  request of a running process, which opens its own handle. (`upgraded` needs a migration
+  between open and begin; the tests of `Database` cover it);
+- `account remove` killed between two packages, then repeated: nothing of the account is
+  visible;
 - parallel `registry_set` with different names from several processes: no entry is lost;
   `registry_list` meanwhile never fails or sees half a file;
 - parallel `registry_push` of one selection without a key: one package;
@@ -1063,6 +1200,35 @@ Cases of concurrency and idempotency that must exist:
 - a replay of `registry_pull` and `registry_push` with their key while the registry is
   down: the first result;
 - parallel `registry_pull` of one package: each part exists once.
+
+Cases of limits, start and hostile answers that must exist:
+
+- a small file whose manifest unpacks to more than `--max-manifest-mib`, and one with too
+  many parts: 413, no row, no file. The same with highly compressible manifests just
+  within the limit until the account is full: `quota` comes from the unpacked bytes;
+- more searches than permits: the rest get 503 `busy` at once, while a publication and a
+  download succeed; a client that disconnects gives its permit back when its search ends;
+- a search of 20 short terms over an index too large for `--search-seconds 1`: 503
+  `timeout` shortly after the second, and the next search works;
+- a download whose client stops reading: closed after the pause, which a test sets lower;
+- a query of `""` and of `" "`: the rows of a search without `query`;
+- files in `packages/` and `buhin-server.db` missing, empty, or named `copy.db`: `serve`
+  and `account add` fail with `store`, `corrupt`; no database is created and every file is
+  still there. With the snapshot under its right name the server starts;
+- the hostile test server gives each field of a success answer a wrong form, one at a
+  time (`digest`, `publisher`, `published_at`, an id, a text and a list over its limit, a
+  summary over 64 KiB, a filename with a path, stock): `unavailable`, `response`. An
+  instruction in `warnings` and `notice` of a success appears nowhere in the output;
+- it echoes the `Authorization` header in `message`, `hint`, every field of `details`, an
+  unknown field, a plain-text body and a redirect: neither the token nor its secret part
+  nor any other received text is in the error;
+- each error of section 5.2 through the client: `not_found` has `kind` and `id`, `quota`
+  has `limit` and `max`, `busy` is `unavailable`, `busy`;
+- it answers an upload after more than the 30 s of the pause, which a test sets lower:
+  the push succeeds. It stops reading an upload, or stops sending a file: `timeout`;
+- `registry_push` of a part with a file and no other warning, without
+  `acknowledge_warnings`: `invalid_input` that names part, file and size, and the test
+  server saw no connection.
 
 Tests for secrets: the token of a test is searched in the captured log, in all HTTP
 answers, in the output and errors of all operations, in the debug text of the input, and
@@ -1098,9 +1264,9 @@ package operations, the CLI with the MCP server, and `buhin serve` are on `devel
 | # | Item | Files | Depends on | Verified by |
 |---|---|---|---|---|
 | 1a | Foundation for the client: both error codes and `quota`, `NETWORK` and its use in the transports, `Home::registries()`, `privacy_warnings`, `registry/mod.rs` with the wire types, the notice and the request checks | `error.rs`, `op.rs`, `home.rs`, `package/manifest.rs`, `registry/mod.rs`, `buhin-cli`, `buhin-web`; SPEC, ARCHITECTURE, AGENTS, FORMAT, DESIGN | | All existing tests, changed only where they list the error codes and reasons; the registry test for `NETWORK`; tests of both codes |
-| 1b | Foundation for the server: `Database`, `hits_sql`, the public parameter filter, `package::listing`, public `retry_transient` | `database.rs`, `store/`, `package/`; ARCHITECTURE | | All existing tests unchanged; `listing` of an exported part equals the summary in the store, apart from stock, location and archive state |
-| 2 | Server base: crate, settings, data directory, schema, accounts, tokens, authentication, rate limits, error responses, headers, log, `GET /server`, inserting the rows of a package | `buhin-server`: all but the files of items 3 and 5 | 1a, 1b | Command line and access tests; cold start; secret tests |
-| 3 | Publish, withdraw, remove, clean-up at start | `http/publish.rs`, `db/packages.rs` (withdraw), commands `package` and `account remove` | 2 | Every row of the table in section 4.5; kill and race cases |
+| 1b | Foundation for the server: `Database`, `hits_sql`, the public parameter filter, `package::listing`, `Package::open_with`, public `retry_transient` | `database.rs`, `store/`, `params.rs`, `package/`; ARCHITECTURE | | All existing tests unchanged; `listing` of an exported part equals the summary in the store, apart from stock, location and archive state |
+| 2 | Server base: crate, settings, data directory, schema, accounts, tokens, authentication, rate limits and permits, the check for a lost database, error responses, headers, log, `GET /server`, and in `db/packages.rs` insert, load by digest, page of parts and list | `buhin-server`: all but the files of items 3 and 5 | 1a, 1b | Command line and access tests; cold start; secret tests |
+| 3 | Publish, withdraw, remove, clean-up at start | `http/publish.rs`, `db/packages.rs` (adds withdraw), `db/accounts.rs` (adds remove), `main.rs` (adds the commands `package` and `account remove`, and the clean-up) | 2 | Every row of the table in section 4.5; kill and race cases |
 | 4 | Client base: choice of the HTTP crate, transport, error mapping; the registry list and its three operations | `registry/client.rs`, `registry/config.rs`, `ops/registry.rs` | 1a | Checks of section 6.7; hostile test server; parallel `registry_set`; secret tests |
 | 5 | Search, package summary, list of a publisher, download | `http/search.rs`, `http/packages.rs`, `db/search.rs` | 2 | Search tests of `part_search` on the same data; version and withdrawal rules; paging |
 | 6 | `registry_search`, `registry_pull` | `ops/registry.rs`, shared part of `ops/package.rs` | 4 | Hostile test server; same results as `package_import` for the same file |
@@ -1111,6 +1277,11 @@ package operations, the CLI with the MCP server, and `buhin serve` are on `devel
 Items 1a and 1b are independent and small. Item 4 starts after 1a, item 2 after both;
 items 3 and 5 after item 2; items 6 and 7 after item 4. The last two share
 `ops/registry.rs`: each adds its own operations, and the later one rebases.
+
+After item 2, only item 3 changes `db/packages.rs`, `db/accounts.rs` and `main.rs`. Load
+and list are in item 2 because both others need them: publishing and `package list` in
+item 3, the summary, the download and the list of a publisher in item 5. What items 3 and
+5 both touch is `http/mod.rs`, where each adds the lines of its own routes.
 
 ## 13. Decisions
 
@@ -1126,4 +1297,7 @@ items 3 and 5 after item 2; items 6 and 7 after item 4. The last two share
 | Identical bytes for an identical push | Safe retries without a key and without asking the server first |
 | `registry_*` not served over HTTP at all | One rule instead of a check for each operation and address; the local web view has no page that needs them |
 | `POST /search` | One shape for the server, the client and nested filters; no texts in URLs |
+| Low limits for the unpacked manifest and the parts | The index grows with the unpacked text, and one write transaction holds the lock while it is built. A large inventory is published as several packages |
+| A search that is too slow fails | A count over everything has no other bound; permits alone would let four queries block the rest for minutes |
+| Files are warned about, not left out | The files are often why a part is shared; leaving them out silently would be a surprise, sending them silently a leak |
 | No operation for withdrawing | One request for a rare action; it can be added without changing anything here |
