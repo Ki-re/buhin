@@ -1,9 +1,15 @@
 //! Forms with a file (ARCHITECTURE section 7, rule 7).
 
 use std::fs::{File, OpenOptions};
+use std::future::poll_fn;
 use std::io::Write;
 use std::path::Path;
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::Poll;
 
+use axum::body::{Body, Bytes};
 use axum::extract::multipart::{Field, MultipartError};
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Request, State};
 use axum::http::StatusCode;
@@ -11,12 +17,17 @@ use axum::response::Response;
 use axum::routing::MethodRouter;
 use buhin_core::home::Home;
 use buhin_core::{Error, normalize};
+use http_body_util::BodyExt;
 use tokio::task::spawn_blocking;
 
 use crate::app::{App, MAX_BODY};
 use crate::page::{Failure, Incoming, MAX_FIELDS, PageRequest, Values, has_csrf, in_time, respond};
 use crate::problem;
 use crate::temp::TempFile;
+
+/// How much of a body may arrive while the next part is looked for. The parser keeps these bytes
+/// until the headers of the part are complete, and has no limit of its own.
+const MAX_PART_HEAD: usize = 64 * 1024;
 
 /// A file that a form sent. It is removed on drop.
 #[derive(Debug)]
@@ -73,8 +84,8 @@ where
         + Sync
         + 'static,
 {
-    // Room for the texts, the file, and as much again of a file that is too large.
-    let max_body = usize::try_from(max_bytes.saturating_mul(2))
+    // Room for the file and the other fields.
+    let max_body = usize::try_from(max_bytes)
         .unwrap_or(usize::MAX)
         .saturating_add(MAX_BODY);
     axum::routing::post(
@@ -82,16 +93,19 @@ where
             let Some(incoming) = Incoming::new(app, &params, &request) else {
                 return problem::no_page(StatusCode::NOT_FOUND);
             };
+            let arrived = Arc::new(AtomicUsize::new(0));
+            let request = count(request, Arc::clone(&arrived));
             let body = match Multipart::from_request(request, &()).await {
                 Ok(body) => body,
                 Err(_) => return problem::refused(StatusCode::UNSUPPORTED_MEDIA_TYPE),
             };
             let mut values = Values::default();
-            let received = match receive(incoming.app(), body, max_bytes, &mut values).await {
-                Ok(upload) => Ok(upload),
-                Err(Stop::Failed(failure)) => Err(failure),
-                Err(Stop::Refused(status)) => return problem::refused(status),
-            };
+            let received =
+                match receive(incoming.app(), body, &arrived, max_bytes, &mut values).await {
+                    Ok(upload) => Ok(upload),
+                    Err(Stop::Failed(failure)) => Err(failure),
+                    Err(Stop::Refused(status)) => return problem::refused(status),
+                };
             respond(incoming, None, move |request| {
                 received
                     .and_then(|upload| submit(request, &values, &upload))
@@ -103,17 +117,47 @@ where
     .layer(DefaultBodyLimit::max(max_body))
 }
 
+/// Adds the size of each piece of the body to `arrived`.
+fn count(request: Request, arrived: Arc<AtomicUsize>) -> Request {
+    request.map(|body| {
+        Body::new(body.map_frame(move |frame| {
+            let size = frame.data_ref().map_or(0, Bytes::len);
+            arrived.fetch_add(size, Ordering::Relaxed);
+            frame
+        }))
+    })
+}
+
+/// The next part of the form, unless its headers do not end within [`MAX_PART_HEAD`].
+async fn next_field<'a>(
+    body: &'a mut Multipart,
+    arrived: &AtomicUsize,
+) -> Result<Option<Field<'a>>, Stop> {
+    arrived.store(0, Ordering::Relaxed);
+    let mut next = pin!(body.next_field());
+    // Only while the headers are incomplete: a part that is found may have brought much of its
+    // content with it.
+    in_time(poll_fn(|context| match next.as_mut().poll(context) {
+        Poll::Pending if arrived.load(Ordering::Relaxed) > MAX_PART_HEAD => {
+            Poll::Ready(Err(Stop::Refused(StatusCode::PAYLOAD_TOO_LARGE)))
+        }
+        found => found.map_err(Stop::from),
+    }))
+    .await?
+}
+
 /// Reads the whole form. What arrived before an error is in `values`.
 async fn receive(
     app: &App,
     mut body: Multipart,
+    arrived: &AtomicUsize,
     max_bytes: u64,
     values: &mut Values,
 ) -> Result<Upload, Stop> {
     let mut upload = None;
     let mut text_left = MAX_BODY;
     let mut fields = 0;
-    while let Some(field) = in_time(body.next_field()).await?? {
+    while let Some(field) = next_field(&mut body, arrived).await? {
         fields += 1;
         if fields > MAX_FIELDS {
             return Err(Stop::Refused(StatusCode::PAYLOAD_TOO_LARGE));

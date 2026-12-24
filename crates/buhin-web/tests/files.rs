@@ -5,15 +5,17 @@ mod support;
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::http::{Method, Request};
+use axum::http::{Method, Request, StatusCode};
+use axum::middleware::map_response;
+use axum::response::Response;
 use buhin_core::Error;
 use buhin_core::home::Home;
 use buhin_web::page::{Notice, get, html, redirect};
@@ -232,7 +234,7 @@ fn a_file_over_the_limit_is_refused_and_leaves_nothing() {
     let fits = vec![0; limit];
     let answer = uploads.send(&[uploads.csrf(), ("file", Some("x"), &fits)]);
     assert_eq!(answer.status, 303);
-    for size in [limit + 1, 3 * limit] {
+    for size in [limit + 1, 2 * limit] {
         let content = vec![0; size];
         let answer = uploads.send(&[
             uploads.csrf(),
@@ -278,23 +280,36 @@ fn the_texts_of_an_upload_have_a_limit() {
     assert_eq!(uploads.received(), 1);
 }
 
+/// The limit of the whole body ends this one, after that of the file.
 #[test]
-fn an_upload_without_an_end_is_refused_while_it_is_sent() {
+fn a_file_without_an_end_is_refused_with_its_form() {
     let uploads = Uploads::new();
-    for start in ["", "--xx\r\nX-Endless: "] {
-        let (mut sender, body) = Channel::<Bytes, io::Error>::new(1);
-        let request = uploads.request(Vec::new()).map(|_| Body::new(body));
-        let answer = uploads.site.runtime.block_on(async {
-            tokio::spawn(async move {
-                let mut piece = Bytes::from(start);
-                while sender.send_data(piece).await.is_ok() {
-                    piece = Bytes::from(vec![b'x'; 1024 * 1024]);
-                }
-            });
-            support::http::answer(uploads.site.router.clone(), request).await
+    let mut start = multipart(&[
+        uploads.csrf(),
+        ("notes", None, b"kept"),
+        ("file", Some("x"), b""),
+    ]);
+    start.truncate(start.len() - "\r\n--xx--\r\n".len());
+    let (mut sender, body) = Channel::<Bytes, io::Error>::new(1);
+    let request = uploads.request(Vec::new()).map(|_| Body::new(body));
+    let (answer, accepted) = uploads.site.runtime.block_on(async {
+        let sending = tokio::spawn(async move {
+            let mut accepted = 0;
+            let mut piece = Bytes::from(start);
+            while sender.send_data(piece).await.is_ok() {
+                piece = Bytes::from(vec![b'x'; 1024 * 1024]);
+                accepted += 1;
+            }
+            accepted
         });
-        assert_eq!(answer.status, 413, "{start}");
-    }
+        let answer = support::http::answer(uploads.site.router.clone(), request).await;
+        (answer, sending.await.unwrap())
+    });
+    // In MiB: 4 for the file and 8 for the rest of the form, and what waits in the channel.
+    assert!((12..=14).contains(&accepted), "{accepted}");
+    assert_eq!(answer.status, 413);
+    assert_eq!(answer.texts("p:not([class])"), ["kept"]);
+    assert_eq!(temp_files(uploads.site.home()), [] as [PathBuf; 0]);
 }
 
 #[test]
@@ -392,58 +407,152 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
+/// The upload pages behind a real socket.
+struct Server {
+    home: buhin_core::testkit::TestHome,
+    received: Received,
+    bound: SocketAddr,
+    csrf: String,
+    /// The status of each answer. A client that still sends when the connection is closed may lose
+    /// the answer, so it is taken here.
+    answers: mpsc::Receiver<StatusCode>,
+}
+
+impl Server {
+    fn new() -> Self {
+        let home = buhin_core::testkit::TestHome::new();
+        home.open();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let received = Received::default();
+        let listen = tokio::net::TcpListener::bind("127.0.0.1:0");
+        let listener = runtime.block_on(listen).unwrap();
+        let bound = listener.local_addr().unwrap();
+        let config = Config {
+            home: home.home().clone(),
+            bind: bound,
+            public_origin: None,
+            token: None,
+        };
+        let app = App::new(&config, bound).unwrap();
+        let (answered, answers) = mpsc::channel();
+        let router =
+            protect(upload_pages(&received), app).layer(map_response(move |answer: Response| {
+                answered.send(answer.status()).unwrap();
+                std::future::ready(answer)
+            }));
+        // It ends with the process.
+        std::thread::spawn(move || runtime.block_on(async { axum::serve(listener, router).await }));
+
+        let mut page = TcpStream::connect(bound).unwrap();
+        write!(
+            page,
+            "GET /parts HTTP/1.1\r\nHost: {bound}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut text = String::new();
+        page.read_to_string(&mut text).unwrap();
+        let csrf = text.split("value=\"").nth(1).unwrap();
+        let csrf = csrf.split('"').next().unwrap().to_owned();
+        let server = Self {
+            home,
+            received,
+            bound,
+            csrf,
+            answers,
+        };
+        assert_eq!(server.status(), 200);
+        server
+    }
+
+    /// The status of the next answer.
+    fn status(&self) -> StatusCode {
+        self.answers.recv_timeout(Duration::from_secs(60)).unwrap()
+    }
+
+    /// Sends the head of an upload with a body of this length.
+    fn upload(&self, length: usize) -> TcpStream {
+        let mut connection = TcpStream::connect(self.bound).unwrap();
+        write!(
+            connection,
+            "POST {ACTION} HTTP/1.1\r\nHost: {}\r\nContent-Length: {length}\r\n\
+             Content-Type: multipart/form-data; boundary=xx\r\n\r\n",
+            self.bound
+        )
+        .unwrap();
+        connection
+    }
+}
+
+#[test]
+fn an_upload_without_an_end_is_refused_early() {
+    const MOST: usize = 8 * 1024 * 1024;
+    let server = Server::new();
+    let form = multipart(&[("csrf", None, server.csrf.as_bytes())]);
+    let after_csrf = [&form[..form.len() - "--xx--\r\n".len()], b"--xx\r\nX: "].concat();
+    for start in [&b""[..], b"--xx\r\nX-Endless: ", &after_csrf] {
+        let mut connection = server.upload(1024 * 1024 * 1024);
+        connection.write_all(start).unwrap();
+        let mut accepted = 0;
+        let piece = [b'x'; 64 * 1024];
+        // Without a pause, until the server closes the connection.
+        while accepted <= MOST {
+            match connection.write(&piece) {
+                Ok(size) => accepted += size,
+                Err(_) => break,
+            }
+        }
+        assert!(accepted <= MOST, "{}", start.escape_ascii());
+        assert_eq!(server.status(), 413);
+    }
+    assert_eq!(server.received.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn an_upload_that_is_sent_without_a_pause_is_accepted() {
+    let server = Server::new();
+    let largest = vec![7; usize::try_from(CAP).unwrap()];
+    let csrf = ("csrf", None, server.csrf.as_bytes());
+    let file = ("file", Some("x"), &largest[..]);
+    let notes = [b'n'; 10_000];
+    for (parts, sent_notes) in [
+        (&[csrf, file][..], ""),
+        (
+            &[
+                csrf,
+                ("title", None, b"Reel"),
+                ("notes", None, &notes),
+                file,
+            ],
+            std::str::from_utf8(&notes).unwrap(),
+        ),
+    ] {
+        let body = multipart(parts);
+        let mut connection = server.upload(body.len());
+        connection.write_all(&body).unwrap();
+        assert_eq!(server.status(), 303);
+        let (_, _, content, found_notes) = server.received.lock().unwrap().pop().unwrap();
+        assert!(content == largest);
+        assert_eq!(found_notes, sent_notes);
+    }
+}
+
 #[test]
 fn a_connection_that_drops_leaves_no_file() {
-    let home = buhin_core::testkit::TestHome::new();
-    home.open();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let received = Received::default();
-    let listen = tokio::net::TcpListener::bind("127.0.0.1:0");
-    let listener = runtime.block_on(listen).unwrap();
-    let bound = listener.local_addr().unwrap();
-    let config = Config {
-        home: home.home().clone(),
-        bind: bound,
-        public_origin: None,
-        token: None,
-    };
-    let app = App::new(&config, bound).unwrap();
-    let router = protect(upload_pages(&received), app);
-    // It ends with the process.
-    std::thread::spawn(move || runtime.block_on(async { axum::serve(listener, router).await }));
-
-    let mut page = TcpStream::connect(bound).unwrap();
-    write!(
-        page,
-        "GET /parts HTTP/1.1\r\nHost: {bound}\r\nConnection: close\r\n\r\n"
-    )
-    .unwrap();
-    let mut text = String::new();
-    page.read_to_string(&mut text).unwrap();
-    let csrf = text.split("value=\"").nth(1).unwrap();
-    let csrf = csrf.split('"').next().unwrap();
-
-    let form = [
-        ("csrf", None, csrf.as_bytes()),
-        ("file", Some("x"), &[0; 200_000][..]),
-    ];
-    let body = multipart(&form);
-    let mut connection = TcpStream::connect(bound).unwrap();
-    write!(
-        connection,
-        "POST {ACTION} HTTP/1.1\r\nHost: {bound}\r\nContent-Length: {}\r\n\
-         Content-Type: multipart/form-data; boundary=xx\r\n\r\n",
-        body.len()
-    )
-    .unwrap();
+    let server = Server::new();
+    let body = multipart(&[
+        ("csrf", None, server.csrf.as_bytes()),
+        ("file", Some("x"), &[0; 200_000]),
+    ]);
+    let mut connection = server.upload(body.len());
     connection.write_all(&body[..body.len() / 2]).unwrap();
-    wait_until("the upload starts", || temp_files(home.home()).len() == 1);
+    let home = server.home.home();
+    wait_until("the upload starts", || temp_files(home).len() == 1);
     drop(connection);
-    wait_until("the file is removed", || temp_files(home.home()).is_empty());
-    assert!(received.lock().unwrap().is_empty());
+    wait_until("the file is removed", || temp_files(home).is_empty());
+    assert!(server.received.lock().unwrap().is_empty());
 }
 
 /// A site that sends this content as a file.

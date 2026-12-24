@@ -761,9 +761,17 @@ Rules:
    idempotency key: `attachment_add` and `package_import` are repeatable by
    content. The CSRF token comes before the file, or nothing is written. A client that
    sends nothing for 60 seconds is cut off. The names and texts of the form have at most
-   8 MiB, its parts are at most 1,000, and the whole body has at most twice the size of
-   the largest file and 8 MiB. On start, `tmp/upload-*` files older than 24
-   hours are removed; the files that a download is made from have such names too.
+   8 MiB, its parts are at most 1,000, and the whole body has at most the size of the
+   largest file and 8 MiB. While the server waits for the headers of the next part, at
+   most 64 KiB may arrive (`MAX_PART_HEAD`), and what the last read brought with them,
+   which is less than 1 MiB. Otherwise the answer is 413, for every upload that rules 1, 2
+   and 6 let through, before its CSRF token is checked. So the size of the file does not
+   count for the memory of a request, but its texts do. With the copies that are made of
+   them, 8 MiB of plain text take at most about 40 MiB. Text that is not UTF-8, or that
+   has to be escaped when the form is shown again, grows: one request then takes at most
+   about 150 MiB for a moment, also without a CSRF token.
+   On start, `tmp/upload-*` files older than 24 hours are removed; the files that a
+   download is made from have such names too.
 8. Downloads (attachments, packages and BOMs) carry `Content-Disposition:
    attachment` with the safe filename and, instead of the policy of rule 5,
    `Content-Security-Policy: sandbox; default-src 'none'`. The
