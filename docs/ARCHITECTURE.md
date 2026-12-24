@@ -315,7 +315,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Validation | `validate.rs` | Field limits (table below) and URL rules, used by operation input and by package import alike |
 | Model | `model.rs` | The shared shapes (below), `serde` + `JsonSchema`, used with the same field names by every operation and by the package manifest |
 | `Patch<T>`, `non_null` | `patch.rs` | `Patch<T>`: three-state field for updates (absent = keep, `null` = clear, value = set) with its JSON Schema. `non_null`: deserializer for an optional update field that cannot be cleared (absent = keep, value = set, `null` = error) |
-| `Home` | `home.rs` | Resolves `BUHIN_HOME`; knows every path in the store |
+| `Home` | `home.rs` | Resolves `BUHIN_HOME` to an absolute directory; knows every path in the store |
 | Store | `store/mod.rs` | Open protocol, migrations, read and write transactions (section 2) |
 | Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2). `retry_transient(access)`, public: repeats a file access that Windows denies for a moment |
 | Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock`. `net_use(tx, project, part)` — what a project has used of a part minus what it returned |
