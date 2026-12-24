@@ -171,6 +171,27 @@ fn the_list_comes_in_pages() {
     }
     assert_eq!(seen, slugs);
     assert_eq!(list(&buhin, json!({})).0, slugs[..50]);
+
+    // Archived ones between them count and are skipped only where they are listed.
+    let archived: Vec<String> = slugs.iter().map(|slug| format!("{slug}-old")).collect();
+    for slug in &archived[..3] {
+        add_project(&buhin, slug);
+        update(&buhin, slug, json!({"status": "archived"}));
+    }
+    for (status, total, page) in [
+        ("active", 51, ["p11", "p12", "p13"]),
+        ("all", 54, ["p10-old", "p11", "p11-old"]),
+    ] {
+        for query in [Value::Null, json!(""), json!("  ")] {
+            let input = json!({"status": status, "query": query, "limit": 3, "offset": 1});
+            let (slugs, count) = list(&buhin, input);
+            assert_eq!(slugs, page, "{status} {query}");
+            assert_eq!(count, total, "{status} {query}");
+        }
+    }
+    let input = json!({"status": "archived", "limit": 2, "offset": 2});
+    assert_eq!(list(&buhin, input), (vec!["p12-old".to_owned()], 3));
+    assert_eq!(list(&buhin, json!({"offset": 51})), (vec![], 51));
     assert_store_consistent(home.home());
 }
 

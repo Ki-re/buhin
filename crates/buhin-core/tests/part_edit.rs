@@ -232,6 +232,12 @@ fn params_are_merged() {
     let output = update(&buhin, &id, json!({"name": "b"}));
     assert_eq!(output.get("warnings"), None);
 
+    // A plain number has no unit, not an empty one.
+    let output = update(&buhin, &id, json!({"params": {"gain": 100}}));
+    let gain = json!({"text": "100", "num": 100.0});
+    assert_eq!(output["part"]["params"]["gain"], gain);
+    assert_eq!(get(&buhin, &id)["params"]["gain"], gain);
+
     let output = update(&buhin, &id, json!({"params": null}));
     assert_eq!(output["part"].get("params"), None);
     assert_eq!(number(&home, "SELECT count(*) FROM part_params"), 0);

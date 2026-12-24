@@ -510,10 +510,11 @@ impl Op for PartUpdate {
     const DESCRIPTION: &'static str = "Correct or complete what is known about a part. Send only \
         the fields to change in `patch`: an absent field stays, `null` clears it. `dimensions`, \
         `params` and `extra` are merged key by key, and `null` removes a key; `tags` and \
-        `mounting_holes` are replaced whole. The stock unit is fixed when the part is created. \
-        Stock is changed with the stock operations, not here. Send the `revision` you read as \
+        `mounting_holes` are replaced whole. `stock_unit` cannot be changed after part_create and \
+        is not a field of `patch`. Stock is changed with the stock operations, not here. Send the `revision` you read as \
         `expected_revision` so that you do not overwrite the edit of someone else. \
-        `revision_conflict`: the part was edited since; read it with part_get, then repeat the \
+        `not_found`: no part has this id; look for the part with part_search. `invalid_input`: \
+        correct the field that `details.field` names. `revision_conflict`: the part was edited since; read it with part_get, then repeat the \
         change with its current revision. `conflict` with reason `unique_key`: another part has \
         this manufacturer and MPN and is returned; use that part, or correct the two fields. \
         `conflict` with reason `archived`: restore the part first with part_archive and \

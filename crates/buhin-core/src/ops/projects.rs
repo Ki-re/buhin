@@ -11,7 +11,7 @@ use crate::normalize;
 use crate::op::{Idempotency, Op, OpKind, Paths, Tx};
 use crate::patch::{Patch, non_null};
 use crate::store::ledger;
-use crate::store::projects::{find_project, list_projects, resolve_project};
+use crate::store::projects::{count_projects, find_project, list_projects, resolve_project};
 use crate::text::text_enum;
 use crate::validate;
 
@@ -169,10 +169,16 @@ impl Op for ProjectList {
             ProjectStatusFilter::Archived => Some(ProjectStatus::Archived),
             ProjectStatusFilter::All => None,
         };
+        let query = normalize::name_key(query);
+        if query.is_empty() {
+            return Ok(ProjectListOutput {
+                items: list_projects(tx, status, input.limit.into(), input.offset)?,
+                total: count_projects(tx, status)?,
+            });
+        }
         // Filtered here because SQLite folds the case of ASCII letters only. That reads every
         // project per call; with many thousands of them, store a key of the name instead.
-        let query = normalize::name_key(query);
-        let mut projects = list_projects(tx, status)?;
+        let mut projects = list_projects(tx, status, -1, 0)?;
         projects.retain(|project| {
             normalize::name_key(&project.name).contains(&query) || project.slug.contains(&query)
         });
@@ -301,7 +307,13 @@ impl Op for ProjectUpdate {
         `null` clears `description` or `currency`. Archive a finished project with `status: \
         \"archived\"`; it then refuses every change until `status: \"active\"` \
         restores it, alone or together with other changes. Send the `revision` you read as \
-        `expected_revision` so that you do not overwrite the change of someone else.";
+        `expected_revision` so that you do not overwrite the change of someone else. \
+        `not_found`: no project has this id or slug; look it up with project_list. \
+        `invalid_input`: correct the field that `details.field` names. `revision_conflict`: the \
+        project was changed since; read it with project_get, then repeat the change with its \
+        current revision. `conflict` with reason `archived`: send `status: \"active\"` with the \
+        change, if the user wants the project back. `conflict` with reason `unique_key`: another \
+        project has this slug and is returned; send another slug.";
     const KIND: OpKind = OpKind::Write {
         idempotency: Idempotency::Optional,
     };

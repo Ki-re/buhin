@@ -313,6 +313,30 @@ fn stock_set_rejects_what_it_cannot_record() {
     assert_store_consistent(home.home());
 }
 
+#[test]
+fn a_count_too_far_from_the_stock_is_told_what_to_do() {
+    const MOST: i64 = 1_000_000_000;
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "a", MOST);
+    let change = |quantity: i64| json!({"part_id": part, "quantity": quantity, "reason": "adjust"});
+    call(&buhin, "stock_add", change(1)).unwrap();
+    let count = json!({"part_id": part, "quantity": 0});
+    let error = fails(&buhin, "stock_set", count.clone(), "invalid_input");
+    assert_eq!(error.details()["field"], "quantity");
+    assert!(error.message().contains("1000000001"), "{error}");
+    assert!(error.hint().unwrap().contains("`stock_remove`"));
+    assert_eq!(on_hand(&buhin, &part), MOST + 1);
+    assert_eq!(number(&home, "SELECT count(*) FROM stock_movements"), 2);
+
+    // The hint works.
+    call(&buhin, "stock_remove", change(1)).unwrap();
+    let output = call(&buhin, "stock_set", count).unwrap();
+    assert_eq!(output["movement"]["quantity"], -MOST);
+    assert_eq!(on_hand(&buhin, &part), 0);
+    assert_store_consistent(home.home());
+}
+
 /// A page of the ledger, which has to be readable.
 #[track_caller]
 fn log(buhin: &Buhin, input: Value) -> Value {
@@ -473,6 +497,16 @@ fn the_log_rejects_bad_filters() {
         let error = fails(&buhin, "stock_log", input, "not_found");
         assert_eq!(error.details()["kind"], kind);
     }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn an_archived_part_keeps_its_log() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "a", 3);
+    call(&buhin, "part_archive", json!({"part_id": part})).unwrap();
+    assert_eq!(seqs(&log(&buhin, json!({"part_id": part}))), [1]);
     assert_store_consistent(home.home());
 }
 

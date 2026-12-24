@@ -396,6 +396,9 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 | BOM lines set or removed in one call | 1 to 500 |
 | Attachment file | 256 MiB |
 
+`stock_set` also refuses a count whose difference to the stock is over the
+quantity limit, because one movement records it.
+
 ### Approved dependencies
 
 `buhin-core`: `rusqlite` (`bundled`), `serde`, `serde_json` (`float_roundtrip`),
