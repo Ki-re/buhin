@@ -336,14 +336,21 @@ pub(crate) fn invoke<O: Op>(
     };
 
     // A replay must not depend on what `prepare` needs, such as a file that is gone by now.
-    if let Some(request) = &request {
-        let transaction = buhin.store().begin(TransactionBehavior::Deferred)?;
-        let tx = Tx::new(&transaction, buhin.env(), &meta.actor);
-        if let Some(reply) = replay::<O>(&tx, request)? {
-            return Ok(reply);
-        }
+    if let Some(request) = &request
+        && let Some(reply) = recorded::<O>(buhin, request, meta)?
+    {
+        return Ok(reply);
     }
-    let prepared = O::prepare(buhin.env(), &input)?;
+    let prepared = match O::prepare(buhin.env(), &input) {
+        Ok(prepared) => prepared,
+        // The same call may have committed meanwhile and its caller removed the file.
+        Err(error) => {
+            return match &request {
+                Some(request) => recorded::<O>(buhin, request, meta)?.ok_or(error),
+                None => Err(error),
+            };
+        }
+    };
 
     // Dropping the transaction on an error rolls everything back.
     let transaction = buhin.store().begin(behavior)?;
@@ -362,6 +369,16 @@ pub(crate) fn invoke<O: Op>(
         output,
         replayed: false,
     })
+}
+
+/// The remembered reply to a request, read in a transaction of its own.
+fn recorded<O: Op>(
+    buhin: &Buhin,
+    request: &Request,
+    meta: &CallMeta,
+) -> Result<Option<Reply<O::Output>>> {
+    let transaction = buhin.store().begin(TransactionBehavior::Deferred)?;
+    replay::<O>(&Tx::new(&transaction, buhin.env(), &meta.actor), request)
 }
 
 fn replay<O: Op>(tx: &Tx<'_>, request: &Request) -> Result<Option<Reply<O::Output>>> {
@@ -456,6 +473,8 @@ mod tests {
     thread_local! {
         static PREPARED: Cell<u32> = const { Cell::new(0) };
         static FAILS: Cell<bool> = const { Cell::new(false) };
+        /// The next `prepare` calls the toy with these slugs on another handle, then fails.
+        static OVERTAKEN_BY: Cell<Option<&'static [&'static str]>> = const { Cell::new(None) };
     }
 
     #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -483,6 +502,13 @@ mod tests {
         type Prepared = u32;
 
         fn prepare(env: &Env, _: &ToyInput) -> Result<u32> {
+            if let Some(slugs) = OVERTAKEN_BY.take() {
+                let other = Buhin::open(env.home())?;
+                for slug in slugs {
+                    toy(&other, slug)?;
+                }
+                return Err(Error::io("the file is gone"));
+            }
             // Nothing is locked yet, so another handle can write.
             let other = Buhin::open(env.home())?;
             drop(other.store().begin(TransactionBehavior::Immediate)?);
@@ -599,6 +625,60 @@ mod tests {
         });
         FAILS.set(false);
         assert!(!toy(&buhin, "a").unwrap().replayed);
+        assert_store_consistent(home.home());
+    }
+
+    fn project_count(buhin: &Buhin) -> i64 {
+        let transaction = buhin.store().begin(TransactionBehavior::Deferred).unwrap();
+        transaction
+            .query_row("SELECT count(*) FROM projects", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_failed_prepare_returns_the_answer_recorded_meanwhile() {
+        let home = TestHome::new();
+        let buhin = home.open();
+        OVERTAKEN_BY.set(Some(&["a"]));
+        let reply = toy(&buhin, "a").unwrap();
+        assert!(reply.replayed);
+        assert_eq!(reply.output, ToyOutput { prepared: 1 });
+        assert_eq!(project_count(&buhin), 1);
+        assert_store_consistent(home.home());
+    }
+
+    #[test]
+    fn a_failed_prepare_finds_the_key_used_for_another_input() {
+        let home = TestHome::new();
+        let buhin = home.open();
+        OVERTAKEN_BY.set(Some(&["b"]));
+        let error = toy(&buhin, "a").unwrap_err();
+        assert_eq!(error.code(), ErrorCode::IdempotencyConflict);
+        assert_eq!(project_count(&buhin), 1);
+        assert_store_consistent(home.home());
+    }
+
+    #[test]
+    fn a_failed_prepare_without_a_recorded_answer_is_its_error() {
+        let home = TestHome::new();
+        let buhin = home.open();
+        // With a key and nothing recorded. The lookup does not wait for another writer.
+        let other = home.open();
+        let writer = other.store().begin(TransactionBehavior::Immediate).unwrap();
+        OVERTAKEN_BY.set(Some(&[]));
+        let error = toy(&buhin, "a").unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Io);
+        assert_eq!(error.message(), "the file is gone");
+        drop(writer);
+
+        // Without a key, whatever is recorded.
+        OVERTAKEN_BY.set(Some(&["a"]));
+        let slug = "a".to_owned();
+        let error = buhin
+            .run::<Toy>(ToyInput { slug }, &CallMeta::default())
+            .unwrap_err();
+        assert_eq!(error.message(), "the file is gone");
+        assert_eq!(project_count(&buhin), 1);
         assert_store_consistent(home.home());
     }
 

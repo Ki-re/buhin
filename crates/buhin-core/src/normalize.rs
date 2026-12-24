@@ -31,6 +31,21 @@ pub fn name_key(text: &str) -> String {
     words.join(" ").to_lowercase()
 }
 
+/// Whether a search term is too short for the index, which holds sequences of three characters.
+pub(crate) fn is_short_term(term: &str) -> bool {
+    term.chars().count() < 3
+}
+
+/// The key two search terms share when they find the same: `LIKE`, which finds the short ones,
+/// folds ASCII letters only.
+pub(crate) fn term_key(term: &str) -> String {
+    if is_short_term(term) {
+        term.to_ascii_lowercase()
+    } else {
+        name_key(term)
+    }
+}
+
 /// The key of a manufacturer; empty when it is not known.
 pub fn mfr_key(text: &str) -> String {
     Some(name_key(text))
@@ -248,6 +263,20 @@ mod tests {
             ("", ""),
         ] {
             assert_eq!(name_key(text), key);
+        }
+    }
+
+    #[test]
+    fn term_keys() {
+        for (term, key, is_short) in [
+            ("AB", "ab", true),
+            ("Ω", "Ω", true),
+            ("KΩ", "kΩ", true),
+            ("10KΩ", "10kω", false),
+            ("STÄNDE", "stände", false),
+        ] {
+            assert_eq!(term_key(term), key);
+            assert_eq!(is_short_term(term), is_short, "{term}");
         }
     }
 
@@ -500,7 +529,9 @@ mod tests {
 
         #[test]
         fn every_function_is_idempotent(text in awkward_text()) {
-            for normalize in [name_key, mfr_key, package_key, url_key, slug, safe_filename] {
+            for normalize in [
+                name_key, term_key, mfr_key, package_key, url_key, slug, safe_filename,
+            ] {
                 let once = normalize(&text);
                 prop_assert_eq!(normalize(&once), once);
             }

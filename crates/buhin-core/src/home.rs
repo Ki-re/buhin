@@ -13,13 +13,22 @@ pub struct Home {
 }
 
 impl Home {
-    /// The given directory, else `BUHIN_HOME`, else `~/.buhin`. Creates nothing.
+    /// The given directory, else `BUHIN_HOME`, else `~/.buhin`, as an absolute path. Creates
+    /// nothing.
     pub fn resolve(explicit: Option<PathBuf>) -> Result<Self> {
-        Self::choose(
+        let Self { root } = Self::choose(
             explicit,
             std::env::var_os("BUHIN_HOME"),
             std::env::home_dir(),
-        )
+        )?;
+        // The database stays open where it is; the blobs must not move with the working directory.
+        match std::path::absolute(&root) {
+            Ok(root) => Ok(Self { root }),
+            Err(error) => Err(Error::io(format!(
+                "cannot resolve `{}`: {error}",
+                root.display()
+            ))),
+        }
     }
 
     fn choose(
@@ -113,9 +122,18 @@ mod tests {
     }
 
     #[test]
-    fn resolve_uses_the_explicit_path() {
+    fn resolve_makes_the_explicit_path_absolute() {
         let home = Home::resolve(Some(PathBuf::from("a"))).unwrap();
-        assert_eq!(home.root(), Path::new("a"));
+        assert!(home.root().is_absolute());
+        assert_eq!(home.root(), std::path::absolute("a").unwrap());
+    }
+
+    // Elsewhere only a working directory that is gone fails, and a test must not change it.
+    #[cfg(windows)]
+    #[test]
+    fn a_path_that_cannot_be_absolute_is_an_io_error() {
+        let error = Home::resolve(Some(PathBuf::from("a\0b"))).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Io);
     }
 
     #[test]
