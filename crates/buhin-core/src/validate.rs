@@ -15,7 +15,8 @@ const MAX_LONG_TEXT: usize = 10_000;
 const MAX_TAGS: usize = 50;
 const MAX_TAG: usize = 50;
 const MAX_PARAM_KEY: usize = 64;
-const MAX_EXTRA_BYTES: usize = 64 * 1024;
+/// The largest `extra` as JSON text.
+pub(crate) const MAX_EXTRA_BYTES: usize = 64 * 1024;
 const MAX_URL: usize = 2_000;
 const MAX_QUANTITY: i64 = 1_000_000_000;
 const MAX_IDEMPOTENCY_KEY: usize = 128;
@@ -47,6 +48,14 @@ pub fn line(field: &str, text: &str) -> Result<()> {
 /// A description or note: at most 10 000 characters.
 pub fn long_text(field: &str, text: &str) -> Result<()> {
     max_chars(field, text, MAX_LONG_TEXT)
+}
+
+/// A measure: finite and zero or more.
+pub fn measure(field: &str, value: f64) -> Result<()> {
+    if value.is_finite() && value >= 0.0 {
+        return Ok(());
+    }
+    Err(invalid(field, "must be a finite number, zero or more"))
 }
 
 /// At most 200 mounting holes.
@@ -291,6 +300,21 @@ mod tests {
         check(long_text("f", &"a".repeat(10_001)), false);
         check(param_text("f", &"é".repeat(200)), true);
         check(param_text("f", &"a".repeat(201)), false);
+    }
+
+    #[test]
+    fn measures() {
+        for (value, valid) in [
+            (0.0, true),
+            (2.54, true),
+            (f64::MAX, true),
+            (-0.1, false),
+            (f64::NAN, false),
+            (f64::INFINITY, false),
+            (f64::NEG_INFINITY, false),
+        ] {
+            check(measure("f", value), valid);
+        }
     }
 
     #[test]
