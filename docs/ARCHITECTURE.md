@@ -286,8 +286,10 @@ Notes:
 - `parts.on_hand` is written only by the `stock_movements_apply` trigger.
 - `revision` guards descriptive edits: `part_update`, `part_archive` and an
   import that replaces the part bump `parts.revision` and set `updated_at`
-  (`project_update` does the same for a project). Changes to a part's stock,
-  offers and attachments touch neither.
+  (`project_update` does the same for a project). A patch that changes nothing
+  writes nothing: both keep their values. `project_update` reports a stale
+  `expected_revision` before it reports that the project is archived. Changes to
+  a part's stock, offers and attachments touch neither.
 - Ledger order is `seq`, never `id` or `created_at`.
 - The composite foreign keys guarantee that an offer named by a BOM line or a
   movement belongs to the same part, and they block the deletion of a referenced
@@ -387,6 +389,7 @@ violation is `invalid_input` (or `package_invalid` on import) naming the field.
 | `idempotency_key` | 1 to 128 printable ASCII characters |
 | `sha256` | 64 lowercase hexadecimal characters |
 | `part_search` `query` | 500 characters and 20 distinct terms |
+| `project_list` `query` | 200 characters, single line; compared like a `name_key`, and blank means no filter |
 | `limit` of a list | 1 to 500 |
 | Attachment file | 256 MiB |
 
@@ -508,7 +511,7 @@ Idempotency rows are kept forever in version 1.
   `overwrite: true`. Output files are written to a temporary file beside the
   destination and renamed. The output returns the absolute path written.
 - Non-fatal findings go in a `warnings: [string]` output field.
-- Outputs omit `null` and empty collections.
+- Outputs omit `null` and empty collections, except the `items` of a list.
 
 ## 6. Errors
 

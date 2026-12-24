@@ -11,7 +11,7 @@ use buhin_core::testkit::{TestHome, assert_store_consistent};
 use buhin_core::{Buhin, Result};
 use serde_json::{Value, json};
 
-use common::{add_part, call, keyed, number, on_hand};
+use common::{add_part, add_project, call, keyed, number, on_hand};
 
 const THREADS: usize = 16;
 /// Every commit reaches the disk, so the number of rounds is what the suite spends its time on.
@@ -171,6 +171,50 @@ fn one_of_many_equal_slugs_is_created() {
             )
         });
         assert_eq!(wins(&results, "conflict"), 1);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn many_counts_leave_the_last_one() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    for round in 0..ROUNDS {
+        let part = add_part(&buhin, &format!("part {round}"), 100);
+        let results = race(&home, THREADS, |buhin, index| {
+            // Some counts are more and some are less than the stock.
+            let input = json!({"part_id": part, "quantity": 93 + index});
+            call(buhin, "stock_set", input)
+        });
+        for (index, result) in results.into_iter().enumerate() {
+            assert_eq!(result.unwrap()["on_hand"], 93 + index);
+        }
+        let stock = on_hand(&buhin, &part);
+        assert!((93..109).contains(&stock), "{stock}");
+        let ledger = format!("SELECT sum(delta) FROM stock_movements WHERE part_id = '{part}'");
+        assert_eq!(number(&home, &ledger), stock);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn one_of_many_edits_of_a_revision_wins() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    add_project(&buhin, "lamp");
+    for revision in 1..=ROUNDS {
+        let results = race(&home, THREADS, |buhin, index| {
+            let input = json!({
+                "project": "lamp", "expected_revision": revision,
+                "patch": {"name": format!("lamp {revision} of {index}")},
+            });
+            call(buhin, "project_update", input)
+        });
+        assert_eq!(wins(&results, "revision_conflict"), 1);
+        let winner = results.into_iter().find_map(Result::ok).unwrap();
+        assert_eq!(winner["project"]["revision"], revision + 1);
+        let stored = call(&buhin, "project_get", json!({"project": "lamp"})).unwrap();
+        assert_eq!(stored["project"], winner["project"]);
     }
     assert_store_consistent(home.home());
 }
