@@ -61,6 +61,7 @@ fn a_row_shows_what_is_known() {
 
     let page = site.page("/parts?archived=true");
     assert_eq!(count(&page), "3 parts");
+    assert_eq!(page.texts("caption"), ["Parts"]);
     assert_eq!(names(&page), ["A", "B", "C"]);
     assert_eq!(page.attribute("tbody a", "href"), format!("/parts/{full}"));
     let header = page.texts("thead th");
@@ -161,20 +162,35 @@ fn every_filter_works_and_stays_in_its_control() {
 fn a_filter_that_is_not_valid_is_an_error_at_its_control() {
     let site = Site::new();
     site.add_part(json!({"params": {"resistance": "4k7"}}));
-    for (query, controls) in [
-        ("param=resistance&min=bad", &["min"][..]),
-        ("param=resistance&max=bad", &["max"]),
+    let option = "this value is not one of the options. Choose one of them.";
+    let bad = "“bad” is not a resistance. Write 4.7k or 4k7.";
+    for (query, controls, says) in [
+        ("param=resistance&min=bad", &["min"][..], bad),
+        ("param=resistance&max=bad", &["max"], bad),
         (
             "param=resistance&min=bad&max=bad&category=x",
             &["category", "min", "max"],
+            bad,
         ),
-        ("param=resistance&min=2k&max=1k", &["param"]),
-        ("min=1k", &["param"]),
-        ("param=resistance", &["param"]),
-        ("param=colour&min=1", &["param"]),
-        ("category=x", &["category"]),
-        ("in_stock=maybe", &["in_stock"]),
-        ("archived=yes", &["archived"]),
+        (
+            "param=resistance&min=2k&max=1k",
+            &["param"],
+            "“From” is above “To”. Swap the two values.",
+        ),
+        ("min=1k", &["param"], "choose what the range is of."),
+        (
+            "param=resistance",
+            &["param"],
+            "enter a value in “From”, in “To” or in both.",
+        ),
+        ("param=colour&min=1", &["param"], option),
+        ("category=x", &["category"], option),
+        ("in_stock=maybe", &["in_stock"], option),
+        (
+            "archived=yes",
+            &["archived"],
+            "this value is not valid. Tick the box or leave it empty.",
+        ),
     ] {
         let url = format!("/parts?{query}");
         let page = site.get(&url).assert_page(422, &url);
@@ -185,6 +201,8 @@ fn a_filter_that_is_not_valid_is_an_error_at_its_control() {
         let mut invalid = page.invalid();
         invalid.sort_by_key(|id| ids.iter().position(|one| one == id));
         assert_eq!(invalid, ids, "{query}");
+        let last = page.errors().pop().unwrap().1;
+        assert_eq!(last, format!("Error: {says}"), "{query}");
         assert!(
             page.alert()
                 .contains("the list cannot be shown with this filter.")

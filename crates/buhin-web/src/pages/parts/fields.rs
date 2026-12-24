@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use buhin_core::model::{Dimensions, MountingHole, ParamValue, Part};
 use buhin_core::ops::parts::{DimensionsPatch, PartCreateInput, PartPatch};
 use buhin_core::patch::Patch;
-use buhin_core::{Error, Result, params};
+use buhin_core::{Error, Result};
 use serde_json::{Map, Value};
 
-use crate::format::{entries, parse_decimal, parse_quantity, parse_whole};
+use crate::format::{entries, parse_decimal, parse_param, parse_quantity, parse_whole};
 use crate::page::Values;
 use crate::problem::LineNumbers;
 
@@ -363,7 +363,6 @@ fn param(
         .map(|(key, text)| (key.trim(), text.trim()))
         .filter(|(key, text)| !key.is_empty() && !text.is_empty())
         .ok_or("write a key, a colon and a value, for example “resistance: 4k7”.")?;
-    let value = Value::from(text);
     let is_stored = |key: &str, text: &str| {
         let stored = stored.get(key);
         stored.is_some_and(|stored| stored.text.trim() == text)
@@ -371,18 +370,20 @@ fn param(
     let (key, is_unchanged) = if is_stored(key, text) {
         (key.to_owned(), true)
     } else {
-        let resolved = params::resolve("params", key, &value);
+        let resolved = parse_param("params", key, text);
         let resolved = resolved.map_err(|error| error.message().to_owned())?;
         let is_unchanged = is_stored(&resolved.key, &resolved.value.text);
         (resolved.key, is_unchanged)
     };
     if entered.params.contains_key(&key) {
-        return Err(format!("“{key}” is already in an earlier line."));
+        return Err(format!(
+            "“{key}” is already in an earlier line. Remove one of the two."
+        ));
     }
     if is_unchanged {
         entered.unchanged.push(key.clone());
     }
-    entered.params.insert(key, value);
+    entered.params.insert(key, Value::from(text));
     Ok(())
 }
 

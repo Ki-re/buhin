@@ -805,7 +805,11 @@ Blank lines are ignored and entries are trimmed. An error names the line
 ("Error: line 3: “4k7k” is not a resistance. Write 4.7k or 4k7."). An entry that
 itself contains a line break cannot be edited in this way: it is listed below the
 field as recorded text, after the sentence "Not shown above, because it has a line
-break. Saving keeps it:", and the save keeps it. Extra data is one JSON object in a
+break. Saving keeps it:", and the save keeps it. The other errors of a parameter are:
+"“4,7k” has a comma. Use a point for decimals, for example 4.7k or 4k7.", "“nope!” cannot
+be a key. Start with a lowercase letter and use at most 64 lowercase letters, digits and
+underscores." and "“tolerance” is already in an earlier line. Remove one of the two."
+Extra data is one JSON object in a
 textarea with `input-lines`.
 
 ```html
@@ -1481,7 +1485,10 @@ the record itself:
   range without a key is an error on the "Parameter" field, and so is a key without a
   range.
 - SKU and MPN need no field, because the free text covers them. A parameter whose value
-  is a text has no range, so it is not an option.
+  is a text has no range, so it is not an option. "Error: choose what the range is of.",
+  "Error: enter a value in “From”, in “To” or in both." and "Error: “From” is above “To”.
+  Swap the two values." are at "Parameter". A value that cannot be read has at "From" or
+  "To" the text that section 3.8 gives for a parameter.
 - **Empty:** section 3.21, or "No part matches the filters." when there is no search
   text; without any part and without a filter: "The inventory is
   empty. Add a part or import a .buhin file."
@@ -1543,7 +1550,9 @@ the record itself:
 
   "Quantity" is 1 or more, and 0 only for a count. What is missing is an error at its
   field: "Error: choose what happened.", "Error: enter a quantity of 1 or more.", "Error:
-  enter the number you counted." and "Error: choose the project."
+  enter the number you counted." and "Error: choose the project." A unit cost and its
+  currency belong together: "Error: enter the currency of the unit cost, for example USD."
+  or "Error: enter the unit cost, or empty the field “Currency”."
 
   The hint of "Quantity" is "For a count, enter the number you counted." The hint
   of "Project" is "Needed when the part was used in or came back from a project."

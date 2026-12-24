@@ -6,12 +6,12 @@ use buhin_core::model::PartSummary;
 use buhin_core::ops::catalog::{CatalogDescribe, CatalogDescribeInput};
 use buhin_core::ops::offers::{SupplierList, SupplierListInput, SupplierListOutput};
 use buhin_core::ops::parts::{PartSearch, PartSearchInput, PartSearchOutput};
-use buhin_core::params::{self, ParamFilter};
+use buhin_core::params::ParamFilter;
 use buhin_core::{Error, validate};
 use maud::Html;
 
 use super::{Fields, Page, all_parts, column, empty_inventory, first_choice, plain};
-use crate::format::{amounts, counted, quantity};
+use crate::format::{amounts, counted, parse_param, quantity};
 use crate::page::{self, Failure, PageRequest, Values};
 use crate::problem::{Answer, ControlPlace, FormPlace, Problem, answer};
 use crate::ui::badge::{Badge, badge};
@@ -180,18 +180,19 @@ fn filter(values: &Values, catalog: &CatalogDescription) -> Result<PartSearchInp
         }
         Some(key) => {
             let mut bound = |field: &str, text: Option<&str>| {
-                let value = text.map(Into::into);
-                if let Some(value) = &value
-                    && let Err(error) = params::resolve(field, key, value)
-                {
-                    errors.push(error);
-                }
-                value
+                let param = parse_param(field, key, text?);
+                param.map_err(|error| errors.push(error)).ok()?.value.num
             };
+            if let (Some(low), Some(high)) = (bound("min", min), bound("max", max))
+                && low > high
+            {
+                let text = "“From” is above “To”. Swap the two values.";
+                errors.push(Error::invalid_input("params", text));
+            }
             let range = ParamFilter {
                 eq: None,
-                min: bound("min", min),
-                max: bound("max", max),
+                min: min.map(Into::into),
+                max: max.map(Into::into),
             };
             input.params.insert(key.to_owned(), range);
         }

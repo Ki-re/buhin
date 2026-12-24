@@ -366,6 +366,17 @@ fn read(part: &Part, values: &Values) -> Result<Entered, Vec<Error>> {
             .map_err(|error: Error| refuse("currency", error.message()))
             .ok()
     });
+    match (detail("unit_cost"), detail("currency")) {
+        (Some(_), None) => refuse(
+            "currency",
+            "enter the currency of the unit cost, for example USD.",
+        ),
+        (None, Some(_)) => refuse(
+            "unit_cost",
+            "enter the unit cost, or empty the field “Currency”.",
+        ),
+        _ => {}
+    }
     match change {
         Some(change) if errors.is_empty() => Ok(Entered {
             change,

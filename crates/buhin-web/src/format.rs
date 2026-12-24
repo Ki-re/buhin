@@ -2,10 +2,12 @@
 
 use std::fmt::Display;
 
+use buhin_core::catalog::{UnitKind, resolve_param};
 use buhin_core::model::{AttachmentKind, MovementReason, Offer, Project, ProjectStatus};
 use buhin_core::money::{Currency, Money};
+use buhin_core::params::{self, StoredParam};
 use buhin_core::time::Timestamp;
-use buhin_core::{Error, Result, normalize};
+use buhin_core::{Error, Result, normalize, validate};
 
 /// A stock quantity: `1250 pcs`.
 pub fn quantity(quantity: i64, unit: &str) -> String {
@@ -164,6 +166,50 @@ pub fn parse_money(field: &str, text: &str) -> Result<Money> {
         .map_err(|error: Error| Error::invalid_input(field, error.message()))
 }
 
+/// Reads the value of a parameter. The operation's own error has its advice in a hint for agents.
+pub fn parse_param(field: &str, key: &str, text: &str) -> Result<StoredParam> {
+    params::resolve(field, key, &text.into()).map_err(|_| {
+        let message = if validate::param_text(field, text).is_err() {
+            format!("the value of “{key}” is too long. Enter at most 200 characters.")
+        } else if let Some(param) = resolve_param(key) {
+            let (value, examples) = value_words(param.def.kind);
+            match text.contains(',') {
+                true => format!(
+                    "“{text}” has a comma. Use a point for decimals, for example {examples}."
+                ),
+                false => format!("“{text}” is not {value}. Write {examples}."),
+            }
+        } else {
+            format!(
+                "“{key}” cannot be a key. Start with a lowercase letter and use at most 64 \
+                 lowercase letters, digits and underscores."
+            )
+        };
+        Error::invalid_input(field, message)
+    })
+}
+
+/// What a value of this kind is called, and two that can be typed.
+fn value_words(kind: UnitKind) -> (&'static str, &'static str) {
+    match kind {
+        UnitKind::Resistance => ("a resistance", "4.7k or 4k7"),
+        UnitKind::Capacitance => ("a capacitance", "100nF or 4n7"),
+        UnitKind::Inductance => ("an inductance", "10uH or 4u7"),
+        UnitKind::Voltage => ("a voltage", "3.3V or 3V3"),
+        UnitKind::Current => ("a current", "1.5A or 20mA"),
+        UnitKind::Power => ("a power", "0.25W or 1/4W"),
+        UnitKind::Frequency => ("a frequency", "32.768kHz or 16MHz"),
+        UnitKind::Length => ("a length", "2.54mm or 0.1in"),
+        UnitKind::Temperature => ("a temperature", "85C or -40C"),
+        UnitKind::Ratio => ("a percentage", "1% or 0.5%"),
+        UnitKind::Charge => ("a charge", "2.6Ah or 2000mAh"),
+        UnitKind::LuminousIntensity => ("a luminous intensity", "1.2cd or 300mcd"),
+        UnitKind::RotationalSpeed => ("a rotational speed", "1200rpm or 1200"),
+        UnitKind::Angle => ("an angle", "1.8° or 1.8"),
+        UnitKind::Number | UnitKind::Text => ("a number", "100 or 0.5"),
+    }
+}
+
 /// The entries of a line list with the numbers of their lines, from 1.
 pub fn entries(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let lines = text.lines().enumerate();
@@ -187,6 +233,7 @@ fn is_digits(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use buhin_core::ErrorCode;
+    use buhin_core::units::Quantity;
 
     use super::*;
 
@@ -215,6 +262,41 @@ mod tests {
             (dimension(2.0, "mm"), "2\u{a0}mm"),
         ] {
             assert_eq!(shown, expected);
+        }
+    }
+
+    #[test]
+    fn an_error_of_a_parameter_says_what_to_type() {
+        for (key, text, says) in [
+            (
+                "resistance",
+                "4k7k",
+                "“4k7k” is not a resistance. Write 4.7k or 4k7.",
+            ),
+            (
+                "ohms",
+                "4,7k",
+                "“4,7k” has a comma. Use a point for decimals, for example 4.7k or 4k7.",
+            ),
+            (
+                "nope!",
+                "3",
+                "“nope!” cannot be a key. Start with a lowercase letter",
+            ),
+            (
+                "finish",
+                &"x".repeat(201),
+                "the value of “finish” is too long.",
+            ),
+        ] {
+            assert_refused(parse_param("some.field", key, text), says);
+        }
+        assert_eq!(parse_param("f", "ohms", "4k7").unwrap().key, "resistance");
+        for kind in UnitKind::ALL {
+            let (_, examples) = value_words(*kind);
+            for example in examples.split(" or ") {
+                Quantity::parse("k", *kind, example).unwrap();
+            }
         }
     }
 
