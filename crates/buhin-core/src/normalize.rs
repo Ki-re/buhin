@@ -61,23 +61,24 @@ pub fn package_key(text: &str) -> String {
 pub fn url_key(url: &str) -> String {
     // Repeated, because the key has to be its own key.
     let mut rest = url;
-    while let Some(shorter) = strip_http(rest)
-        .or_else(|| strip_prefix_ignore_case(rest, "www."))
-        .or_else(|| strip_prefix_ignore_case(rest, "m."))
-    {
+    while let Some(shorter) = strip_http(rest).or_else(|| strip_host_label(rest)) {
         rest = shorter;
     }
     let (rest, _fragment) = rest.split_once('#').unwrap_or((rest, ""));
     let (location, query) = rest.split_once('?').unwrap_or((rest, ""));
     let (host, path) = split_authority(location);
 
-    let mut params: Vec<(&str, &str)> = query
+    let mut params: Vec<(String, &str)> = query
         .split('&')
-        .map(|param| (param.split('=').next().unwrap_or_default(), param))
-        .filter(|(name, _)| IDENTITY_PARAMS.contains(name))
+        .map(|param| param.split_at(param.find('=').unwrap_or(param.len())))
+        .map(|(name, value)| (name.to_ascii_lowercase(), value))
+        .filter(|(name, _)| IDENTITY_PARAMS.contains(&name.as_str()))
         .collect();
-    params.sort_by_key(|(name, _)| *name);
-    let params: Vec<&str> = params.into_iter().map(|(_, param)| param).collect();
+    params.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let params: Vec<String> = params
+        .into_iter()
+        .map(|(name, value)| name + value)
+        .collect();
 
     let mut key = host.to_lowercase() + path.trim_end_matches('/');
     if !params.is_empty() {
@@ -146,6 +147,13 @@ pub(crate) fn split_authority(url: &str) -> (&str, &str) {
     url.split_at(url.find(['/', '?', '#']).unwrap_or(url.len()))
 }
 
+/// What follows a leading `www.` or `m.`, unless that label is part of the domain itself (`m.com`).
+fn strip_host_label(url: &str) -> Option<&str> {
+    strip_prefix_ignore_case(url, "www.")
+        .or_else(|| strip_prefix_ignore_case(url, "m."))
+        .filter(|rest| split_authority(rest).0.contains('.'))
+}
+
 fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     let (head, tail) = text.split_at_checked(prefix.len())?;
     head.eq_ignore_ascii_case(prefix).then_some(tail)
@@ -178,7 +186,14 @@ fn is_device_name(name: &str) -> bool {
     }
     strip_prefix_ignore_case(base, "COM")
         .or_else(|| strip_prefix_ignore_case(base, "LPT"))
-        .is_some_and(|number| matches!(number.as_bytes(), [b'0'..=b'9']))
+        .is_some_and(|number| {
+            // Windows reads the superscript digits of Latin-1 as digits here.
+            let mut chars = number.chars();
+            matches!(
+                chars.next(),
+                Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}')
+            ) && chars.next().is_none()
+        })
 }
 
 /// Unicode general category Cf (Unicode 15.1), which the standard library does not expose.
@@ -300,6 +315,25 @@ mod tests {
             ("https://example.com:8443/a", "example.com:8443/a"),
             ("https://mouser.example/a", "mouser.example/a"),
             ("https://www.m.example.com/a", "example.com/a"),
+            ("https://m.com/a.html", "m.com/a.html"),
+            ("https://www.m.com", "m.com"),
+            ("https://WWW.com:80", "www.com:80"),
+            (
+                "https://example.com/view?itemId=1",
+                "example.com/view?itemid=1",
+            ),
+            (
+                "https://example.com/view?itemId=2",
+                "example.com/view?itemid=2",
+            ),
+            (
+                "https://example.com/view?ItemID=aB",
+                "example.com/view?itemid=aB",
+            ),
+            (
+                "https://example.com/view?SKU=X&ID=7",
+                "example.com/view?id=7&sku=X",
+            ),
         ] {
             assert_eq!(url_key(url), key, "{url}");
         }
@@ -363,6 +397,14 @@ mod tests {
             ("COM9.log", "_COM9.log"),
             ("Lpt1", "_Lpt1"),
             ("C\u{200b}ON", "_CON"),
+            ("COM\u{b9}", "_COM\u{b9}"),
+            ("com\u{b2}.txt", "_com\u{b2}.txt"),
+            ("Com\u{b3}", "_Com\u{b3}"),
+            ("lpt\u{b9}.a.b", "_lpt\u{b9}.a.b"),
+            ("LPT\u{b2}", "_LPT\u{b2}"),
+            ("lPt\u{b3}", "_lPt\u{b3}"),
+            ("com\u{b9}\u{b2}", "com\u{b9}\u{b2}"),
+            ("com\u{2074}", "com\u{2074}"),
             ("com10", "com10"),
             ("COMA", "COMA"),
             ("console.txt", "console.txt"),
@@ -389,6 +431,13 @@ mod tests {
         let name = safe_filename(&format!("{} .{}", "a".repeat(118), "b".repeat(40)));
         assert_eq!(name, "a".repeat(118));
 
+        // An extension of 32 bytes with its dot is kept, one of 33 is not.
+        let kept = format!(".{}", "b".repeat(31));
+        let name = safe_filename(&format!("{}{kept}", "a".repeat(100)));
+        assert_eq!(name, format!("{}{kept}", "a".repeat(88)));
+        let name = safe_filename(&format!("{}{kept}b", "a".repeat(100)));
+        assert_eq!(name, format!("{}.{}", "a".repeat(100), "b".repeat(19)));
+
         // The cut can leave a device name behind.
         let gap = " ".repeat(130);
         assert_eq!(safe_filename(&format!("con{gap}x")), "_con");
@@ -412,7 +461,7 @@ mod tests {
             4 => "[a-zA-Z0-9]",
             8 => prop::sample::select(vec![
                 "http://", "HTTPS://", "www.", "m.", "/", "\\", ":", ".", "?", "&", "=", "#", "-",
-                "_", " ", "\t", "id", "sku", "CON", "nul", "com1", "n/a", "none", "\u{200b}",
+                "_", " ", "\t", "id", "sku", "itemID", "CON", "nul", "com1", "lpt\u{b2}", "n/a", "none", "\u{200b}",
                 "\u{202e}", "\u{0}", "\u{a0}", "İ", "ß", "Σ", "K", "ŉ",
             ])
             .prop_map(String::from),

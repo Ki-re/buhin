@@ -170,7 +170,8 @@ pub struct ParamValue {
     /// The value in `unit`, for a quantity or a number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub num: Option<f64>,
-    /// The unit symbol of `num`.
+    /// The unit symbol of `num`. A value without a unit (a plain number or text) has none: the
+    /// field is absent, never an empty string.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
 }

@@ -2,11 +2,13 @@
 //!
 //! `field` is the field name or JSON pointer that the error reports.
 
+use std::collections::BTreeSet;
+
 use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
 use crate::money::Money;
-use crate::normalize::{split_authority, strip_http};
+use crate::normalize::{name_key, split_authority, strip_http};
 
 const MAX_LINE: usize = 200;
 const MAX_LONG_TEXT: usize = 10_000;
@@ -17,6 +19,8 @@ const MAX_EXTRA_BYTES: usize = 64 * 1024;
 const MAX_URL: usize = 2_000;
 const MAX_QUANTITY: i64 = 1_000_000_000;
 const MAX_IDEMPOTENCY_KEY: usize = 128;
+const MAX_QUERY: usize = 500;
+const MAX_QUERY_TERMS: usize = 20;
 
 /// The largest attachment file in bytes.
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
@@ -54,7 +58,8 @@ pub fn mounting_hole_count(field: &str, count: usize) -> Result<()> {
 pub fn tags(field: &str, tags: &[String]) -> Result<()> {
     max_entries(field, tags.len(), MAX_TAGS)?;
     tags.iter()
-        .try_for_each(|tag| max_chars(field, tag, MAX_TAG))
+        .enumerate()
+        .try_for_each(|(index, tag)| max_chars(&entry(field, index), tag, MAX_TAG))
 }
 
 /// At most 100 parameters per part.
@@ -92,7 +97,7 @@ pub fn extra(field: &str, extra: &Map<String, Value>) -> Result<()> {
     Err(invalid(field, "must be at most 64 KiB of JSON"))
 }
 
-/// A listing URL: `http` or `https`, no user information, at most 2 000 characters.
+/// A listing URL: `http` or `https`, a host, a numeric port if any, no user information, at most 2 000 characters.
 pub fn url(field: &str, url: &str) -> Result<()> {
     max_chars(field, url, MAX_URL)?;
     // Browsers drop some of these and read `\` as `/`, so the URL would not mean what it shows.
@@ -112,8 +117,27 @@ pub fn url(field: &str, url: &str) -> Result<()> {
     if authority.contains('@') {
         return Err(invalid(field, "must not contain a user name or password"));
     }
-    if authority.is_empty() || authority.starts_with(':') {
-        return Err(invalid(field, "must name a host"));
+    let host_end = if authority.starts_with('[') {
+        authority.find(']').map_or(0, |bracket| bracket + 1)
+    } else {
+        authority.find(':').unwrap_or(authority.len())
+    };
+    let (host, port) = authority.split_at(host_end);
+    if !host.contains(char::is_alphanumeric) {
+        return Err(invalid(
+            field,
+            "must name a host such as example.com or [::1]",
+        ));
+    }
+    let valid_port = port.is_empty()
+        || port.strip_prefix(':').is_some_and(|digits| {
+            (1..=5).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+        });
+    if !valid_port {
+        return Err(invalid(
+            field,
+            "must have only a port of 1 to 5 digits after its host",
+        ));
     }
     Ok(())
 }
@@ -170,6 +194,17 @@ pub fn idempotency_key(field: &str, key: &str) -> Result<()> {
     ))
 }
 
+/// A search query: at most 500 characters and 20 distinct terms, in any letter case.
+pub fn search_query(field: &str, query: &str) -> Result<()> {
+    max_chars(field, query, MAX_QUERY)?;
+    let key = name_key(query);
+    let terms: BTreeSet<&str> = key.split_whitespace().collect();
+    if terms.len() <= MAX_QUERY_TERMS {
+        return Ok(());
+    }
+    Err(invalid(field, "must have at most 20 distinct terms"))
+}
+
 /// The size of an attachment file: at most 256 MiB.
 pub fn file_size(field: &str, bytes: u64) -> Result<()> {
     if bytes <= MAX_FILE_BYTES {
@@ -188,6 +223,15 @@ pub fn sha256(field: &str, hash: &str) -> Result<()> {
 
 fn invalid(field: &str, rule: &str) -> Error {
     Error::invalid_input(field, format!("`{field}` {rule}"))
+}
+
+/// The name of a list entry, in the notation of the list's own name.
+fn entry(field: &str, index: usize) -> String {
+    if field.starts_with('/') {
+        format!("{field}/{index}")
+    } else {
+        format!("{field}[{index}]")
+    }
 }
 
 fn max_chars(field: &str, text: &str, max: usize) -> Result<()> {
@@ -270,7 +314,13 @@ mod tests {
     fn tag_lists() {
         check(tags("f", &vec!["é".repeat(50); 50]), true);
         check(tags("f", &vec!["a".to_owned(); 51]), false);
-        check(tags("f", &["a".repeat(51)]), false);
+        // A tag that is too long is named itself, in the notation of the list's name.
+        let list = ["a".to_owned(), "a".repeat(51)];
+        for (field, entry) in [("tags", "tags[1]"), ("/parts/0/tags", "/parts/0/tags/1")] {
+            let error = tags(field, &list).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::InvalidInput);
+            assert_eq!(error.details()["field"], entry);
+        }
     }
 
     #[test]
@@ -309,6 +359,9 @@ mod tests {
             "https://example.com/@user",
             "https://example.com?mail=a@example.com",
             "https://[::1]/a",
+            "https://[::1]:8080",
+            "https://例え:1",
+            "https://example.com:65535?a",
             "https://例え.example/部品",
         ] {
             check(url("f", text), true);
@@ -325,6 +378,20 @@ mod tests {
             "https:///a",
             "https://?a",
             "https://:80/",
+            "https://.",
+            "https://-_-/a",
+            "https://...:80/",
+            "https://[]/",
+            "https://[::1",
+            "https://[::1/a]",
+            "https://[::1]a/",
+            "https://[::1]:/",
+            "https://example.com:",
+            "https://example.com:/a",
+            "https://example.com:http/",
+            "https://example.com:+80",
+            "https://example.com:123456",
+            "https://example.com:80:80",
             "https://user@example.com",
             "https://user:secret@example.com/",
             "https://example.com\\@example.org/",
@@ -366,6 +433,20 @@ mod tests {
         for key in ["", "a\n", "é", "\u{7f}", &"a".repeat(129)] {
             check(idempotency_key("f", key), false);
         }
+    }
+
+    #[test]
+    fn search_queries() {
+        check(search_query("f", ""), true);
+        check(search_query("f", &"é".repeat(500)), true);
+        check(search_query("f", &"a".repeat(501)), false);
+
+        let terms: Vec<String> = (1..=20).map(|n| format!("é{n}")).collect();
+        let query = terms.join(" \t");
+        check(search_query("f", &query), true);
+        // Another letter case is the same term.
+        check(search_query("f", &format!("{query}\nÉ1")), true);
+        check(search_query("f", &format!("{query} é21")), false);
     }
 
     #[test]

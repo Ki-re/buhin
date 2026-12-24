@@ -8,9 +8,11 @@ pub mod id;
 pub mod model;
 pub mod money;
 pub mod normalize;
+pub mod params;
 pub mod patch;
 mod text;
 pub mod time;
+pub mod units;
 pub mod validate;
 
 pub use error::{Error, ErrorCode, Result};
