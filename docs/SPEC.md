@@ -81,6 +81,18 @@ Each requirement is verified by an automated test unless marked (manual).
   whitespace; a part matches when **any** term matches as a substring of its
   searchable text; results are ordered by the number of matched terms, then by
   relevance. Terms of one or two characters (`5V`, `M3`, `1k`) match too.
+  Without a term the order is by name, in any letter case, then by age, oldest
+  first. All filters that are given must hold. Archived parts are left out
+  unless asked for. A parameter filter is `eq`, or `min`, `max` or both with the
+  ends included; its values are read like parameter input (R3), and a part
+  without the parameter does not match. Each stored key stands for itself:
+  `supply_voltage` does not look at `supply_voltage_max`. A key that is not in
+  the dictionary is no error and finds the parts saved with it; for such a key a
+  string is compared with the text and a number with the number. Parameter texts, tags and suppliers are
+  compared in any letter case and spacing. Supplier, SKU and URL must hold for
+  one offer that is not retired; free text also finds the SKUs and suppliers of
+  retired offers, which the part still shows. An MPN or SKU that stands for
+  "unknown" (`n/a`) is `invalid_input`.
   A search result row carries enough (section 6, `PartSummary`) to decide without
   a second call.
 - R6. Parts and projects are never hard-deleted; they are archived and can be
@@ -98,6 +110,9 @@ Each requirement is verified by an automated test unless marked (manual).
   4. the same normalized name;
   5. the same category, the same value of that category's identity parameter
      (Appendix A) and the same package, when both parts state one.
+
+  Keys 2 and 3 compare the offers given to `part_create` with every offer of
+  another part, retired ones too.
 - R9. Errors for R7 and R8 return the existing parts as `PartSummary` (at most 20
   of them), and a hint. The hint of R8 states both ways forward: reuse the existing
   part's id, or resend with `allow_duplicate: true` only for a different component.
@@ -131,6 +146,8 @@ Each requirement is verified by an automated test unless marked (manual).
   `offer_id` that would give the offer the identity of another offer of the
   part, retired or not, fails with `conflict` (`details.reason = "unique_key"`); two offers
   with one identity in the input of `part_create` are `invalid_input`.
+  `part_create` takes `offers` with the fields of `offer_set` except the ids,
+  and writes them together with the part or not at all.
 - R14. Listing URLs must be `http` or `https` without user information.
 
 ### Stock

@@ -64,6 +64,39 @@ pub struct OfferSetInput {
     pub checked_at: Option<Timestamp>,
 }
 
+/// An offer of a part that is being created.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OfferInput {
+    /// The name of the shop or distributor.
+    pub supplier: String,
+    /// The supplier's order number.
+    #[serde(default)]
+    pub sku: Option<String>,
+    /// The `http` or `https` address of the listing.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// The currency of the prices.
+    pub currency: Currency,
+    /// Stock units in one pack.
+    #[serde(default = "one")]
+    #[schemars(range(min = 1, max = 1_000_000_000))]
+    pub pack_qty: i64,
+    /// Minimum order quantity in stock units.
+    #[serde(default = "one")]
+    #[schemars(range(min = 1, max = 1_000_000_000))]
+    pub moq: i64,
+    /// The price breaks, at most 50. Empty when the price is not known.
+    #[serde(default)]
+    pub prices: Vec<PriceInput>,
+    /// Remarks.
+    #[serde(default)]
+    pub notes: String,
+    /// When the price was last checked.
+    #[serde(default)]
+    pub checked_at: Option<Timestamp>,
+}
+
 /// A price from a quantity on: exactly one of `pack_price` and `unit_price`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -98,8 +131,9 @@ impl Op for OfferSet {
     const NAME: &'static str = "offer_set";
     const DESCRIPTION: &'static str = "Save what a supplier asks for a part: listing, pack size \
         and prices. Sending the same listing again (the same supplier and SKU, or without a SKU \
-        the same supplier and URL) updates it instead of adding a second one. The offer is \
-        replaced as a whole: fields that are not sent return to their defaults and the price \
+        the same supplier and URL) updates it instead of adding a second one. Without a SKU and a \
+        URL the supplier alone identifies the listing, so a second such listing of the same \
+        supplier replaces the first. The offer is replaced as a whole: fields that are not sent return to their defaults and the price \
         breaks are replaced, so send everything known about it. A price is for one pack of \
         `pack_qty` stock units; send `unit_price` instead of `pack_price` when the listing \
         gives a price per piece. To change the supplier, SKU or URL of an offer, send its \
@@ -114,8 +148,6 @@ impl Op for OfferSet {
 
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
         let part_id = input.part_id;
-        check_fields(input)?;
-        let prices = prices(input)?;
         writable_stock(tx, part_id)?;
         let part = load_part(tx, part_id)?;
         if let Some(offer_id) = input.offer_id
@@ -130,22 +162,18 @@ impl Op for OfferSet {
             Some(supplier) => supplier.clone(),
             None => current_supplier(part.offers, input.offer_id)?,
         };
-        let written = set_offer(
-            tx,
-            part_id,
-            input.offer_id,
-            &NewOffer {
-                supplier,
-                sku: input.sku.clone(),
-                url: input.url.clone(),
-                currency: input.currency.clone(),
-                pack_qty: input.pack_qty,
-                moq: input.moq,
-                prices,
-                notes: input.notes.clone(),
-                checked_at: input.checked_at,
-            },
-        )?;
+        let offer = OfferInput {
+            supplier,
+            sku: input.sku.clone(),
+            url: input.url.clone(),
+            currency: input.currency.clone(),
+            pack_qty: input.pack_qty,
+            moq: input.moq,
+            prices: input.prices.clone(),
+            notes: input.notes.clone(),
+            checked_at: input.checked_at,
+        };
+        let written = set_offer(tx, part_id, input.offer_id, &new_offer("", &offer)?)?;
         reindex_part(tx, part_id)?;
         let offer = find_offer(load_part(tx, part_id)?.offers, Some(written.id))
             .ok_or_else(|| Error::internal("the offer is not on its part"))?;
@@ -157,27 +185,38 @@ impl Op for OfferSet {
     }
 }
 
-fn check_fields(input: &OfferSetInput) -> Result<()> {
-    if let Some(supplier) = &input.supplier {
-        validate::name("supplier", supplier)?;
-    }
+/// Checks an offer. `prefix` is the path of the object that holds its fields.
+pub(crate) fn new_offer(prefix: &str, input: &OfferInput) -> Result<NewOffer> {
+    let path = |field: &str| format!("{prefix}{field}");
+    validate::name(&path("supplier"), &input.supplier)?;
     if let Some(sku) = &input.sku {
-        validate::line("sku", sku)?;
+        validate::line(&path("sku"), sku)?;
     }
     if let Some(url) = &input.url {
-        validate::url("url", url)?;
+        validate::url(&path("url"), url)?;
     }
-    validate::quantity("pack_qty", input.pack_qty)?;
-    validate::quantity("moq", input.moq)?;
-    validate::long_text("notes", &input.notes)?;
-    validate::price_break_count("prices", input.prices.len())
+    validate::quantity(&path("pack_qty"), input.pack_qty)?;
+    validate::quantity(&path("moq"), input.moq)?;
+    validate::long_text(&path("notes"), &input.notes)?;
+    validate::price_break_count(&path("prices"), input.prices.len())?;
+    Ok(NewOffer {
+        supplier: input.supplier.clone(),
+        sku: input.sku.clone(),
+        url: input.url.clone(),
+        currency: input.currency.clone(),
+        pack_qty: input.pack_qty,
+        moq: input.moq,
+        prices: prices(&path("prices"), input)?,
+        notes: input.notes.clone(),
+        checked_at: input.checked_at,
+    })
 }
 
 /// The price breaks with the price of a pack in each.
-fn prices(input: &OfferSetInput) -> Result<Vec<NewPrice>> {
+fn prices(list: &str, input: &OfferInput) -> Result<Vec<NewPrice>> {
     let mut seen = BTreeSet::new();
     let price_of = |(index, price): (usize, &PriceInput)| {
-        let entry = format!("prices[{index}]");
+        let entry = format!("{list}[{index}]");
         let field = format!("{entry}.min_qty");
         validate::quantity(&field, price.min_qty)?;
         if !seen.insert(price.min_qty) {
@@ -194,13 +233,16 @@ fn prices(input: &OfferSetInput) -> Result<Vec<NewPrice>> {
                     .checked_mul(input.pack_qty)
                     .filter(|pack_price| validate::amount(&field, *pack_price).is_ok())
                     .ok_or_else(|| {
-                        let message = format!("`{field}` × `pack_qty` must be at most 1000000000");
+                        let max = Money::MAX_INPUT;
+                        let message = format!("`{field}` × `pack_qty` must be at most {max}");
                         Error::invalid_input(&field, message)
                     })?
             }
             _ => {
-                let message = format!("`{entry}` must have one of `pack_price` and `unit_price`");
-                return Err(Error::invalid_input(&entry, message));
+                let message =
+                    format!("`{entry}` must have exactly one of `pack_price` and `unit_price`");
+                return Err(Error::invalid_input(&entry, message)
+                    .with_hint("Send `pack_price`, the price of one pack of `pack_qty` units."));
             }
         };
         Ok(NewPrice {
@@ -322,7 +364,7 @@ pub struct SupplierItem {
 impl Op for SupplierList {
     const NAME: &'static str = "supplier_list";
     const DESCRIPTION: &'static str = "List the known suppliers by name, each with the number of \
-        its offers. Use it to find how a supplier is spelled. There is no operation to create \
+        its active offers. Use it to find how a supplier is spelled. There is no operation to create \
         one: offer_set does it the first time a name is used.";
     const KIND: OpKind = OpKind::Read;
     const PATHS: Paths = Paths::None;
