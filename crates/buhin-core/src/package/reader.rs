@@ -3,13 +3,22 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, Write};
 
-use zip::result::ZipError;
 use zip::{CompressionMethod, ZipArchive};
 
 use super::blob::{CopyError, copy_verified, sha256_hex};
-use super::manifest::{self, Manifest};
-use super::{MANIFEST_ENTRY, MAX_ENTRIES, MAX_MANIFEST_BYTES, blob_entry};
+use super::end;
+use super::manifest::{self, MAX_PARTS, Manifest, over_limit};
+use super::{MANIFEST_ENTRY, MAX_MANIFEST_BYTES, blob_entry};
 use crate::error::{Error, Result};
+
+/// The limits of one reader. They can be lower than those of FORMAT.md, not higher.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadLimits {
+    /// The size of `manifest.json`, uncompressed.
+    pub max_manifest_bytes: u64,
+    /// The number of parts.
+    pub max_package_parts: usize,
+}
 
 /// An opened package whose whole manifest is valid.
 #[derive(Debug)]
@@ -18,6 +27,8 @@ pub struct Package<R> {
     pub manifest: Manifest,
     /// The SHA-256 of the manifest bytes in lowercase hexadecimal.
     pub digest: String,
+    /// The size of the manifest in bytes, uncompressed.
+    pub manifest_size: u64,
     /// What was replaced while reading.
     pub warnings: Vec<String>,
     /// The contents of the attachments.
@@ -39,37 +50,51 @@ struct Blob {
     pointer: String,
 }
 
+const UNREADABLE_BLOB: &str = "the file of this attachment cannot be read";
+
 impl<R: Read + Seek> Package<R> {
     /// Opens a package and validates everything but the contents of its blobs.
     pub fn open(source: R) -> Result<Self> {
-        let mut archive = ZipArchive::new(source).map_err(|error| unreadable(&error))?;
-        // First, because `len` counts a repeated name once.
+        let limits = ReadLimits {
+            max_manifest_bytes: MAX_MANIFEST_BYTES,
+            max_package_parts: MAX_PARTS,
+        };
+        Self::open_with(source, limits)
+    }
+
+    /// Like `open`, with lower limits. The error names the one exceeded in `limit` and `max`.
+    pub fn open_with(mut source: R, limits: ReadLimits) -> Result<Self> {
+        end::check(&mut source)?;
+        // The errors of the crate can quote the file.
+        let mut archive = ZipArchive::new(source)
+            .map_err(|_| invalid("the file is not a readable ZIP archive"))?;
         if archive.has_duplicate_names() {
             return Err(invalid("two entries of the archive have the same name"));
         }
-        if archive.len() > MAX_ENTRIES {
-            return Err(invalid("the archive must have at most 50000 entries"));
-        }
 
-        let index = find_entry(&archive, MANIFEST_ENTRY, "")?;
+        let index = find_entry(&archive, MANIFEST_ENTRY, "`manifest.json`", "")?;
         let entry = archive
             .by_index(index)
-            .map_err(|error| unreadable(&error))?;
+            .map_err(|_| invalid("`manifest.json` cannot be read"))?;
+        let max = limits.max_manifest_bytes;
         let mut bytes = Vec::new();
         entry
-            .take(MAX_MANIFEST_BYTES + 1)
+            .take(max.saturating_add(1))
             .read_to_end(&mut bytes)
-            .map_err(|error| invalid(format!("manifest.json cannot be read: {error}")))?;
-        if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-            return Err(invalid("manifest.json must be at most 64 MiB"));
+            .map_err(|_| invalid("`manifest.json` cannot be read"))?;
+        let manifest_size = bytes.len() as u64;
+        if manifest_size > max {
+            let error = invalid(format!("`manifest.json` must be at most {max} bytes"));
+            return Err(over_limit(error, "max_manifest_bytes", max));
         }
 
-        let parsed = manifest::parse(&bytes)?;
+        let parsed = manifest::parse(&bytes, limits.max_package_parts)?;
         let mut by_hash = BTreeMap::new();
         for (sha256, blob) in parsed.blobs {
             let index = find_entry(
                 &archive,
                 &blob_entry(&sha256),
+                "the file of this attachment",
                 &format!("{}/sha256", blob.pointer),
             )?;
             let blob = Blob {
@@ -82,6 +107,7 @@ impl<R: Read + Seek> Package<R> {
         Ok(Self {
             manifest: parsed.manifest,
             digest: sha256_hex(&bytes),
+            manifest_size,
             warnings: parsed.warnings,
             blobs: Blobs { archive, by_hash },
         })
@@ -96,35 +122,40 @@ impl<R: Read + Seek> Blobs<R> {
         let blob = self.by_hash.get(sha256).ok_or_else(|| {
             Error::internal("a blob was requested that no attachment of the package refers to")
         })?;
-        let at = |field: &str, message: String| {
+        let at = |field: &str, message: &str| {
             Error::package_invalid(&format!("{}/{field}", blob.pointer), message)
         };
         let mut entry = self
             .archive
             .by_index(blob.index)
-            .map_err(|error| at("sha256", format!("blob {sha256} cannot be read: {error}")))?;
+            .map_err(|_| at("sha256", UNREADABLE_BLOB))?;
         copy_verified(&mut entry, to, blob.size, sha256).map_err(|error| match error {
-            CopyError::Read(error) => {
-                at("sha256", format!("blob {sha256} cannot be read: {error}"))
-            }
+            CopyError::Read(_) => at("sha256", UNREADABLE_BLOB),
             CopyError::Write(error) => {
                 Error::io(format!("an attachment could not be written: {error}"))
             }
-            CopyError::Size => at("size", format!("blob {sha256} has a different size")),
-            CopyError::Hash => at("sha256", format!("blob {sha256} has a different hash")),
+            CopyError::Size => at("size", "the file of this attachment has a different size"),
+            CopyError::Hash => at("sha256", "the file of this attachment has a different hash"),
         })
     }
 }
 
 /// The index of an entry that must be present and readable without a password.
-fn find_entry<R: Read + Seek>(archive: &ZipArchive<R>, name: &str, pointer: &str) -> Result<usize> {
-    let invalid = |rule: &str| Error::package_invalid(pointer, format!("entry `{name}` {rule}"));
+///
+/// `what` stands for the name in errors: a name can come from the package.
+fn find_entry<R: Read + Seek>(
+    archive: &ZipArchive<R>,
+    name: &str,
+    what: &'static str,
+    pointer: &str,
+) -> Result<usize> {
+    let invalid = |rule: &str| Error::package_invalid(pointer, format!("{what} {rule}"));
     let index = archive
         .index_for_name_raw(name.as_bytes())
         .ok_or_else(|| invalid("is missing from the archive"))?;
     let entry = archive
         .by_index_data(index)
-        .map_err(|error| unreadable(&error))?;
+        .map_err(|_| invalid("cannot be read"))?;
     if entry.encrypted() {
         return Err(invalid("must not be encrypted"));
     }
@@ -136,8 +167,4 @@ fn find_entry<R: Read + Seek>(archive: &ZipArchive<R>, name: &str, pointer: &str
 
 fn invalid(message: impl Into<String>) -> Error {
     Error::package_invalid("", message)
-}
-
-fn unreadable(error: &ZipError) -> Error {
-    invalid(format!("the file is not a readable ZIP archive: {error}"))
 }

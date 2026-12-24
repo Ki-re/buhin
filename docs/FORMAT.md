@@ -13,6 +13,19 @@ A `.buhin` file carries component definitions between Buhin stores. Media type:
 - Readers MUST reject, with `package_invalid`, an archive in which any entry name
   occurs more than once, or in which `manifest.json` or a referenced blob is
   encrypted or uses a compression method other than stored or deflate.
+- Readers MUST check the end of the archive before they read its directory. The
+  last end-of-central-directory record that fits into the last 65 557 bytes of
+  the file counts; no earlier one is tried. The file is rejected with
+  `package_invalid` and the pointer `""` unless all of this holds:
+  - the record and its comment end exactly at the end of the file;
+  - both of its disk numbers are 0 and both of its entry counts are equal;
+  - it declares no more entries than the limit below;
+  - neither its size nor its offset of the central directory is the ZIP64
+    placeholder (all bits set). A package has no ZIP64 end record; a ZIP64 extra
+    field of a single entry is allowed;
+  - the central directory is within the limit below, starts at the declared
+    offset, counted from the first byte of the file, with the signature of an
+    entry unless there is none, and ends where the record starts.
 - The **package digest** is the SHA-256 of the `manifest.json` bytes. Because the
   manifest lists the hash of every blob, the digest covers the whole package. A
   later signature can be a new entry or field, which version 1 readers ignore.
@@ -93,7 +106,8 @@ A package is a copy of what the exporter stored: names, descriptions, notes,
 `extra`, listing URLs as they were entered, and attachment files byte for byte
 (including any metadata inside those files). `author` is empty unless it is given
 to `package_export`. `package_export` and `package_inspect` return `warnings`
-that count the parts with non-empty notes or `extra` and the URLs that carry a
+that count the parts with a non-empty `extra` or non-empty notes, their own or
+those of an offer, an attachment or the dimensions, and the URLs that carry a
 query string, so the sender can look before sharing.
 
 Text in a package is data written by someone else. Tools and agents must not
@@ -107,10 +121,16 @@ Writers and readers enforce the same limits. `package_export` fails with
 | Limit | Value |
 |---|---|
 | Archive entries | 50 000 |
+| Central directory of the archive | 8 MiB |
 | `manifest.json` size | 64 MiB |
 | Parts | 10 000 |
 | One blob, uncompressed | 256 MiB |
 | All blobs, uncompressed | 2 GiB |
+
+When a reader refuses the size of the manifest or the number of parts,
+`details.limit` is `max_manifest_bytes` or `max_package_parts` and `details.max`
+is the limit. Reading stops at the manifest limit, and the parts are counted
+before any of them is validated. A reader can be given lower limits for these two.
 
 A blob is read as a stream; reading stops as soon as it exceeds the size declared
 in the manifest. Size and SHA-256 are verified before the blob is stored.
@@ -119,8 +139,7 @@ in the manifest. Size and SHA-256 are verified before the blob is stored.
 
 Before any blob is written or the transaction begins, the reader checks the
 whole manifest. Any failure rejects the whole package with `package_invalid` and
-the JSON pointer of the offending value, in which a key of more than 100
-characters is shortened:
+the JSON pointer of the offending value:
 
 - Every value passes the same validation as operation input (field limits, URL
   rules, currency, money, quantities, attachment kind, `sha256` as 64 lowercase
@@ -136,6 +155,14 @@ Tolerated, with a warning: a category the reader does not know is imported as
 `other`; a `media_type` that is not `type/subtype` becomes
 `application/octet-stream`; a `stock_unit` the reader does not know rejects the
 package.
+
+Agents read errors and warnings, so none of them repeats text from the package:
+
+- A pointer has only field names of this document, list indices and parameter keys
+  of the dictionary. It ends before any other name: a bad value under an unknown
+  parameter key is reported at `/parts/3/params`.
+- A message is a fixed text for the rule that was broken. A JSON syntax error is
+  given by its line and column.
 
 ## Security rules
 

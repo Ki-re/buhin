@@ -185,7 +185,7 @@ all of this holds:
 - both of its disk numbers are 0 and both of its entry counts are equal;
 - it declares at most 50 000 entries, and neither its size nor its offset of the central
   directory is the ZIP64 placeholder (all bits set), so a ZIP64 end record is never used;
-- the central directory is at most 16 MiB, starts at the declared offset, counted from
+- the central directory is at most 8 MiB, starts at the declared offset, counted from
   the first byte of the file, with the signature of an entry unless there is none, and
   ends where the record starts.
 
@@ -1270,7 +1270,7 @@ Cases of limits, start and hostile answers that must exist:
   files through `package_import` and `POST /packages`;
 - a file that declares millions of entries in a ZIP64 end record, the same file with a
   second, ordinary end record behind it that names disk 1, has two different counts, or
-  does not fit its directory, and one with a central directory over 16 MiB:
+  does not fit its directory, and one with a central directory over 8 MiB:
   `package_invalid` from `Package::open`, `POST /packages` and `registry_pull`. The test
   of `Package::open` counts the bytes read from its source: less than 128 KiB, which
   shows that the archive crate never saw the file. A package with 50 000
