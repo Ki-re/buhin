@@ -131,8 +131,9 @@ each line.
 
 The web view and the HTTP API arrive with v0.2 as `buhin serve`, on
 `127.0.0.1:7341`. The web view has a dashboard and the pages of parts: search with
-filters, add and edit, stock changes and files. `GET /api/v1/ops` lists the operations with their input schemas, and
-a POST calls one:
+filters, add and edit, stock changes and files.
+
+`GET /api/v1/ops` lists the operations with their input schemas, and a POST calls one:
 
 ```sh
 curl http://127.0.0.1:7341/api/v1/ops/project_create \

@@ -804,7 +804,8 @@ way to edit a list of values without a script. One entry per line:
 Blank lines are ignored and entries are trimmed. An error names the line
 ("Error: line 3: “4k7k” is not a resistance. Write 4.7k or 4k7."). An entry that
 itself contains a line break cannot be edited in this way: it is listed below the
-field as recorded text, and the save keeps it. Extra data is one JSON object in a
+field as recorded text, after the sentence "Not shown above, because it has a line
+break. Saving keeps it:", and the save keeps it. Extra data is one JSON object in a
 textarea with `input-lines`.
 
 ```html
@@ -849,7 +850,7 @@ options are in the order of the operation, after the first option:
 | Supplier in the filter of the parts list (section 4.2) | Name | The name | All suppliers | 500 |
 
 - **Offer text.** The supplier, a comma and the SKU: `Example Parts, C17414`. An
-  offer without a SKU has the listing URL without its scheme instead, and one with
+  offer without a SKU, or with one that stands for none, such as `n/a`, has the listing URL without its scheme instead, and one with
   neither has the supplier alone. No two offers of a part read the same, because
   this is what identifies an offer (SPEC R13). A retired offer ends with
   "(retired)".
@@ -1125,7 +1126,7 @@ everything fits on one page.
 - The first page has no "Previous page" and the last page no "Next page".
 - The links are ordinary page loads without htmx: a new page starts at its top.
 - `page` starts at 1. A page after the last one shows the empty state with a link
-  to the first page. A `page` that is not a positive number is treated as 1.
+  to the first page: "This page is after the last one. Show the first page". A `page` that is not a positive number is treated as 1.
 - **Tokens:** a wrapping row, gap `--space-3`; text `--text-small`,
   `--color-text-muted`.
 
@@ -1444,6 +1445,7 @@ the record itself:
   `in_stock` false), so that each number is that of the list it links to,
   `project_list` (first 10 active projects and `total`), `stock_log`
   (10 newest).
+- **Captions:** "Recent stock movements, newest first" and "Active projects".
 - **Narrow:** the stats wrap; the tables keep their columns and scroll.
 - **Review of agents' work:** the "By" column shows the actor of each movement, so
   initial stock, purchases and uses that agents recorded are visible here. No
@@ -1516,7 +1518,8 @@ the record itself:
 - **Specifications** holds category, manufacturer, MPN, package, tags,
   description, then the parameters. **Dimensions** includes the mounting holes, with the
   term "Mounting holes (x, y, diameter)", and the notes on dimensions. An allocation has
-  the term "Allocated to" and the slug of the project. Extra data is a code block below the notes,
+  the term "Allocated to" and the slug of the project. Without stock the first sentence
+  has the badge in place of the quantity: "Out of stock in Drawer A3". Extra data is a code block below the notes,
   with the panel title "Extra data".
 - **Change stock** is one form. "What happened" (`change`, first option "Choose what
   happened") selects the operation and the fields it uses besides "Quantity"
@@ -1538,7 +1541,9 @@ the record itself:
   All four fields start empty, also "Currency". Without a chosen option this is not
   checked; the error is at "What happened".
 
-  "Quantity" is 1 or more, and 0 only for a count.
+  "Quantity" is 1 or more, and 0 only for a count. What is missing is an error at its
+  field: "Error: choose what happened.", "Error: enter a quantity of 1 or more.", "Error:
+  enter the number you counted." and "Error: choose the project."
 
   The hint of "Quantity" is "For a count, enter the number you counted." The hint
   of "Project" is "Needed when the part was used in or came back from a project."
@@ -1550,7 +1555,7 @@ the record itself:
   is "Offers, oldest first, retired offers last". A listing URL that cannot be a link
   follows the supplier as text, after a comma.
 - **Files:** the first option of "Kind" is "Other", with an empty value.
-- **Stock movements:** the 10 newest.
+- **Stock movements:** the 10 newest, with the caption "Stock movements, newest first".
 - **Empty:** a description list, notes or extra panel without content is not
   rendered. "No offers yet. Add an offer to record a supplier and price." "No
   files yet." "No stock movements yet."
@@ -1592,6 +1597,13 @@ the record itself:
 - **Operations:** `catalog_describe`, then `part_create`; or `part_get`, then
   `part_update` with `expected_revision` and only the changed fields. Saving
   leads to the part detail page.
+- **Hints.** Name: "What you would search for, for example “10k 0805 1% resistor”."
+  Parameters: "One per line, for example “resistance: 4k7”." Mounting holes: "One per
+  line: x, y and diameter in mm, for example “3.5, 3.5, 3.2”." Tags: "One per line, for
+  example “smd”." Extra data: "One JSON object, for example {"reel": 7}."
+- **Missing or damaged.** "Error: enter a name." and "Error: choose a category." at the
+  fields. Without a usable `expected_revision` the summary says "the form is not
+  complete. Open it again."
 - **What a form sends.** When adding, an empty field is left out of the input.
   `offer_set` and `bom_set_lines` replace the record, so their forms always send every
   field and leave out the empty ones. `part_update` and `project_update` patch it: the
@@ -1601,7 +1613,7 @@ the record itself:
   | Change in the form | In the patch |
   |---|---|
   | A field of one value was emptied, also one of the dimensions | `null` for that field |
-  | "Name", "Category" or "Slug" was emptied | No operation is called. Error at the field: "Error: enter a name.", and the same for the others |
+  | "Name", "Category" or "Slug" was emptied | No operation is called. Error at the field: "Error: enter a name.", "Error: choose a category.", and the same for the slug |
   | A parameter line was removed | `null` for its key |
   | A key at the top level of the extra data was removed | `null` for that key. A changed key is sent with its whole value |
   | All mounting holes were removed | `null` for `mounting_holes`. Otherwise a changed list is sent whole |
