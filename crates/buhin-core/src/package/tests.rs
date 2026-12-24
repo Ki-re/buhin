@@ -1396,6 +1396,26 @@ fn a_reader_can_have_lower_limits() {
 }
 
 #[test]
+fn reading_stops_at_the_manifest_limit() {
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    // Stored, so that the bytes read from the file show how much was unpacked.
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    archive.start_file("manifest.json", stored).unwrap();
+    archive.write_all(&vec![b' '; 4 * 1024 * 1024]).unwrap();
+    let read = Cell::new(0);
+    let limits = ReadLimits {
+        max_manifest_bytes: 1000,
+        max_package_parts: 1,
+    };
+    let source = Counting(archive.finish().unwrap(), &read);
+    let error = Package::open_with(source, limits).unwrap_err();
+    assert_invalid(&error, "");
+    assert_limit(&error, "max_manifest_bytes", 1000);
+    // The search for the end of the archive reads up to 64 KiB of this.
+    assert!(read.get() < 128 * 1024, "{}", read.get());
+}
+
+#[test]
 fn reading_stops_when_a_blob_exceeds_its_size() {
     let big = vec![7; 4 * 1024 * 1024];
     let mut manifest = sample_with("/parts/0/attachments/0/size", json!(100_000));
