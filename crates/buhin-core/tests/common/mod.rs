@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use buhin_core::op::CallMeta;
 use buhin_core::testkit::TestHome;
-use buhin_core::{Buhin, Error, Result};
+use buhin_core::{Buhin, Error, Result, validate};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -58,6 +58,18 @@ pub fn add_project(buhin: &Buhin, slug: &str) -> Value {
 pub fn on_hand(buhin: &Buhin, part: &str) -> i64 {
     let output = call(buhin, "part_get", json!({"part_id": part})).unwrap();
     output["part"]["on_hand"].as_i64().unwrap()
+}
+
+/// The most deeply nested `extra` that is valid, and one a level deeper.
+pub fn deepest_extra() -> (Value, Value) {
+    let mut deepest = json!({"a": 1});
+    loop {
+        let deeper = json!({"a": deepest});
+        if validate::extra("extra", deeper.as_object().unwrap()).is_err() {
+            return (deepest, deeper);
+        }
+        deepest = deeper;
+    }
 }
 
 /// A connection for what no operation does yet.
