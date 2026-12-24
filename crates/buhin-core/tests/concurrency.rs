@@ -1,0 +1,210 @@
+//! Many handles on one store, one per thread, all started at the same moment.
+#![cfg(test)]
+#![cfg(feature = "testkit")]
+
+mod common;
+
+use std::sync::Barrier;
+use std::thread;
+
+use buhin_core::testkit::{TestHome, assert_store_consistent};
+use buhin_core::{Buhin, Result};
+use serde_json::{Value, json};
+
+use common::{add_part, call, keyed, number, on_hand};
+
+const THREADS: usize = 16;
+/// Every commit reaches the disk, so the number of rounds is what the suite spends its time on.
+const ROUNDS: usize = 10;
+
+/// Runs `work` on `threads` threads with a handle each, and returns their results in order.
+fn race<T: Send>(
+    home: &TestHome,
+    threads: usize,
+    work: impl Fn(&Buhin, usize) -> T + Sync,
+) -> Vec<T> {
+    // Opened first: a thread that fails before the barrier would leave the others waiting.
+    let handles: Vec<Buhin> = (0..threads).map(|_| home.open()).collect();
+    let barrier = Barrier::new(threads);
+    thread::scope(|scope| {
+        let workers: Vec<_> = handles
+            .into_iter()
+            .enumerate()
+            .map(|(index, buhin)| {
+                let (barrier, work) = (&barrier, &work);
+                scope.spawn(move || {
+                    barrier.wait();
+                    work(&buhin, index)
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect()
+    })
+}
+
+/// The number of successes. Every failure must have the code `loss`.
+#[track_caller]
+fn wins(results: &[Result<Value>], loss: &str) -> usize {
+    for error in results.iter().filter_map(|result| result.as_ref().err()) {
+        assert_eq!(error.code().as_str(), loss, "{error}");
+    }
+    results.iter().filter(|result| result.is_ok()).count()
+}
+
+#[test]
+fn an_empty_home_is_created_once() {
+    for _ in 0..ROUNDS {
+        let home = TestHome::new();
+        let barrier = Barrier::new(THREADS);
+        thread::scope(|scope| {
+            for index in 0..THREADS {
+                let (home, barrier) = (&home, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    add_part(&home.open(), &format!("part {index}"), 1);
+                });
+            }
+        });
+        assert_eq!(number(&home, "SELECT count(*) FROM parts"), 16);
+        assert_store_consistent(home.home());
+    }
+}
+
+#[test]
+fn stock_is_never_spent_twice() {
+    const STOCK: i64 = 100;
+    const TAKEN: i64 = 7;
+    let home = TestHome::new();
+    let buhin = home.open();
+    for round in 0..ROUNDS {
+        let part = add_part(&buhin, &format!("part {round}"), STOCK);
+        let results = race(&home, THREADS, |buhin, _| {
+            let input = json!({"part_id": part, "quantity": TAKEN, "reason": "lost"});
+            call(buhin, "stock_remove", input)
+        });
+        // 16 × 7 = 112 are asked for; 14 × 7 = 98 fit.
+        assert_eq!(wins(&results, "insufficient_stock"), 14);
+        assert_eq!(on_hand(&buhin, &part), STOCK - 14 * TAKEN);
+        let mut balances: Vec<i64> = results
+            .iter()
+            .flatten()
+            .map(|output| output["on_hand"].as_i64().unwrap())
+            .collect();
+        balances.sort_unstable();
+        let expected: Vec<i64> = (0..14).map(|n| 2 + n * TAKEN).collect();
+        assert_eq!(balances, expected);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn one_key_has_one_effect() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "a", 100);
+    for round in 0..ROUNDS {
+        let before = on_hand(&buhin, &part);
+        let results = race(&home, THREADS, |buhin, _| {
+            let input = json!({"part_id": part, "quantity": 1, "reason": "lost"});
+            buhin.call("stock_remove", input, &keyed(&format!("key {round}")))
+        });
+        let mut outputs: Vec<Value> = results.into_iter().map(Result::unwrap).collect();
+        let replayed = outputs
+            .iter_mut()
+            .filter_map(|output| output.as_object_mut().unwrap().remove("replayed"))
+            .count();
+        assert_eq!(replayed, THREADS - 1);
+        assert!(outputs.iter().all(|output| *output == outputs[0]));
+        assert_eq!(on_hand(&buhin, &part), before - 1);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn one_key_with_different_inputs_has_one_effect() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    for round in 0..ROUNDS {
+        let part = add_part(&buhin, &format!("part {round}"), 1000);
+        let results = race(&home, THREADS, |buhin, index| {
+            let input = json!({"part_id": part, "quantity": index + 1, "reason": "lost"});
+            buhin.call("stock_remove", input, &keyed(&format!("key {round}")))
+        });
+        assert_eq!(wins(&results, "idempotency_conflict"), 1);
+        let winner = results.iter().position(Result::is_ok).unwrap();
+        let taken = i64::try_from(winner).unwrap() + 1;
+        assert_eq!(on_hand(&buhin, &part), 1000 - taken);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn one_of_many_equal_parts_is_created() {
+    let home = TestHome::new();
+    for round in 1..=ROUNDS {
+        let results = race(&home, THREADS, |buhin, index| {
+            let input = json!({
+                "name": format!("part {round} of {index}"), "category": "ic",
+                "manufacturer": "Acme", "mpn": format!("X{round}"), "allow_duplicate": true,
+            });
+            call(buhin, "part_create", input)
+        });
+        assert_eq!(wins(&results, "conflict"), 1);
+        let count = i64::try_from(round).unwrap();
+        assert_eq!(number(&home, "SELECT count(*) FROM parts"), count);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn one_of_many_equal_slugs_is_created() {
+    let home = TestHome::new();
+    for round in 0..ROUNDS {
+        let results = race(&home, THREADS, |buhin, _| {
+            call(
+                buhin,
+                "project_create",
+                json!({"name": format!("lamp {round}")}),
+            )
+        });
+        assert_eq!(wins(&results, "conflict"), 1);
+    }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn readers_see_consistent_snapshots_while_others_write() {
+    const PAIRS: usize = 8;
+    const POSTS: i64 = 25;
+    let home = TestHome::new();
+    let buhin = home.open();
+    let parts: Vec<String> = (0..PAIRS)
+        .map(|index| add_part(&buhin, &format!("part {index}"), 0))
+        .collect();
+    race(&home, 2 * PAIRS, |buhin, index| {
+        let part = &parts[index % PAIRS];
+        if index < PAIRS {
+            for _ in 0..POSTS {
+                let input = json!({"part_id": part, "quantity": 2, "reason": "adjust"});
+                call(buhin, "stock_add", input).unwrap();
+            }
+            return;
+        }
+        // The check compares the stock with the ledger, in one snapshot or it would see them differ.
+        let mut last = 0;
+        for _ in 0..POSTS {
+            let report = call(buhin, "store_check", json!({})).unwrap();
+            assert_eq!(report["ok"], true, "{report}");
+            let now = on_hand(buhin, part);
+            assert!(now >= last, "{now} after {last}");
+            last = now;
+        }
+    });
+    for part in &parts {
+        assert_eq!(on_hand(&buhin, part), 2 * POSTS);
+    }
+    assert_store_consistent(home.home());
+}

@@ -1,0 +1,80 @@
+//! Helpers shared by the integration tests. Each test file uses only some of them.
+#![allow(dead_code, reason = "compiled once per test file")]
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use buhin_core::op::CallMeta;
+use buhin_core::testkit::TestHome;
+use buhin_core::{Buhin, Error, Result};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+
+/// A call with this idempotency key.
+pub fn keyed(key: &str) -> CallMeta {
+    CallMeta {
+        actor: "tester".to_owned(),
+        idempotency_key: Some(key.to_owned()),
+    }
+}
+
+/// A call with a key of its own.
+pub fn new_request() -> CallMeta {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    keyed(&format!("auto-{}", NEXT.fetch_add(1, Ordering::Relaxed)))
+}
+
+pub fn call(buhin: &Buhin, op: &str, input: Value) -> Result<Value> {
+    buhin.call(op, input, &new_request())
+}
+
+/// The input of a call that has to fail with this code.
+#[track_caller]
+pub fn fails(buhin: &Buhin, op: &str, input: Value, code: &str) -> Error {
+    let error = call(buhin, op, input.clone()).expect_err(&input.to_string());
+    assert_eq!(error.code().as_str(), code, "{input}: {error}");
+    error
+}
+
+/// The input of a call that has to fail with `invalid_input` for this field.
+#[track_caller]
+pub fn rejects(buhin: &Buhin, op: &str, input: Value, field: &str) {
+    let error = fails(buhin, op, input.clone(), "invalid_input");
+    assert_eq!(error.details()["field"], field, "{input}: {error}");
+}
+
+/// Creates a part with nothing but a name and stock, and returns its id.
+pub fn add_part(buhin: &Buhin, name: &str, stock: i64) -> String {
+    let input = json!({"name": name, "category": "other", "initial_stock": stock});
+    let output = call(buhin, "part_create", input).unwrap();
+    output["part"]["id"].as_str().unwrap().to_owned()
+}
+
+/// Creates a project whose name is its slug.
+pub fn add_project(buhin: &Buhin, slug: &str) -> Value {
+    call(buhin, "project_create", json!({"name": slug})).unwrap()["project"].take()
+}
+
+/// The stock on hand.
+pub fn on_hand(buhin: &Buhin, part: &str) -> i64 {
+    let output = call(buhin, "part_get", json!({"part_id": part})).unwrap();
+    output["part"]["on_hand"].as_i64().unwrap()
+}
+
+/// A connection for what no operation does yet.
+pub fn sqlite(home: &TestHome) -> Connection {
+    let conn = Connection::open(home.home().database()).unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    conn
+}
+
+/// Changes rows behind the back of the store.
+#[track_caller]
+pub fn sql(home: &TestHome, statements: &str) {
+    sqlite(home).execute_batch(statements).unwrap();
+}
+
+/// The first column of the first row.
+#[track_caller]
+pub fn number(home: &TestHome, query: &str) -> i64 {
+    sqlite(home).query_row(query, [], |row| row.get(0)).unwrap()
+}

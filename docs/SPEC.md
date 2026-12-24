@@ -98,9 +98,11 @@ Each requirement is verified by an automated test unless marked (manual).
   4. the same normalized name;
   5. the same category, the same value of that category's identity parameter
      (Appendix A) and the same package, when both parts state one.
-- R9. Errors for R7 and R8 return the existing parts as `PartSummary`, and a hint
-  that states both ways forward: reuse the existing part's id, or resend with
-  `allow_duplicate: true` only for a different component.
+- R9. Errors for R7 and R8 return the existing parts as `PartSummary` (at most 20
+  of them), and a hint. The hint of R8 states both ways forward: reuse the existing
+  part's id, or resend with `allow_duplicate: true` only for a different component.
+  The hint of R7 names the existing part only: `allow_duplicate` does not bypass
+  the unique key.
 
 ### Offers (suppliers and prices)
 - R10. A part has zero or more offers. An offer has: supplier, SKU, listing URL,
