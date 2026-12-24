@@ -1,6 +1,6 @@
 //! The rules for paths a caller gives (ARCHITECTURE section 5, "Conventions").
 
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf, Prefix};
 
@@ -22,9 +22,7 @@ pub(super) fn open_source(field: &str, path: &str) -> Result<File> {
     let unreadable = |error: io::Error| failed("read", source, &error).with_hint(CHECK_SOURCE);
     // Before it is opened, because opening or reading a pipe waits for its writer.
     let metadata = fs::metadata(source).map_err(unreadable)?;
-    // The metadata of Windows calls a pipe a file.
-    let on_disk = !cfg!(windows) || is_on_disk(&source.canonicalize().map_err(unreadable)?);
-    if !metadata.is_file() || !on_disk {
+    if !is_regular_file(&metadata, &source.canonicalize().map_err(unreadable)?) {
         return Err(Error::io(format!("`{path}` is not a file")).with_hint(CHECK_SOURCE));
     }
     validate::file_size(field, metadata.len())?;
@@ -95,7 +93,7 @@ pub(super) fn write_dest(
     let placed = written.and_then(|()| place(&temp, &target, overwrite));
     if placed.is_err() {
         // Best effort: the first error is the one to report.
-        let _ = fs::remove_file(&temp);
+        let _ = retry_transient(|| fs::remove_file(&temp));
     }
     placed.map(|()| target)
 }
@@ -106,19 +104,26 @@ fn place(temp: &Path, target: &Path, overwrite: bool) -> Result<()> {
     if !overwrite {
         // A rename replaces what is there. An empty file that only one caller can create claims
         // the name first; a link would do the same, but not on every USB stick.
-        // Only a process killed between these two steps leaves the empty file behind.
+        // The empty file stays behind only if the process is killed between these two steps, or if
+        // another program keeps it open for longer than the retries wait.
         // While another caller's rename replaces its claim, Windows denies access to the name.
         retry_transient(|| File::create_new(target)).map_err(|error| match error.kind() {
             ErrorKind::AlreadyExists => file_exists(target),
             _ => unwritable(error),
         })?;
     }
-    fs::rename(temp, target).map_err(|error| {
+    retry_transient(|| fs::rename(temp, target)).map_err(|error| {
         if !overwrite {
-            let _ = fs::remove_file(target);
+            let _ = retry_transient(|| fs::remove_file(target));
         }
         unwritable(error)
     })
+}
+
+/// Whether what has this metadata and canonical path is a regular file.
+fn is_regular_file(metadata: &Metadata, canonical: &Path) -> bool {
+    // The metadata of Windows calls a pipe a file.
+    metadata.is_file() && (!cfg!(windows) || is_on_disk(canonical))
 }
 
 /// Whether a canonical Windows path names a file on a disk or a share, not a pipe or a device.
@@ -249,9 +254,101 @@ mod tests {
         assert!((0..5).any(waited_for));
     }
 
+    /// Opens a file as a program does that does not let others delete or rename it.
+    #[cfg(windows)]
+    fn open_without_delete(path: &Path) -> io::Result<File> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ_WRITE: u32 = 0x3;
+        File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ_WRITE)
+            .open(path)
+    }
+
+    #[cfg(windows)]
+    fn close_after(milliseconds: u64, file: File) {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(milliseconds));
+            drop(file);
+        });
+    }
+
     #[cfg(windows)]
     #[test]
-    fn pipes_and_devices_are_not_on_disk() {
+    fn a_rename_waits_until_other_programs_close_the_files() {
+        for (held, overwrite) in [("temp", false), ("temp", true), ("a.step", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (temp, target) = (dir.path().join("temp"), dir.path().join("a.step"));
+            fs::write(&temp, "new").unwrap();
+            if overwrite {
+                fs::write(&target, "old").unwrap();
+            }
+            close_after(50, open_without_delete(&dir.path().join(held)).unwrap());
+            place(&temp, &target, overwrite).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"new");
+            assert!(!temp.exists());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_export_removes_a_temporary_file_that_was_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::resolve(Some(dir.path().join("home"))).unwrap();
+        let folder = dir.path().join("cad");
+        fs::create_dir_all(home.root()).unwrap();
+        fs::create_dir(&folder).unwrap();
+        let error = write_dest(&home, folder.to_str().unwrap(), "a.step", false, |_| {
+            let temp = fs::read_dir(&folder).unwrap().next().unwrap().unwrap();
+            close_after(50, open_without_delete(&temp.path()).unwrap());
+            Err(Error::io("unplugged"))
+        })
+        .unwrap_err();
+        assert_eq!(error.message(), "unplugged");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_export_removes_a_claim_that_was_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let (temp, target) = (dir.path().join("temp"), dir.path().join("a.step"));
+        fs::write(&temp, "new").unwrap();
+        // Open until the end, so the rename gives up after about 450 ms.
+        let _open = open_without_delete(&temp).unwrap();
+        let error = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let start = std::time::Instant::now();
+                let claim = loop {
+                    if let Ok(claim) = open_without_delete(&target) {
+                        break claim;
+                    }
+                    assert!(start.elapsed().as_secs() < 5, "the claim was never open");
+                    std::thread::yield_now();
+                };
+                // Past the first attempt to remove the claim, and well before the last.
+                close_after(650, claim);
+            });
+            place(&temp, &target, false).unwrap_err()
+        });
+        assert_eq!(error.code(), ErrorCode::Io);
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn a_directory_is_not_a_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap();
+        assert!(!is_regular_file(&fs::metadata(&path).unwrap(), &path));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pipes_and_devices_are_not_regular_files() {
+        // Windows gives a pipe on a share the metadata of a file.
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let metadata = fs::metadata(file.path()).unwrap();
         for (path, expected) in [
             (r"\\?\C:\a.step", true),
             (r"\\?\UNC\server\share\a.step", true),
@@ -261,7 +358,8 @@ mod tests {
             (r"\\?\pipe\name", false),
             (r"\\.\pipe\name", false),
         ] {
-            assert_eq!(is_on_disk(Path::new(path)), expected, "{path}");
+            let regular = is_regular_file(&metadata, Path::new(path));
+            assert_eq!(regular, expected, "{path}");
         }
     }
 }
