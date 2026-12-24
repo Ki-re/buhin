@@ -1664,11 +1664,18 @@ the record itself:
 - **Narrow:** the table keeps its columns; the form's fields take the full width.
 - **Status filter:** "Active" (the empty value), "Archived", "All". **Status column:**
   the plain text "Active", or the badge "Archived".
-- **Empty:** "No projects yet. Add a project to plan its parts."
+- **Empty:** "No projects yet. Add a project to plan its parts." With a status
+  filter: "No project matches. Clear the filters." After the last page: "There are no
+  projects on this page. Open the first page."
+- **An invalid `status`:** the page has the error summary "Error: the list is not
+  shown." and no status line, and the list region holds only the filter form.
 - **Project form:** Name (required), Slug (adding, hint: "Used in links and
   commands. Left empty, it is made from the name."; editing, required, hint: "Used
   in links and commands."), Costing currency, Description. Primary "Save project".
-  Section 4.4 says how an emptied field is sent.
+  Section 4.4 says how an emptied field is sent. An edit whose `expected_revision` is
+  missing or no number saves nothing (422), because without a revision the operation
+  would replace what somebody else saved: "the form did not arrive completely. Submit
+  it again."
 - **Operations:** `project_list`, `project_create`, `project_get`,
   `project_update` with `expected_revision`.
 
@@ -1692,11 +1699,13 @@ the record itself:
   [table]  Part | Quantity
 ```
 
-- **Primary:** the BOM and its shortages. The status line is `#list-count`.
+- **Primary:** the BOM and its shortages. The status line is `#list-count`. It always
+  counts the lines; "short" and "without a price" are left out when they are 0.
 - **Sortable columns:** Part, Required, On hand, Short, Allocated. The BOM is
   complete on one page.
 - **Short:** quantity plus the badge "Short"; empty when nothing is missing. An
-  unpriced line has the badge "No price" in the "Unit price" cell.
+  unpriced line has the badge "No price" in the "Unit price" cell. Buy and Buy cost
+  are empty when nothing has to be bought.
 - **Warnings:** each entry of `warnings` from `bom_get`, for example that a pinned
   offer is retired and was ignored, is a sentence "Warning: " followed by the entry
   as recorded text. They are between the totals and the table, inside the list
@@ -1707,8 +1716,10 @@ the record itself:
   retired offer is never selected; the warning says that its pin was ignored.
 - **Caption** of the table: "BOM lines".
 - **An invalid `builds` or `currency`,** for example `builds=0`: the page has the error
-  summary and no status line, and the list region holds only the filter form, without
-  totals, warnings, table and download links. The other panels stay.
+  summary "Error: the BOM is not shown." and no status line, and the list region holds
+  only the filter form, without totals, warnings, table and download links. The other
+  panels stay. A download that is refused, also for an unknown `format`, answers with
+  this page.
 - **Totals:** one amount per currency, separated by commas, never added up.
 - The download links carry the current builds and currency, so they are inside the
   list region and change with it.
@@ -1726,14 +1737,19 @@ the record itself:
   part." After an error the select also holds the submitted part, unless that part
   has a line by now; then the sentence names it. There is no field "Offer", because
   the offers depend on the part; a sentence before the form says "To pin an offer,
-  save the line and then edit it." A line that someone adds between loading the form
+  save the line and then edit it." Several names are "Already in this BOM: “A”, “B”.
+  Open their lines to change them." Without a search the select holds the first 50
+  parts. The search of a form that comes back is empty. A line that someone adds between loading the form
   and saving it is still replaced: `bom_set_lines` has no way to refuse it.
 - **Editing a line.** The form starts with a description list (section 3.7): Part,
   linked to its page, then the values of the row for one build that are not fields:
-  On hand, Short, Allocated, Unit price, Line cost, Buy, Buy cost. Nothing else on
-  the page repeats them. After the form come the panel "Alternative offers", when
+  On hand, Short, Allocated, Unit price, Line cost, Buy, Buy cost, without those that
+  are empty. Nothing else on the page repeats them. After the form come the panel "Alternative offers", when
   there are any, and an `actions` row with the link-button "Remove line", which
-  leads to a confirmation page (section 5.4).
+  leads to a confirmation page (section 5.4). References is a textarea like Notes,
+  because a text input would drop the line breaks of stored references. When the line
+  was removed while the form was open, saving answers "BOM line not found" and does not
+  add it again.
 - **The pin of a line.** "Offer" shows the pin, `pinned_offer_id`, and never the
   selected `offer_id`: that one is also set when nothing is pinned, and saving it would
   pin today's cheapest offer. Opening and saving a line without changes keeps its pin:
@@ -1749,10 +1765,15 @@ the record itself:
   (calculated) | Line cost (calculated) | Buy | Buy cost (calculated). It has no
   actions: an offer is pinned with the field "Offer".
 - **Empty:** "This project has no parts yet. Add a BOM line." replaces the content
-  of the BOM panel; the "Take parts from stock" panel is then not rendered.
+  of the BOM panel; the "Take parts from stock" panel is then not rendered. The BOM of
+  an archived project has only the first sentence. The panel "Allocated parts" is
+  rendered only when it has rows.
 - **Archived:** info alert and "Restore project" as in section 4.3. "Add BOM line",
   "Edit project" and the panel "Take parts from stock" are not rendered; the filter
-  form and the downloads remain.
+  form and the downloads remain. The action of a line is "View" instead of "Edit": a page
+  "BOM line" with the info alert and one description list, which has the values of the
+  row, then the quantity, references, offer and notes.
+- **Taking when nothing is left to take** succeeds and changes nothing.
 - **Narrow:** the table keeps its columns and scrolls. Part, required, on hand and
   short come first for this reason.
 - **Operations:** `project_get`, `bom_get`, `bom_export`, `bom_set_lines`,
@@ -1836,6 +1857,12 @@ the record itself:
 SPEC section 6 names the operations but leaves these details to their schemas.
 The patterns rely on them. If an operation does not provide one, the page does not
 compute it: the operation is changed first.
+
+Order is presentation. `bom_get` returns every line in one stable order and has no sort
+input, so the project page may put the lines it received into the order that `sort` and
+`dir` of section 4.13 name: a stable sort by one of the five columns, on values the
+operation returned. A line without a shortage comes last in both directions of "Short".
+The page computes no other value: no cost, no sum, no shortage.
 
 | Operation | Needed |
 |---|---|
@@ -2025,8 +2052,8 @@ Because of the key, submitting twice has the effect of submitting once.
 | `conflict`, `return_exceeds_use` | 409 | The form again: error at "Quantity" |
 | `conflict`, `file_exists` | 500 | Error page; the web view never exports onto an existing file |
 | `revision_conflict` | 409 | The form again with the entered values, the current `expected_revision`, and "Now stored: …" at each field that differs (section 3.7). "Error: this record was changed while the form was open, and nothing was saved. Compare the fields below. Saving again replaces the stored values." |
-| `idempotency_conflict` | 409 | The form again with the entered values and the same key, so that submitting it again gives this answer again and saves nothing twice. The summary has one link. `POST /parts`: "Error: this form was already saved with other values. Look for the part in the list.", link "Parts" to `/parts`. `POST /projects`: the same with "project", link "Projects" to `/projects`. Every other form: "Error: this form was already saved with other values. Open the record to see it.", with the name of the part or project whose id or slug is in the form's address as the link to its page. When a project no longer has this slug, because the first submit changed it, the text and link are those of `POST /projects` |
-| `insufficient_stock` | 409 | The form again: error at "Quantity" with the stock on hand; for a BOM, one summary line per short part, with the name and unit from the BOM on the same page |
+| `idempotency_conflict` | 409 | The form again with the entered values and the same key, so that submitting it again gives this answer again and saves nothing twice. The summary has one link. `POST /parts`: "Error: this form was already saved with other values. Look for the part in the list.", link "Parts" to `/parts`. `POST /projects`: the same with "project", link "Projects" to `/projects`. Every other form: "Error: this form was already saved with other values. Open the record to see it.", with the name of the part or project whose id or slug is in the form's address as the link to its page. When a project no longer has this slug, because the first submit changed it, the text and link are those of `POST /projects`. One exception: an edit sends only the fields that differ from the stored record, so the second submit of the same form is another request for the operation. When every value of the form is already stored, the answer is the redirect with `saved`, as for the first submit |
+| `insufficient_stock` | 409 | The form again: error at "Quantity" with the stock on hand; for a BOM, one summary line per short part, with its name and unit |
 | `not_found`, for a record chosen in a select | 422 | The form again with the entered values and the error of section 3.8 at that field. `details.kind` tells which select it is, because no form has a select for a kind of record that the path of its address names |
 | `not_found`, for any other record | 404 | Error page (section 4.10). The record is one that the address names |
 | `package_invalid` | 422 | The form again: error at "File" |
