@@ -15,7 +15,9 @@ use buhin_core::op::{Idempotency, OpKind};
 use buhin_core::testkit::TestHome;
 use serde_json::{Value, json};
 
-use common::{add_part, assert_clean, buhin, finish, on_hand, part_count, run, run_with_stdin};
+use common::{
+    add_part, assert_clean, buhin, collect, finish, on_hand, part_count, run, run_with_stdin,
+};
 
 /// The arguments of a `part_create`, followed by `more`.
 fn create<'a>(key: &'a str, more: &[&'a str]) -> Vec<&'a str> {
@@ -258,11 +260,9 @@ fn a_result_that_cannot_be_printed_is_reported_with_the_way_to_get_it() {
     // The process waits for its input, so its stdout is closed before it has anything to print.
     drop(child.stdout.take());
     let sent = child.stdin.take().unwrap().write_all(br#"{"name": "A"}"#);
-    let output = child.wait_with_output().unwrap();
+    let output = collect(child);
     sent.unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error["code"], "io");
+    let error = output.error(1, "io");
     assert!(error["hint"].as_str().unwrap().contains("did take effect"));
 
     let again = run_with_stdin(home, &arguments, br#"{"name": "A"}"#).json();
