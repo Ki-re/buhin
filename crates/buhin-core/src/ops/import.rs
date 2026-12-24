@@ -29,6 +29,7 @@ use crate::store::parts::{
 };
 use crate::store::search::reindex_part;
 use crate::time::Timestamp;
+use crate::validate;
 
 /// Opens a package file and checks everything in it. Stores nothing.
 pub(super) fn open(env: &Env, path: &str) -> Result<Package<File>> {
@@ -284,10 +285,25 @@ fn local_part(part: Part) -> LocalPart {
 
 /// Why the stored part cannot be replaced, if so.
 fn refusal(incoming: &Part, stored: &Part) -> Option<ImportReason> {
+    let added_offers = match_offers(&incoming.offers, &stored.offers)
+        .iter()
+        .filter(|id| id.is_none())
+        .count();
+    let added_files = incoming
+        .attachments
+        .iter()
+        .filter(|file| same_name(file, &stored.attachments).is_none())
+        .count();
     if stored.archived {
         Some(ImportReason::Archived)
     } else if stored.stock_unit != incoming.stock_unit {
         Some(ImportReason::StockUnit)
+    } else if validate::offer_count("offers", stored.offers.len() + added_offers).is_err() {
+        Some(ImportReason::OfferLimit)
+    } else if validate::attachment_count("attachments", stored.attachments.len() + added_files)
+        .is_err()
+    {
+        Some(ImportReason::AttachmentLimit)
     } else {
         None
     }

@@ -209,7 +209,9 @@ every local part that shares its hard key (manufacturer + MPN).
    the same filename and is added otherwise. Local offers and attachments the
    package does not mention are kept. The target keeps its local id. Under
    `replace`, a target that is archived is not changed; the part is reported
-   under `conflicts`.
+   under `conflicts`. The same holds for a target that would then have more offers
+   (retired ones count) or more attachments than a part can have; the other parts
+   of the package are imported.
 4. **Anything else** (two targets, or two incoming parts with one target). Not
    imported under either mode; reported under `conflicts` with all ids involved.
    A target counts as shared also when the other part has a second target.
@@ -241,5 +243,7 @@ there is exactly one, and all stored parts involved in `local`. `skipped`,
 | `shared_target` | Another part of the package has the same target |
 | `archived` | `replace`: the target is archived |
 | `stock_unit` | `replace`: the target has another stock unit |
+| `offer_limit` | `replace`: the target would have too many offers |
+| `attachment_limit` | `replace`: the target would have too many attachments |
 
-When both of the last two apply, `archived` is given.
+When several of the last four apply, the first of them in this table is given.

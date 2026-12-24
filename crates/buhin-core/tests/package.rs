@@ -657,6 +657,68 @@ fn an_archived_part_and_another_unit_are_not_replaced() {
 }
 
 #[test]
+fn a_part_does_not_grow_over_its_limits() {
+    let dir = TempDir::new().unwrap();
+    let (side, id) = receiver();
+    let new = part(2, "new", json!({}));
+    let replace = json!({"on_conflict": "replace"});
+    for number in 1..=99 {
+        let input = json!({
+            "part_id": id, "supplier": "LCSC", "sku": format!("C{number}"), "currency": "USD",
+        });
+        side.call("offer_set", input);
+    }
+    // Retired ones count.
+    let retire = "UPDATE offers SET retired_at = created_at WHERE sku = 'C5'";
+    sql(&side.home, retire);
+
+    let offers = json!([
+        offer(10, "LCSC", "C1"),
+        offer(11, "LCSC", "N1"),
+        offer(12, "RS", "N2")
+    ]);
+    let over = package(&dir, &[same(json!({"offers": offers})), new.clone()]);
+    let before = side.part(&id);
+    let output = side.import(&over, replace.clone());
+    assert_eq!(output["conflicts"][0]["reason"], "offer_limit");
+    assert_eq!(output["conflicts"][0]["part_id"], json!(id));
+    assert_eq!(listed(&output, "created"), ["new"]);
+    assert_eq!(side.part(&id), before);
+    let offers = json!([offer(10, "LCSC", "C1"), offer(11, "LCSC", "N1")]);
+    let fits = package(&dir, &[same(json!({"offers": offers}))]);
+    let output = side.import(&fits, replace.clone());
+    assert_eq!(listed(&output, "replaced"), ["theirs"]);
+    assert_eq!(items(&side.part(&id)["offers"]).count(), 100);
+
+    side.attach(&dir, &id, "0.txt", MODEL, json!({}));
+    let more = format!(
+        "WITH RECURSIVE n (i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 198)
+         INSERT INTO attachments
+         SELECT printf('0193f1c0-0000-7000-9000-%012d', i), part_id, kind, i || '.txt', media_type,
+           size, sha256, notes, created_at
+         FROM n, attachments WHERE part_id = '{id}'"
+    );
+    sql(&side.home, &more);
+    let files = |names: &[&str]| {
+        let files = names.iter().enumerate();
+        let files: Vec<_> = files
+            .map(|(number, name)| attachment(40 + number, name, SHEET))
+            .collect();
+        same(json!({"attachments": files}))
+    };
+    let over = package(&dir, &[files(&["1.TXT", "a", "b"]), new]);
+    let before = side.part(&id);
+    let output = side.import(&over, replace.clone());
+    assert_eq!(output["conflicts"][0]["reason"], "attachment_limit");
+    assert_eq!(listed(&output, "replaced"), ["new"]);
+    assert_eq!(side.part(&id), before);
+    let output = side.import(&package(&dir, &[files(&["1.TXT", "a"])]), replace);
+    assert_eq!(listed(&output, "replaced"), ["theirs"]);
+    assert_eq!(items(&side.part(&id)["attachments"]).count(), 200);
+    side.check();
+}
+
+#[test]
 fn inspect_shows_what_a_page_needs() {
     let dir = TempDir::new().unwrap();
     let (from, ids) = sender(&dir);

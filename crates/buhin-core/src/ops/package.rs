@@ -316,6 +316,10 @@ text_enum! {
         Archived = "archived",
         /// The stored part counts its stock in another unit.
         StockUnit = "stock_unit",
+        /// The stored part would have more offers than a part can have.
+        OfferLimit = "offer_limit",
+        /// The stored part would have more attachments than a part can have.
+        AttachmentLimit = "attachment_limit",
     }
 }
 
@@ -558,7 +562,8 @@ impl Op for PackageImport {
         `local`, then repeat with `allow_duplicates: true` only if it is a different component; \
         `several_targets` or `shared_target`: the id, or the manufacturer and MPN, do not name \
         one stored part for one part of the package; `archived`: restore the stored part first; \
-        `stock_unit`: the units differ.";
+        `stock_unit`: the units differ; `offer_limit` or `attachment_limit`: the stored part \
+        would have too many, remove some first.";
     const KIND: OpKind = OpKind::Write {
         idempotency: Idempotency::Optional,
     };
