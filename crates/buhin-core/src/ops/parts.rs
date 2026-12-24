@@ -578,7 +578,7 @@ impl Op for PartUpdate {
     }
 }
 
-fn descriptive_fields(part: &Part) -> NewPart {
+pub(super) fn descriptive_fields(part: &Part) -> NewPart {
     NewPart {
         name: part.name.clone(),
         category: part.category.clone(),

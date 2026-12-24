@@ -97,7 +97,12 @@ A `.buhin` file carries component definitions between Buhin stores. Media type:
 - Retired offers are not exported.
 - Part ids are preserved across machines. They are the identity that makes
   import repeatable.
-- Parameters carry their canonical display text; the importer re-parses them.
+- Parameters carry their canonical display text; the importer re-parses them. A
+  value that does not parse, and one parameter under two keys (`r` and
+  `resistance`), reject the package with `package_invalid`. A key that is not in
+  the dictionary is a warning, and only the text of its value is carried: a number
+  that the exporter stored with it is not.
+- The writer sorts the offers and the attachments of a part by id.
 - Unknown fields are ignored. A `version` greater than the reader supports is
   rejected with `package_invalid`.
 
@@ -134,7 +139,10 @@ is the limit. Reading stops at the manifest limit, and the parts are counted
 before any of them is validated. A reader can be given lower limits for these two.
 
 A blob is read as a stream; reading stops as soon as it exceeds the size declared
-in the manifest. Size and SHA-256 are verified before the blob is stored.
+in the manifest. Size and SHA-256 are verified before the blob is stored:
+`package_inspect` and `package_import` verify all blobs, and only then does
+`package_import` store the first one. There is no separate limit on the size of the
+`.buhin` file.
 
 ## Validation
 
@@ -179,6 +187,9 @@ Matching is computed for every part against the store as it was when the import
 transaction began. The whole package is applied in one transaction; blobs are
 written before it.
 
+When the store changes between `package_inspect` and `package_import`, the store at
+the time of the import counts.
+
 The **targets** of an incoming part are the local part with the same id, plus
 every local part that shares its hard key (manufacturer + MPN).
 
@@ -201,17 +212,34 @@ every local part that shares its hard key (manufacturer + MPN).
    under `conflicts`.
 4. **Anything else** (two targets, or two incoming parts with one target). Not
    imported under either mode; reported under `conflicts` with all ids involved.
+   A target counts as shared also when the other part has a second target.
 
-Never changed by import: the stock unit, stock, ledger, BOM lines and archive
-state of an existing part. A `replace` whose stock unit differs from the target's
+Never changed by import: the stock unit, stock, location, ledger, BOM lines and
+archive state of an existing part. A `replace` whose stock unit differs from the target's
 is reported under `conflicts` instead.
 
 A row that is **added** (a part's new offer or attachment) keeps the package's id
-only when no local row uses that id; otherwise a new id is issued. A row that is
-updated keeps its local id.
+only when no local row uses that id; otherwise a new id is issued. That is any row
+of the same kind in the whole store. A row that is updated keeps its local id, and
+an attachment also its creation time. The revision of a part goes up only when its
+descriptive data or parameters change, as with every other edit.
 
 With `stock: "apply"`, a part **created** by this import gets one `import`
 movement for its `stock.on_hand` (none when that is zero) and its
 `stock.location`. The default, `stock: "ignore"`, creates parts with no stock.
 
-Result: `{ created, replaced, skipped, conflicts, warnings }`.
+Result: `{ created, replaced, skipped, conflicts, warnings }`. A part is listed
+under the name the package gives it. A conflict has the `part_id` of the target when
+there is exactly one, and all stored parts involved in `local`. `skipped`,
+`conflicts` and the parts of `package_inspect` give a `reason`:
+
+| Reason | Meaning |
+|---|---|
+| `exists` | Skipped: the store has the part |
+| `similar` | Only a soft key matches |
+| `several_targets` | The id and the hard key belong to different stored parts |
+| `shared_target` | Another part of the package has the same target |
+| `archived` | `replace`: the target is archived |
+| `stock_unit` | `replace`: the target has another stock unit |
+
+When both of the last two apply, `archived` is given.

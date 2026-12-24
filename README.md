@@ -33,7 +33,7 @@ every later session, finds it there.
   exported as CSV, Markdown or JSON.
 - **Attachments** (not built yet). 3D models (STEP, STL, 3MF, OpenSCAD or CadQuery source),
   datasheets, images, footprints, handed to tools as plain files.
-- **Sharing** (not built yet). Export parts to a single `.buhin` file and import it on another
+- **Sharing.** Export parts to a single `.buhin` file and import it on another
   machine.
 - **Safe with many agents at once.** Concurrent writers, retries and duplicate
   requests cannot corrupt the inventory or spend stock twice.
@@ -48,9 +48,9 @@ The same operations are available three ways:
 | MCP server | `buhin mcp` exposes one tool per operation |
 | HTTP (v0.2) | `POST /api/v1/ops/part_search` from `buhin serve` |
 
-Operations that read or write a local file (attachments and `.buhin` packages,
-both not built yet) will exist on the command line and the MCP server only; the
-web view will offer upload and download instead.
+Operations that read or write a local file (attachments and `.buhin` packages)
+exist on the command line and the MCP server only; the web view will offer upload
+and download instead.
 
 `buhin ops` lists every operation and `buhin schema <op>` prints its input and
 output schema.
@@ -111,6 +111,16 @@ buhin bom_allocate project=lamp --idempotency-key lamp-build-1
 buhin bom_export project=lamp format=csv --raw content --out lamp-bom.csv
 ```
 
+Share the parts of the project as one file. On the other machine, look at what an
+import would do, then import. The paths are absolute, and files from other people
+deserve the look:
+
+```sh
+buhin package_export project=lamp dest=/tmp/lamp.buhin
+buhin package_inspect path=/tmp/lamp.buhin --pretty
+buhin package_import path=/tmp/lamp.buhin
+```
+
 PowerShell treats the quotes in a JSON value such as `lines` differently;
 `buhin guide` says what to write there.
 
@@ -140,7 +150,7 @@ In development. The plan and requirements are in [docs/SPEC.md](docs/SPEC.md).
 
 | Milestone | Scope | State |
 |---|---|---|
-| v0.1 | Local store, CLI, MCP server, `.buhin` sharing, BOM export | in progress: the command line, `buhin batch` and the MCP server work with the operations below; attachments and `.buhin` packages are still to come |
+| v0.1 | Local store, CLI, MCP server, `.buhin` sharing, BOM export | in progress: the command line, `buhin batch` and the MCP server work with the operations below, `.buhin` packages included |
 | v0.2 | Self-hosted web view and HTTP API | planned |
 | v0.3 | Server and marketplace for published components | planned |
 
@@ -154,6 +164,7 @@ These operations exist today:
 | Stock | `stock_add`, `stock_remove`, `stock_set`, `stock_log` |
 | Projects | `project_create`, `project_list`, `project_get`, `project_update` |
 | Bill of materials | `bom_set_lines`, `bom_remove_lines`, `bom_get`, `bom_export`, `bom_allocate` |
+| Sharing | `package_export`, `package_inspect`, `package_import` |
 | Store | `store_info`, `store_check` |
 
 ## Documentation
