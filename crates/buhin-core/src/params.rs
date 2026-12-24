@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::catalog::{Bound, PARAMS, UnitKind, resolve_param};
@@ -32,6 +34,43 @@ pub struct StoredParams {
     pub values: BTreeMap<String, ParamValue>,
     /// What to tell the caller.
     pub warnings: Vec<String>,
+}
+
+/// What the value of one parameter has to be: `eq` alone, or a range from `min` to `max` with
+/// both ends included.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ParamFilter {
+    /// The value itself. Texts are compared in any letter case.
+    #[serde(default)]
+    #[schemars(schema_with = "value_schema")]
+    pub eq: Option<Value>,
+    /// The lowest value of a range.
+    #[serde(default)]
+    #[schemars(schema_with = "value_schema")]
+    pub min: Option<Value>,
+    /// The highest value of a range.
+    #[serde(default)]
+    #[schemars(schema_with = "value_schema")]
+    pub max: Option<Value>,
+}
+
+fn value_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": ["string", "number", "boolean", "null"]})
+}
+
+/// What a stored parameter has to be to match a [`ParamFilter`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParamMatch {
+    /// Its text is this one, compared by `normalize::name_key`.
+    Text(String),
+    /// Its number is in this range, ends included.
+    Number {
+        /// The lowest number.
+        min: Option<f64>,
+        /// The highest number.
+        max: Option<f64>,
+    },
 }
 
 /// Resolves one parameter; `field` is what an error names in `details.field`.
@@ -112,6 +151,64 @@ pub fn resolve_all(field: &str, params: &BTreeMap<String, Value>) -> Result<Stor
         stored.warnings.extend(param.warning);
     }
     Ok(stored)
+}
+
+/// Resolves a filter to the canonical key and what its value must be; `field` is what an error
+/// names in `details.field`.
+pub fn resolve_filter(
+    field: &str,
+    key: &str,
+    filter: &ParamFilter,
+) -> Result<(String, ParamMatch)> {
+    let rejected = |rule: &str, hint: &str| {
+        Error::invalid_input(field, format!("the filter for `{key}` {rule}")).with_hint(hint)
+    };
+    let bound = |value: &Option<Value>| -> Result<Option<(String, f64)>> {
+        let Some(value) = value else { return Ok(None) };
+        let param = resolve(field, key, value)?;
+        let num = param.value.num.ok_or_else(|| {
+            rejected(
+                "has a `min` or `max` that is not a number",
+                "Compare a text with `eq`. Under a key that is not in catalog_describe, give \
+                 `min` and `max` as JSON numbers.",
+            )
+        })?;
+        Ok(Some((param.key, num)))
+    };
+    match (&filter.eq, bound(&filter.min)?, bound(&filter.max)?) {
+        (Some(value), None, None) => {
+            let param = resolve(field, key, value)?;
+            let matches = match param.value.num {
+                Some(num) => ParamMatch::Number {
+                    min: Some(num),
+                    max: Some(num),
+                },
+                None => ParamMatch::Text(param.value.text),
+            };
+            Ok((param.key, matches))
+        }
+        (Some(_), ..) => Err(rejected(
+            "has `eq` together with `min` or `max`",
+            "Send `eq` for one value, or `min` and `max` for a range.",
+        )),
+        (None, Some((_, min)), Some((_, max))) if min > max => Err(rejected(
+            "has a `min` above its `max`",
+            "Swap the two values.",
+        )),
+        (None, min, max) => {
+            let nums = ParamMatch::Number {
+                min: min.as_ref().map(|(_, num)| *num),
+                max: max.as_ref().map(|(_, num)| *num),
+            };
+            let (key, _) = min.or(max).ok_or_else(|| {
+                rejected(
+                    "is empty",
+                    "Send `eq` for one value, or `min`, `max` or both for a range.",
+                )
+            })?;
+            Ok((key, nums))
+        }
+    }
 }
 
 fn unknown_key(key: &str) -> String {
@@ -377,6 +474,99 @@ mod tests {
         ] {
             assert!(hint.contains(&format!("`{key}`")), "{hint}");
         }
+    }
+
+    fn filter(value: Value) -> ParamFilter {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn filters_resolve_like_values() {
+        let range = |min, max| ParamMatch::Number { min, max };
+        for (key, given, canonical, expected) in [
+            (
+                "R",
+                json!({"min": "1k"}),
+                "resistance",
+                range(Some(1e3), None),
+            ),
+            (
+                "cap",
+                json!({"max": "0.1uF", "eq": null}),
+                "capacitance",
+                range(None, Some(1e-7)),
+            ),
+            (
+                "vcc_max",
+                json!({"min": 3.3, "max": "5V"}),
+                "supply_voltage_max",
+                range(Some(3.3), Some(5.0)),
+            ),
+            (
+                "resistance",
+                json!({"min": "1k", "max": 1000}),
+                "resistance",
+                range(Some(1e3), Some(1e3)),
+            ),
+            (
+                "ohms",
+                json!({"eq": "4k7"}),
+                "resistance",
+                range(Some(4700.0), Some(4700.0)),
+            ),
+            (
+                "colour",
+                json!({"eq": "Red"}),
+                "color",
+                ParamMatch::Text("Red".to_owned()),
+            ),
+            (
+                "flavour",
+                json!({"eq": "4k7"}),
+                "flavour",
+                ParamMatch::Text("4k7".to_owned()),
+            ),
+            (
+                "flavour",
+                json!({"eq": 7}),
+                "flavour",
+                range(Some(7.0), Some(7.0)),
+            ),
+            (
+                "flavour",
+                json!({"max": 7}),
+                "flavour",
+                range(None, Some(7.0)),
+            ),
+        ] {
+            let resolved = resolve_filter("params.x", key, &filter(given.clone())).unwrap();
+            assert_eq!(resolved, (canonical.to_owned(), expected), "{key}: {given}");
+        }
+    }
+
+    #[test]
+    fn filters_that_say_nothing_clear_are_rejected() {
+        for (key, given, hint) in [
+            ("r", json!({}), "Send `eq`"),
+            ("r", json!({"min": null}), "Send `eq`"),
+            ("r", json!({"eq": "1k", "min": "1k"}), "Send `eq`"),
+            ("r", json!({"eq": "1k", "max": "1k"}), "Send `eq`"),
+            ("r", json!({"min": "2k", "max": "1k"}), "Swap"),
+            ("color", json!({"min": "red"}), "`eq`"),
+            ("color", json!({"max": 5}), "`eq`"),
+            ("flavour", json!({"min": "4k7"}), "JSON numbers"),
+            ("r", json!({"eq": "many"}), "4k7"),
+            ("r", json!({"min": "many"}), "4k7"),
+            ("r", json!({"max": [1]}), "a string"),
+        ] {
+            let error = resolve_filter("params.x", key, &filter(given.clone())).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::InvalidInput, "{given}");
+            assert_eq!(error.details()["field"], "params.x", "{given}");
+            assert!(error.hint().unwrap().contains(hint), "{given}: {error}");
+        }
+        let error = resolve_filter("params.x", "No Key", &filter(json!({"eq": 1}))).unwrap_err();
+        assert_eq!(error.details()["field"], "params.x");
+        assert!(serde_json::from_value::<ParamFilter>(json!({"equals": 1})).is_err());
     }
 
     fn map(value: Value) -> BTreeMap<String, Value> {
