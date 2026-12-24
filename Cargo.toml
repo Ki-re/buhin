@@ -9,6 +9,8 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+cssparser = "0.38"
+maud = "0.28"
 proptest = "1.12"
 rusqlite = { version = "0.44", features = ["bundled"] }
 schemars = "1.2"

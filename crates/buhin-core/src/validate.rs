@@ -27,6 +27,9 @@ const MAX_QUERY_TERMS: usize = 20;
 /// The largest attachment file in bytes.
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
+/// The largest `limit` of a list.
+pub const MAX_LIMIT: u32 = 500;
+
 /// A name: 1 to 200 characters on one line, not blank.
 pub fn name(field: &str, text: &str) -> Result<()> {
     if text.trim().is_empty() {
@@ -220,6 +223,14 @@ pub fn search_query(field: &str, query: &str) -> Result<()> {
         return Ok(());
     }
     Err(invalid(field, "must have at most 20 distinct terms"))
+}
+
+/// The `limit` of a list: 1 to 500.
+pub fn limit(field: &str, limit: u32) -> Result<()> {
+    if (1..=MAX_LIMIT).contains(&limit) {
+        return Ok(());
+    }
+    Err(invalid(field, "must be from 1 to 500").with_hint("Read further pages with `offset`."))
 }
 
 /// The size of an attachment file: at most 256 MiB.
@@ -548,6 +559,17 @@ mod tests {
         // Another letter case is the same term.
         check(search_query("f", &format!("{query}\nÉ1")), true);
         check(search_query("f", &format!("{query} é21")), false);
+    }
+
+    #[test]
+    fn list_limits() {
+        for (value, valid) in [(0, false), (1, true), (500, true), (501, false)] {
+            let result = limit("f", value);
+            if let Err(error) = &result {
+                assert_eq!(error.hint(), Some("Read further pages with `offset`."));
+            }
+            check(result, valid);
+        }
     }
 
     #[test]
