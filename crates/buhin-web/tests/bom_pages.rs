@@ -375,7 +375,7 @@ fn a_cost_that_is_out_of_range_can_be_left_again() {
     };
     warns(
         &page,
-        "Warning: 10k resistor: the cost with the offer of Example Parts is too large",
+        "Warning: 10k resistor: the cost with the offer of Example Parts (SKU C1) is too large",
     );
 
     // Also when the cost of one build is, so that the line can be corrected.
@@ -848,6 +848,60 @@ fn a_line_lists_its_other_offers() {
         cells(&page, caption),
         [["Dear", "D1", "0.9 EUR", "2.7 EUR", "3 pcs", "2.7 EUR"]]
     );
+}
+
+#[test]
+fn an_alternative_without_a_price_has_empty_amounts() {
+    let lamp = Lamp::new();
+    let unpriced = json!({
+        "supplier": "Later", "sku": "L1", "url": "https://example.com/later", "prices": [],
+    });
+    lamp.offer(&lamp.led, unpriced, "USD", "0");
+    let page = lamp.open(&lamp.line_page(&lamp.led), 200);
+    assert_eq!(
+        cells(&page, "Alternative offers"),
+        [["Later on example.com", "L1", "", "", "3 pcs", ""]]
+    );
+    assert_eq!(hrefs(&page, "table a"), ["https://example.com/later"]);
+    // A priced line does not repeat its offer.
+    assert_eq!(value(&page, "Unit price").as_deref(), Some("0.2 EUR"));
+    assert_eq!(value(&page, "Supplier"), None);
+}
+
+#[test]
+fn a_line_without_a_price_shows_its_supplier() {
+    let lamp = Lamp::new();
+    // A SKU that stands for none does not tell offers apart, so the listing is shown.
+    let unpriced = json!({
+        "supplier": "Wires", "sku": "n/a", "url": "https://example.com/wire", "prices": [],
+    });
+    let offer = lamp.offer(&lamp.wire, unpriced, "USD", "0");
+    let wires = "Wires, example.com/wire";
+    let row = |page: &Answer| {
+        let rows = cells(page, "BOM lines");
+        let row = rows.iter().find(|row| row[0] == "Wire").unwrap();
+        row.join("|")
+    };
+    assert_eq!(
+        row(&lamp.open(PROJECT, 200)),
+        format!("Wire|5 m|2 m|3 m Short||0 m|{wires}|No price||3 m||Edit Wire")
+    );
+    let url = lamp.line_page(&lamp.wire);
+    let page = lamp.open(&url, 200);
+    assert_eq!(value(&page, "Supplier").as_deref(), Some(wires));
+    assert_eq!(value(&page, "Unit price").as_deref(), Some("No price"));
+    assert_eq!(value(&page, "Line cost"), None);
+    assert_eq!(value(&page, "Buy cost"), None);
+    assert_eq!(texts(&page, "select option"), ["Cheapest", wires]);
+
+    let pin = Sheet::of(&page, &url).with(&[("offer_id", &offer)]);
+    let page = lamp.save(&pin, PROJECT, "Saved.");
+    let pinned = format!("{wires} (pinned)");
+    assert!(row(&page).contains(&format!("|{pinned}|No price|")));
+    lamp.archive("lamp");
+    let page = lamp.open(&url, 200);
+    assert_eq!(value(&page, "Supplier"), Some(pinned));
+    assert_eq!(value(&page, "Offer").as_deref(), Some(wires));
 }
 
 #[test]

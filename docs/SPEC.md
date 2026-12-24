@@ -185,7 +185,9 @@ Each requirement is verified by an automated test unless marked (manual).
   can be removed; removing lines leaves the stock the project took with it.
 - R23. The BOM view reports per line: required, allocated, on hand, shortage,
   selected offer, unit price, line cost, buy quantity and buy cost, plus all
-  alternative offers; and totals per currency. The costing rule is section 7.
+  alternative offers, also those without a price; and totals per currency. A line
+  without a price still names an offer when the part has one that is not retired.
+  The costing rule is section 7.
   The pin is reported as stored (`pinned_offer_id`), apart from the selected offer
   and also when it is retired. Lines are ordered by part name in any letter case,
   then by part id. A BOM is always readable with `builds` = 1: an amount that is
@@ -341,35 +343,40 @@ one that is not retired and has at least one price break.
 
 1. C = the request's `currency`, else the project's currency, else the currency
    found on the most priced offers across the BOM's parts (ties: alphabetical).
-   If the BOM's parts have no priced offer, there is no C.
+   When neither the request nor the project names a currency and the BOM's parts
+   have no priced offer, there is no C.
 2. Per line: `required = quantity × B`; `allocated` = net `use` minus `return`
    movements of that part for P; `shortage = max(0, required − allocated − on_hand)`.
+   A `required` that does not fit is `invalid_input` for `builds`.
 3. Pricing a priced offer for a quantity `n > 0`:
    `order_qty = ceil(max(n, moq, smallest break min_qty) / pack_qty) × pack_qty`.
    The price break is the one with the greatest `min_qty ≤ order_qty`.
    `cost(n) = (order_qty / pack_qty) × pack_price`, exact.
    `unit_price = pack_price / pack_qty`, derived.
    An offer whose amounts for a line (step 5) are out of range counts as an offer
-   without a price for that line: it is neither selected nor listed as an
-   alternative, and the line gets a warning that names its supplier. It still
-   counts in step 1. A `required` that does not fit is `invalid_input` for
-   `builds`.
-4. Selected offer. A pinned offer that is priced is used. A pinned offer that is
-   retired is ignored with a warning. A pinned offer without a price makes the
-   line `unpriced`; when it is without one because it is out of range, the line
-   has no selected offer. Otherwise, among priced offers in C, the lowest
-   `cost(required)`; ties by lowest unit price, then earliest `created_at`, then
-   smallest offer id. If the part
-   has no priced offer in C, the same rule within the alphabetically first
-   currency it has one in. No priced offer: the line is `unpriced`.
+   without a price for that line: it is not selected; it is listed as an
+   alternative without amounts, and the line gets a warning that names its
+   supplier and, when it has one, its SKU. It still counts in step 1.
+4. Selected offer. A pinned offer that is retired is ignored with a warning. Any
+   other pinned offer is the line's offer, whatever it costs: without a price, or
+   out of range, it makes the line `unpriced`. Otherwise, among priced offers in C,
+   the lowest `cost(required)`; ties by lowest unit price, then earliest
+   `created_at`, then smallest offer id. If the part has no priced offer in C, the
+   same rule within the alphabetically first currency it has one in. No priced
+   offer: the line is `unpriced` and names the part's first offer that is not
+   retired, by `created_at`, then offer id, if there is one.
 5. Line outputs, all from the selected offer. At the break for `required`:
    `unit_price` and `line_cost = required × pack_price / pack_qty`, rounded
    half-up to 10⁻⁶ once, from exact integers (material cost). At the break for
    the shortage (step 3): `buy_qty` = `order_qty` and `buy_cost = cost(shortage)`
-   (both zero when there is no shortage). An unpriced line has no `unit_price`,
-   `line_cost` or `buy_cost`; its `buy_qty` equals the shortage. The pin is
-   reported as stored (`pinned_offer_id`), apart from the selected offer and also
-   when it is retired.
+   (both zero when there is no shortage). An unpriced line has no `currency`,
+   `unit_price`, `line_cost` or `buy_cost`; its `buy_qty` equals the shortage; it
+   has the `offer_id`, `supplier`, `sku` and `url` of the offer it names.
+   `alternatives` lists every other offer of the part that is not retired, by
+   `created_at`, then offer id: with its own amounts for the same quantities, or
+   without `unit_price`, `line_cost` and `buy_cost` and with the shortage as
+   `buy_qty` when it has no price or is out of range. The pin is reported as stored
+   (`pinned_offer_id`), apart from the selected offer and also when it is retired.
 6. Totals: `material_cost` (the sum of the line costs) and `buy_cost` as maps
    `currency → amount`, plus `unpriced_lines` and `short_lines`. Amounts in different currencies are never
    added or compared. A total that is out of range is left out of its map, with a

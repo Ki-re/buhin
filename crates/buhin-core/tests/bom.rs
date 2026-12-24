@@ -734,12 +734,83 @@ fn the_bom_is_exported_as_text() {
 }
 
 #[test]
+fn a_line_without_a_price_names_its_supplier() {
+    let (home, buhin) = lamp();
+    let part = add_part(&buhin, "a", 1);
+    let input = json!({
+        "part_id": part, "supplier": "LCSC", "sku": "C1", "url": "https://example.com/1",
+        "currency": "USD",
+    });
+    let output = call(&buhin, "offer_set", input).unwrap();
+    let first = output["offer"]["id"].as_str().unwrap();
+    let input = json!({"part_id": part, "supplier": "Mouser", "currency": "EUR"});
+    let output = call(&buhin, "offer_set", input).unwrap();
+    let second = output["offer"]["id"].as_str().unwrap();
+    set(
+        &buhin,
+        json!([{"part_id": part, "quantity": 3, "refs": "R1"}]),
+    );
+
+    let bom = get(&buhin, json!({}))["bom"].take();
+    let line = json!({
+        "part_id": part, "name": "a", "stock_unit": "pcs", "quantity": 3, "refs": "R1",
+        "required": 3, "allocated": 0, "on_hand": 1, "shortage": 2, "offer_id": first,
+        "supplier": "LCSC", "sku": "C1", "url": "https://example.com/1", "buy_qty": 2,
+        "unpriced": true,
+        "alternatives": [
+            {"offer_id": second, "supplier": "Mouser", "currency": "EUR", "buy_qty": 2},
+        ],
+    });
+    assert_eq!(
+        bom,
+        json!({"lines": [line], "unpriced_lines": 1, "short_lines": 1})
+    );
+    let csv = export(&buhin, "csv", json!({}));
+    assert_eq!(
+        csv.lines().nth(1),
+        Some("R1,a,,,,3,3,0,1,2,LCSC,C1,https://example.com/1,,,,2,,")
+    );
+    let markdown = export(&buhin, "markdown", json!({}));
+    let row = "| R1 | a |  | 3 | 2 | LCSC | C1 |  |  | 2 |  |\n";
+    assert!(markdown.contains(row), "{markdown}");
+    let json: Value = serde_json::from_str(&export(&buhin, "json", json!({}))).unwrap();
+    assert_eq!(json, bom);
+
+    // The pinned offer is named instead of the first one.
+    set(
+        &buhin,
+        json!([{"part_id": part, "quantity": 3, "offer_id": second}]),
+    );
+    let line = lines(&buhin)[0].take();
+    assert_eq!(
+        (&line["offer_id"], &line["supplier"]),
+        (&json!(second), &json!("Mouser"))
+    );
+    assert_eq!(line["alternatives"][0]["offer_id"], first);
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn the_amounts_of_an_alternative_are_optional_in_the_schema() {
+    let operation = Buhin::registry().get("bom_get").unwrap();
+    let line = "/properties/bom/properties/lines/items/properties/alternatives/items";
+    let quote = operation.output_schema.pointer(line).unwrap();
+    assert_eq!(
+        quote["required"],
+        json!(["offer_id", "supplier", "currency", "buy_qty"])
+    );
+    for amount in ["unit_price", "line_cost", "buy_cost"] {
+        assert!(quote["properties"].get(amount).is_some(), "{amount}");
+    }
+}
+
+#[test]
 fn a_bom_with_costs_out_of_range_is_read_and_exported() {
     let (home, buhin) = lamp();
     let [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map(|name| add_part(&buhin, name, 0));
     // One more than fits; the other offer of `b` is in range.
-    add_offer(&buhin, &a, "LCSC", "USD", "500000001");
-    add_offer(&buhin, &b, "LCSC", "USD", "500000001");
+    let dear = add_offer(&buhin, &a, "LCSC", "USD", "500000001");
+    let left_out = add_offer(&buhin, &b, "LCSC", "USD", "500000001");
     let other = add_offer(&buhin, &b, "Mouser", "EUR", "1.5");
     // Each fits, but not their sum.
     add_offer(&buhin, &c, "LCSC", "USD", "400000000");
@@ -750,9 +821,14 @@ fn a_bom_with_costs_out_of_range_is_read_and_exported() {
     let bom = get(&buhin, json!({}))["bom"].take();
     let lines = &bom["lines"];
     assert_eq!(lines[0]["unpriced"], true);
+    assert_eq!(lines[0]["offer_id"], *dear);
+    assert_eq!(lines[0].get("alternatives"), None);
     assert_eq!(lines[1]["offer_id"], *other);
+    assert_eq!(
+        lines[1]["alternatives"],
+        json!([{"offer_id": left_out, "supplier": "LCSC", "currency": "USD", "buy_qty": 2}])
+    );
     for index in [0, 1] {
-        assert_eq!(lines[index].get("alternatives"), None);
         let warnings = lines[index]["warnings"].as_array().unwrap();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].as_str().unwrap().contains("offer of LCSC"));
@@ -768,7 +844,8 @@ fn a_bom_with_costs_out_of_range_is_read_and_exported() {
     assert!(warnings[1].as_str().unwrap().starts_with("b: "));
 
     let csv = export(&buhin, "csv", json!({}));
-    assert!(csv.contains("\r\n,a,,,,2,2,0,0,2,,,,,,,2,,\r\n"), "{csv}");
+    let row = "\r\n,a,,,,2,2,0,0,2,LCSC,,,,,,2,,\r\n";
+    assert!(csv.contains(row), "{csv}");
     let markdown = export(&buhin, "markdown", json!({}));
     assert!(markdown.contains("- Material cost: 3 EUR\n- Buy cost: 3 EUR\n"));
     let json: Value = serde_json::from_str(&export(&buhin, "json", json!({}))).unwrap();
@@ -795,8 +872,8 @@ fn a_cost_out_of_range_does_not_change_an_allocation() {
     );
     let line = lines(&buhin)[0].take();
     assert_eq!(
-        (&line["unpriced"], line.get("offer_id")),
-        (&json!(true), None)
+        (&line["unpriced"], &line["offer_id"]),
+        (&json!(true), &json!(offer))
     );
     assert_eq!(line["pinned_offer_id"], *offer);
     let output = allocate(&buhin, json!({}));

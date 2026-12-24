@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::id::{OfferId, PartId};
 use crate::model::{BomLine, Offer};
 use crate::money::{Currency, Money};
-use crate::validate;
+use crate::{normalize, validate};
 
 /// The BOM of a project as loaded, with everything its cost depends on.
 #[derive(Debug, Clone, Copy, Default)]
@@ -109,13 +109,13 @@ pub struct CostedLine {
     pub on_hand: i64,
     /// What is missing.
     pub shortage: i64,
-    /// The selected offer.
+    /// The selected offer. An unpriced line names the pinned offer, else the first one of the part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer_id: Option<OfferId>,
     /// The offer the line is pinned to, also when it is retired and another one is selected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_offer_id: Option<OfferId>,
-    /// The supplier of the selected offer.
+    /// The supplier of that offer, also when the line is unpriced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplier: Option<String>,
     /// The supplier's order number.
@@ -124,7 +124,7 @@ pub struct CostedLine {
     /// The listing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// The currency of the selected offer.
+    /// The currency of the amounts; absent when the line is unpriced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<Currency>,
     /// Derived: the price of one stock unit when ordering what is required, rounded half-up.
@@ -138,10 +138,11 @@ pub struct CostedLine {
     /// The cost of that order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buy_cost: Option<Money>,
-    /// Whether there is no price to cost the line with.
+    /// Whether the line has no amounts: there is no price, or the cost is too large.
     #[serde(default, skip_serializing_if = "Not::not")]
     pub unpriced: bool,
-    /// The other priced offers of the part.
+    /// The other offers of the part that are not retired. One without amounts has no recorded price,
+    /// or its cost is too large for this line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<Quote>,
     /// What the reader should know about this line.
@@ -162,16 +163,20 @@ pub struct Quote {
     /// The listing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// The currency of the amounts.
+    /// The currency of the offer.
     pub currency: Currency,
-    /// Derived: the price of one stock unit when ordering what is required, rounded half-up.
-    pub unit_price: Money,
+    /// Derived: the price of one stock unit when ordering what is required, rounded half-up. Absent,
+    /// like the two costs, when the offer has no price or its cost is too large for the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_price: Option<Money>,
     /// Derived: the cost of the required quantity, rounded half-up.
-    pub line_cost: Money,
-    /// What to order to cover the shortage, in stock units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_cost: Option<Money>,
+    /// What to order to cover the shortage, in stock units: the shortage itself without amounts.
     pub buy_qty: i64,
     /// The cost of that order.
-    pub buy_cost: Money,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buy_cost: Option<Money>,
 }
 
 /// Costs a BOM. An amount out of range is left out with a warning; `builds` for which a required
@@ -248,22 +253,18 @@ fn cost_line(
     });
 
     let mut quotes = Vec::new();
-    for offer in priced(input.offers) {
-        match quote(offer, required, shortage) {
-            Some(quote) => quotes.push((offer, quote)),
-            None => warnings.push(format!(
-                "the cost with the offer of {} is too large and was left out; lower the quantity or builds, or correct the price",
-                offer.supplier
-            )),
+    for offer in input.offers.iter().filter(|offer| !offer.retired) {
+        let amounts = amounts(offer, required, shortage);
+        if amounts.is_none() && !offer.prices.is_empty() {
+            let is_pinned = pinned.is_some_and(|pin| pin.id == offer.id);
+            warnings.push(too_large(offer, is_pinned));
         }
+        quotes.push((offer, quote(offer, amounts, shortage)));
     }
-    let selected = match pinned {
-        // A pin is never replaced by another offer because of its price.
-        Some(pin) => Some(pin).filter(|pin| {
-            pin.prices.is_empty() || quotes.iter().any(|(offer, _)| offer.id == pin.id)
-        }),
-        None => cheapest(&quotes, currency, required),
-    };
+    // A pin is never replaced by another offer because of its price.
+    let selected = pinned
+        .or_else(|| cheapest(&quotes, currency, required))
+        .or_else(|| quotes.first().map(|(offer, _)| *offer));
 
     let mut quoted = None;
     let mut alternatives = Vec::new();
@@ -274,6 +275,7 @@ fn cost_line(
             alternatives.push(quote);
         }
     }
+    let costed = quoted.as_ref().filter(|quote| quote.line_cost.is_some());
 
     let text = |text: Option<&str>| text.map(str::to_owned);
     Ok(CostedLine {
@@ -295,12 +297,12 @@ fn cost_line(
         supplier: selected.map(|offer| offer.supplier.clone()),
         sku: selected.and_then(|offer| offer.sku.clone()),
         url: selected.and_then(|offer| offer.url.clone()),
-        currency: selected.map(|offer| offer.currency.clone()),
-        unit_price: quoted.as_ref().map(|quote| quote.unit_price),
-        line_cost: quoted.as_ref().map(|quote| quote.line_cost),
+        currency: costed.map(|quote| quote.currency.clone()),
+        unit_price: costed.and_then(|quote| quote.unit_price),
+        line_cost: costed.and_then(|quote| quote.line_cost),
         buy_qty: quoted.as_ref().map_or(shortage, |quote| quote.buy_qty),
-        buy_cost: quoted.as_ref().map(|quote| quote.buy_cost),
-        unpriced: quoted.is_none(),
+        buy_cost: costed.and_then(|quote| quote.buy_cost),
+        unpriced: costed.is_none(),
         alternatives,
         warnings,
     })
@@ -312,13 +314,16 @@ fn priced(offers: &[Offer]) -> impl Iterator<Item = &Offer> {
         .filter(|offer| !offer.retired && !offer.prices.is_empty())
 }
 
-/// Step 4 without a pinned offer, among the offers that have a quote.
+/// Step 4 without a pinned offer, among the offers that have amounts.
 fn cheapest<'a>(
     quotes: &[(&'a Offer, Quote)],
     currency: Option<&Currency>,
     required: i64,
 ) -> Option<&'a Offer> {
-    let offers = || quotes.iter().map(|(offer, _)| *offer);
+    let offers = || {
+        let costed = quotes.iter().filter(|(_, quote)| quote.line_cost.is_some());
+        costed.map(|(offer, _)| *offer)
+    };
     let currency = currency
         .filter(|currency| offers().any(|offer| offer.currency == **currency))
         .or_else(|| offers().map(|offer| &offer.currency).min())?;
@@ -367,8 +372,16 @@ impl Order {
     }
 }
 
-/// Step 5 for a priced offer; `None` when a value is out of range.
-fn quote(offer: &Offer, required: i64, shortage: i64) -> Option<Quote> {
+/// What an offer costs for a line.
+struct Amounts {
+    unit_price: Money,
+    line_cost: Money,
+    buy_qty: i64,
+    buy_cost: Money,
+}
+
+/// Step 5; `None` when the offer has no price or a value is out of range.
+fn amounts(offer: &Offer, required: i64, shortage: i64) -> Option<Amounts> {
     let order = Order::of(offer, required)?;
     let line_cost = order.pack_price.mul_div_half_up(required, order.pack_qty);
     let (buy_qty, buy_cost) = if shortage > 0 {
@@ -380,17 +393,43 @@ fn quote(offer: &Offer, required: i64, shortage: i64) -> Option<Quote> {
     } else {
         (0, Some(Money::default()))
     };
-    Some(Quote {
-        offer_id: offer.id,
-        supplier: offer.supplier.clone(),
-        sku: offer.sku.clone(),
-        url: offer.url.clone(),
-        currency: offer.currency.clone(),
+    Some(Amounts {
         unit_price: within_limit(order.unit_price())?,
         line_cost: within_limit(line_cost)?,
         buy_qty,
         buy_cost: within_limit(buy_cost)?,
     })
+}
+
+fn quote(offer: &Offer, amounts: Option<Amounts>, shortage: i64) -> Quote {
+    Quote {
+        offer_id: offer.id,
+        supplier: offer.supplier.clone(),
+        sku: offer.sku.clone(),
+        url: offer.url.clone(),
+        currency: offer.currency.clone(),
+        unit_price: amounts.as_ref().map(|amounts| amounts.unit_price),
+        line_cost: amounts.as_ref().map(|amounts| amounts.line_cost),
+        buy_qty: amounts.as_ref().map_or(shortage, |amounts| amounts.buy_qty),
+        buy_cost: amounts.as_ref().map(|amounts| amounts.buy_cost),
+    }
+}
+
+/// The warning for an offer that has prices but no amounts for the line.
+fn too_large(offer: &Offer, is_pinned: bool) -> String {
+    // A SKU such as `n/a` stands for none.
+    let sku = offer.sku.as_deref();
+    let sku = sku.filter(|sku| normalize::sku_key(sku).is_some());
+    let sku = sku.map_or_else(String::new, |sku| format!(" (SKU {sku})"));
+    let unpin = if is_pinned {
+        "; to use the price of another offer, pin that one or clear offer_id"
+    } else {
+        ""
+    };
+    format!(
+        "the cost with the offer of {}{sku} is too large and was left out; lower the quantity or builds, or correct the price{unpin}",
+        offer.supplier
+    )
 }
 
 /// Step 6: the sum of one amount of all lines, per currency.
@@ -675,7 +714,7 @@ mod tests {
         assert!(selected(line, 1));
         let expected = ("0.8".to_owned(), "9.6".to_owned(), 12, "9.6".to_owned());
         assert_eq!(amounts(line), expected);
-        assert_eq!(line.alternatives[0].line_cost, money("10.8"));
+        assert_eq!(line.alternatives[0].line_cost, Some(money("10.8")));
         assert_eq!(totals(&bom.material_cost), json!({"USD": "9.6"}));
         assert_eq!(totals(&bom.buy_cost), json!({"USD": "9.6"}));
     }
@@ -753,10 +792,17 @@ mod tests {
         });
         assert_eq!(
             json!(line.alternatives),
-            json!([{
-                "offer_id": id::<OfferId>(2), "supplier": "Shop 2", "sku": "S2", "currency": "EUR",
-                "unit_price": "0.6", "line_cost": "6", "buy_qty": 5, "buy_cost": "4",
-            }])
+            json!([
+                {
+                    "offer_id": id::<OfferId>(2), "supplier": "Shop 2", "sku": "S2",
+                    "currency": "EUR", "unit_price": "0.6", "line_cost": "6", "buy_qty": 5,
+                    "buy_cost": "4",
+                },
+                {
+                    "offer_id": id::<OfferId>(4), "supplier": "Shop 4", "sku": "S4",
+                    "currency": "USD", "buy_qty": 2,
+                },
+            ])
         );
     }
 
@@ -834,10 +880,11 @@ mod tests {
 
     #[test]
     fn lines_without_a_priced_offer_are_unpriced() {
-        for offers in [
-            vec![],
-            vec![offer(1, "USD", 100, 100, &[])],
-            vec![retired(offer(1, "USD", 1, 1, &[(1, "1")]))],
+        for (offers, named) in [
+            (vec![], None),
+            (vec![offer(1, "USD", 100, 100, &[])], Some(1)),
+            (vec![retired(offer(1, "USD", 1, 1, &[(1, "1")]))], None),
+            (vec![retired(offer(1, "USD", 1, 1, &[]))], None),
         ] {
             let case = Case {
                 quantity: 5,
@@ -849,11 +896,86 @@ mod tests {
             assert_eq!(bom.currency, None);
             assert_eq!(bom.unpriced_lines, 1);
             let line = &bom.lines[0];
-            assert!(line.unpriced && line.offer_id.is_none() && line.alternatives.is_empty());
+            assert!(line.unpriced && line.alternatives.is_empty());
+            assert_eq!(line.offer_id, named.map(id));
+            assert_eq!(line.currency, None);
             assert_eq!(
                 amounts(line),
                 ("none".into(), "none".into(), 3, "none".into())
             );
+        }
+    }
+
+    #[test]
+    fn an_offer_without_a_price_is_an_alternative_without_amounts() {
+        let priced = offer(2, "USD", 1, 1, &[(1, "1")]);
+        let case = |offers| Case {
+            quantity: 5,
+            on_hand: 2,
+            offers,
+            ..Case::default()
+        };
+        let without = try_cost(&[case(vec![priced.clone()])], None, None, None).unwrap();
+        let offers = vec![offer(1, "EUR", 10, 20, &[]), priced];
+        let bom = try_cost(&[case(offers)], None, None, None).unwrap();
+        let line = &bom.lines[0];
+        assert!(selected(line, 2) && !line.unpriced);
+        assert_eq!(
+            json!(line.alternatives),
+            json!([{
+                "offer_id": id::<OfferId>(1), "supplier": "Shop 1", "sku": "S1", "currency": "EUR",
+                "buy_qty": 3,
+            }])
+        );
+        assert_eq!(amounts(line), amounts(&without.lines[0]));
+        assert_eq!(bom.currency, without.currency);
+        assert_eq!(bom.material_cost, without.material_cost);
+        assert_eq!(bom.buy_cost, without.buy_cost);
+        assert_eq!((bom.unpriced_lines, bom.warnings.len()), (0, 0));
+    }
+
+    #[test]
+    fn a_line_that_cannot_be_costed_names_an_offer() {
+        let offers = vec![
+            // Input order decides, not the id.
+            offer(3, "USD", 1, 1, &[]),
+            Offer {
+                url: Some("https://example.com/1".to_owned()),
+                ..offer(1, "EUR", 10, 20, &[])
+            },
+            offer(2, "USD", 1, 1, &[]),
+            retired(offer(4, "USD", 1, 1, &[(1, "1")])),
+        ];
+        // pin → named offer, alternatives, warnings
+        for (pin, named, others, warned) in [
+            (None, 3, [1, 2], 0),
+            (Some(1), 1, [3, 2], 0),
+            (Some(4), 3, [1, 2], 1),
+        ] {
+            let case = Case {
+                quantity: 5,
+                on_hand: 2,
+                pin,
+                offers: offers.clone(),
+                ..Case::default()
+            };
+            let bom = try_cost(&[case], None, Some("USD"), None).unwrap();
+            let line = &bom.lines[0];
+            assert!(selected(line, named) && line.unpriced, "{pin:?}");
+            assert_eq!(line.supplier, Some(format!("Shop {named}")));
+            assert_eq!(line.sku, Some(format!("S{named}")));
+            let url = (named == 1).then(|| "https://example.com/1".to_owned());
+            assert_eq!(line.url, url);
+            assert_eq!(line.currency, None);
+            assert_eq!(
+                amounts(line),
+                ("none".into(), "none".into(), 3, "none".into())
+            );
+            let alternatives: Vec<_> = line.alternatives.iter().map(|q| q.offer_id).collect();
+            assert_eq!(alternatives, others.map(id));
+            assert_eq!(line.warnings.len(), warned);
+            assert_eq!(bom.unpriced_lines, 1);
+            assert!(bom.material_cost.is_empty() && bom.buy_cost.is_empty());
         }
     }
 
@@ -938,10 +1060,10 @@ mod tests {
         assert_eq!(totals(&bom.buy_cost), json!({"EUR": "4.5", "GBP": "8"}));
     }
 
-    /// The warning for an offer of this shop.
+    /// The warning for the offer with this number.
     fn too_expensive(number: usize) -> String {
         format!(
-            "the cost with the offer of Shop {number} is too large and was left out; \
+            "the cost with the offer of Shop {number} (SKU S{number}) is too large and was left out; \
              lower the quantity or builds, or correct the price"
         )
     }
@@ -968,11 +1090,11 @@ mod tests {
     }
 
     #[test]
-    fn an_offer_out_of_range_is_left_out_of_the_line() {
+    fn an_offer_out_of_range_has_no_amounts() {
         let price = |number, code, price| offer(number, code, 1, 1, &[(1, price)]);
         let reel = |price| offer(1, "USD", 1000, 5000, &[(1, price)]);
-        // quantity, on hand, offers, selected, alternatives, left out
-        for (quantity, on_hand, offers, expected, others, left_out) in [
+        // quantity, on hand, offers, selected, alternatives, out of range
+        for (quantity, on_hand, offers, expected, others, too_dear) in [
             // Its line cost, with nothing to buy.
             (
                 2,
@@ -1003,7 +1125,7 @@ mod tests {
                     price(3, "USD", "2"),
                 ],
                 Some(2),
-                &[3],
+                &[1, 3],
                 &[1],
             ),
             // The part has no other offer in the costing currency.
@@ -1016,7 +1138,7 @@ mod tests {
                     price(3, "EUR", "9"),
                 ],
                 Some(3),
-                &[2],
+                &[1, 2],
                 &[1],
             ),
             // One warning for each.
@@ -1025,7 +1147,7 @@ mod tests {
                 0,
                 vec![price(1, "USD", "600000000"), price(2, "EUR", "700000000")],
                 None,
-                &[],
+                &[2],
                 &[1, 2],
             ),
         ] {
@@ -1037,13 +1159,21 @@ mod tests {
             };
             let bom = try_cost(&[case], None, Some("USD"), None).unwrap();
             let line = &bom.lines[0];
-            assert_eq!(line.offer_id, expected.map(id));
+            // Without an amount the line still names the first offer.
+            assert!(selected(line, expected.unwrap_or(1)));
             assert_eq!(line.unpriced, expected.is_none());
             assert_eq!(bom.unpriced_lines, usize::from(expected.is_none()));
             let alternatives: Vec<OfferId> = line.alternatives.iter().map(|q| q.offer_id).collect();
             let others: Vec<OfferId> = others.iter().map(|number| id(*number)).collect();
             assert_eq!(alternatives, others);
-            let warnings: Vec<_> = left_out
+            for quote in &line.alternatives {
+                let is_out = too_dear.iter().any(|number| quote.offer_id == id(*number));
+                assert_eq!(quote.line_cost.is_none(), is_out);
+                assert_eq!(quote.unit_price.is_none(), is_out);
+                assert_eq!(quote.buy_cost.is_none(), is_out);
+                assert!(!is_out || quote.buy_qty == line.shortage);
+            }
+            let warnings: Vec<_> = too_dear
                 .iter()
                 .map(|number| too_expensive(*number))
                 .collect();
@@ -1093,10 +1223,40 @@ mod tests {
             ..Case::default()
         });
         assert!(line.unpriced);
-        assert_eq!((line.offer_id, line.pinned_offer_id), (None, Some(id(1))));
+        // Like a pinned offer without a price.
+        assert!(selected(&line, 1));
+        assert_eq!((line.pinned_offer_id, &line.currency), (Some(id(1)), &None));
         assert_eq!(line.alternatives.len(), 1);
         assert!(line.alternatives[0].offer_id == id(2));
-        assert_eq!(line.warnings, [too_expensive(1)]);
+        let unpin = "; to use the price of another offer, pin that one or clear offer_id";
+        assert_eq!(line.warnings, [too_expensive(1) + unpin]);
+    }
+
+    #[test]
+    fn the_warning_tells_the_offers_of_a_supplier_apart() {
+        let of_one_shop = |number, sku: Option<&str>| Offer {
+            supplier: "Shop".to_owned(),
+            sku: sku.map(str::to_owned),
+            ..offer(number, "USD", 1, 1, &[(1, "600000000")])
+        };
+        let line = one(Case {
+            quantity: 2,
+            offers: vec![
+                of_one_shop(1, Some("A")),
+                of_one_shop(2, Some("B")),
+                of_one_shop(3, Some("n/a")),
+                of_one_shop(4, None),
+            ],
+            ..Case::default()
+        });
+        let named: Vec<_> = line
+            .warnings
+            .iter()
+            .map(|warning| warning.split_once(" is too large").unwrap().0)
+            .collect();
+        let bare = "the cost with the offer of Shop";
+        let [a, b] = ["A", "B"].map(|sku| format!("{bare} (SKU {sku})"));
+        assert_eq!(named, [&*a, &b, bare, bare]);
     }
 
     #[test]
@@ -1176,7 +1336,7 @@ mod tests {
         assert_eq!(read, bom);
     }
 
-    /// Amounts stay far below the limit, so that costing always succeeds.
+    /// Amounts stay far below the limit, so that no offer or total is left out.
     fn any_offer() -> impl Strategy<Value = Offer> {
         (
             prop::sample::select(vec!["EUR", "GBP", "USD"]),
@@ -1250,8 +1410,28 @@ mod tests {
             let mut material = BTreeMap::<Currency, i64>::new();
             let mut buy = BTreeMap::<Currency, i64>::new();
             for (line, case) in bom.lines.iter().zip(&cases) {
+                // Every offer in use is named once, and the alternatives are in input order.
+                let in_use = case.offers.iter().filter(|offer| !offer.retired);
+                let others: Vec<_> = in_use
+                    .clone()
+                    .map(|offer| offer.id)
+                    .filter(|id| Some(*id) != line.offer_id)
+                    .collect();
+                let alternatives: Vec<_> = line.alternatives.iter().map(|q| q.offer_id).collect();
+                prop_assert_eq!(&alternatives, &others);
+                prop_assert_eq!(others.len() + usize::from(line.offer_id.is_some()), in_use.count());
+                for quote in &line.alternatives {
+                    let offer = case.offers.iter().find(|o| o.id == quote.offer_id).unwrap();
+                    let has_price = !offer.prices.is_empty();
+                    prop_assert_eq!(quote.unit_price.is_some(), has_price);
+                    prop_assert_eq!(quote.line_cost.is_some(), has_price);
+                    prop_assert_eq!(quote.buy_cost.is_some(), has_price);
+                    prop_assert!(has_price || quote.buy_qty == line.shortage);
+                }
                 let Some(line_cost) = line.line_cost else {
                     prop_assert!(line.unpriced);
+                    prop_assert!(line.unit_price.is_none() && line.buy_cost.is_none());
+                    prop_assert!(line.currency.is_none());
                     prop_assert_eq!(line.buy_qty, line.shortage);
                     continue;
                 };
