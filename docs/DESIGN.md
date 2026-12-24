@@ -371,9 +371,10 @@ never a focus indicator, because forced-colour modes remove it.
 
 ## 3. Components
 
-The blocks below are all there is. Each is one public function in the file named
-in its heading, under `crates/buhin-web/src/ui/`, and renders the markup shown.
-Its classes appear in no other component. "Tokens" lines list the declarations
+The blocks below are all there is. Each block has one public function in the file
+named in its heading, under `crates/buhin-web/src/ui/`; a section that describes
+several blocks (3.3, 3.5, 3.7, 3.8) has one function for each. A function renders
+the markup shown and nothing else. "Tokens" lines list the declarations
 that matter; everything they leave out keeps the browser default after this reset:
 `box-sizing: border-box` and `margin: 0` on all elements; `padding: 0` and
 `list-style: none` on the lists of a component; `padding: 0`, `border: 0` and
@@ -1155,7 +1156,21 @@ with `::before` from the second item on, with empty alternative text (`content:
 "/" / ""`). **Tokens:** `--text-small`, separator and current item
 `--color-text-muted`, gap `--space-2`.
 
-### 3.25 Left out on purpose
+### 3.25 Sentence — `sentence.rs`
+
+One or two sentences that the interface itself says: an instruction, a reason why
+something cannot be done, or a value in words such as "250 pcs in Drawer A3". Not
+for hints of a field, results of a request or stored text on its own.
+
+```html
+<p class="sentence">250 pcs in <span dir="auto">Drawer A3</span></p>
+```
+
+It takes text, recorded text, badges and links, in any order. It is the only way a
+page outputs a sentence of its own. It never contains a control. **Tokens:** text
+`--color-text`, max width `--size-prose`.
+
+### 3.26 Left out on purpose
 
 Tabs (a part's sections are panels on one page, which the browser can search),
 toasts, tooltips, menus, icon buttons, modal forms, switches, date pickers,
@@ -1202,6 +1217,8 @@ row then leads to the value.
 - **Operations:** `store_info` (number of parts), `part_search` (`in_stock` false,
   its `total`), `project_list` (first 10 active projects and `total`), `stock_log`
   (10 newest).
+- **Narrow:** the stats wrap; part, change, reason and when remain, and project and
+  updated.
 - **Review of agents' work:** the "By" column shows the actor of each movement, so
   initial stock, purchases and uses that agents recorded are visible here. No
   operation lists recently added parts, so the dashboard does not claim to.
@@ -1330,7 +1347,8 @@ row then leads to the value.
   quantity, Minimum order, Price breaks (line list), Notes, Last checked
   (`YYYY-MM-DD`). Primary "Save offer", calls `offer_set`. When editing, a
   "Remove offer" button with its dialog follows the form (`offer_remove`).
-- **Empty state:** does not apply. **Narrow:** fields take the full width.
+- **Primary:** the name and category; "Save part" and "Save offer" are the primary
+  buttons. **Empty state:** does not apply. **Narrow:** fields take the full width.
 
 ### 4.5 Stock movements
 
@@ -1365,6 +1383,8 @@ row then leads to the value.
   [pagination]
 ```
 
+- **Primary:** the table; "Add project" is the primary button. On the form, the name.
+- **Narrow:** name and status remain; the form's fields take the full width.
 - **Status filter:** Active (default), Archived, All.
 - **Empty:** "No projects yet. Add a project to plan its parts."
 - **Project form:** Name (required), Slug (hint: "Used in links and commands. Left
@@ -1469,8 +1489,8 @@ row then leads to the value.
   operation. A page that needs the token answers with status 401 and this page.
 - **Error page:** the shell, an error summary without a list, a page header, and
   one link. Texts: "Page not found" with a link to the dashboard; "Part not found"
-  with a link to the parts list; "Something went wrong" with the message of the
-  error. Every error page has the status of section 5.3.
+  with a link to the parts list; "The page could not be loaded" with the message of
+  the error as a sentence. Every error page has the status of section 5.3.
 
 ### 4.11 What the pages need from the operations
 
@@ -1538,6 +1558,17 @@ Because of the key, submitting twice has the effect of submitting once.
   list. Reloading it is harmless: the key replays the result, and an import can be
   repeated.
 - **Failure:** nothing was changed, and the page says so.
+
+  A request can also fail before any operation runs:
+
+  | Cause | Status | Shown as |
+  |---|---|---|
+  | The CSRF token is missing or old, for example because Buhin was restarted while the form was open | 403 | The form again with the entered values and a new token: "Error: this form was open for too long and nothing was saved. Submit it again." |
+  | `Host`, `Origin` or `Sec-Fetch-Site` is refused | 403 | Error page "Request refused", with the sentence "Open Buhin at the address that `buhin serve` printed." |
+  | An upload is larger than the limit | 413 | The form again: error at the file field, "Error: the file is larger than 256 MiB. Choose a smaller file." |
+  | The access token is missing or wrong | 401 | The login page |
+
+  An operation's error is shown by its code:
 
 | Error code | Status | Shown as |
 |---|---|---|
@@ -1813,7 +1844,7 @@ section 7.
 `field-error`, `field-group`, `field-hint`, `filter-form`, `form`, `input`,
 `input-lines`, `input-number`, `list-loading`, `page`, `page-header`,
 `page-title`, `pagination`, `panel`, `panel-header`, `recorded-text`,
-`site-footer`, `site-header`, `site-logo`, `site-name`, `site-nav`, `skip-link`,
+`sentence`, `site-footer`, `site-header`, `site-logo`, `site-name`, `site-nav`, `skip-link`,
 `split`, `stack`, `stat`, `stats`, `table`, `table-scroll`, `visually-hidden`.
 
 `components.css` selects these classes, elements, attributes and pseudo-classes,
