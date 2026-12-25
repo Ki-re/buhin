@@ -294,6 +294,23 @@ mod tests {
     }
 
     #[test]
+    fn the_long_columns_of_parts_come_last() {
+        const LONG: [&str; 5] = ["tags", "dimensions", "description", "notes", "extra"];
+        let home = TestHome::new();
+        let store = Store::open(home.home()).unwrap();
+        let mut columns = Vec::new();
+        store
+            .conn
+            .pragma(None, "table_info", "parts", |row| {
+                columns.push(row.get::<_, String>("name")?);
+                Ok(())
+            })
+            .unwrap();
+        let (_, last) = columns.split_at(columns.len() - LONG.len());
+        assert_eq!(last, LONG);
+    }
+
+    #[test]
     fn a_connection_has_the_documented_settings() {
         let home = TestHome::new();
         let store = Store::open(home.home()).unwrap();

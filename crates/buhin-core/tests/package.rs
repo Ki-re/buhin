@@ -560,6 +560,31 @@ fn large_stored_parts_do_not_make_a_small_import_slow() {
 }
 
 #[test]
+fn long_descriptions_do_not_make_a_small_import_slow() {
+    let dir = TempDir::new().unwrap();
+    let side = Side::new();
+    let resistor = |id: usize, package: &str, description: &str| {
+        let more = json!({
+            "category": "resistor", "package": package, "description": description,
+            "params": {"resistance": "10k"},
+        });
+        part(id, &format!("resistor {id}"), more)
+    };
+    // As long as it can be, in characters and in bytes.
+    let long = "\u{1D11E}".repeat(10_000);
+    let stored: Vec<_> = (0..1_000)
+        .map(|index| resistor(1_000_000 + index, "0805", &long))
+        .collect();
+    side.call("package_import", json!({"path": package(&dir, &stored)}));
+
+    // Each is compared by its package with every stored part, because the value is the same.
+    let small: Vec<_> = (0..300).map(|index| resistor(index, "1206", "")).collect();
+    // Reading past the descriptions to the package took over 20 seconds for each call.
+    is_quick(&side, &package(&dir, &small), Duration::from_secs(10));
+    side.check();
+}
+
+#[test]
 fn unknown_parameters_do_not_make_an_import_slow() {
     let dir = TempDir::new().unwrap();
     let side = Side::new();
