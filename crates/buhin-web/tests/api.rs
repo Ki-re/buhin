@@ -255,15 +255,17 @@ fn only_json_is_read() {
 #[test]
 fn a_large_body_is_read_up_to_the_limit() {
     let site = Site::new();
-    let send = |mebibytes: usize| {
-        let body = format!("{{{}", " ".repeat(mebibytes * 1024 * 1024));
+    let send = |bytes: usize| {
+        let body = format!("{{{}}}", " ".repeat(bytes - 2));
         let mut request = site.call_request("store_info", &json!({}));
-        *request.body_mut() = Body::from(body + "}");
+        *request.body_mut() = Body::from(body);
         site.send(request)
     };
-    assert_eq!(send(3).status, 200);
-    let error = send(8).error(413, "invalid_input");
-    assert!(error["message"].as_str().unwrap().contains("8 MiB"));
+    let limit = 1024 * 1024;
+    assert_eq!(send(limit).status, 200);
+    let error = send(limit + 1).error(413, "invalid_input");
+    assert_eq!(error["message"], "the body is larger than 1 MiB");
+    assert_eq!(error["details"]["field"], "input");
 }
 
 #[test]

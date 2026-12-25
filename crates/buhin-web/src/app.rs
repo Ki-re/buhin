@@ -1,6 +1,6 @@
 //! What every request shares: the store, the addresses of the server and its secrets.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Router;
@@ -9,10 +9,11 @@ use axum::http::uri::Authority;
 use axum::middleware::from_fn_with_state;
 use buhin_core::home::Home;
 use buhin_core::{Error, Result, validate};
+use tokio::task::spawn_blocking;
 
 use crate::{api, assets, guard, login, pages};
 
-/// The largest JSON or form body, and the largest sum of the texts of an upload form.
+/// The largest form body, and the largest sum of the texts of an upload form.
 pub(crate) const MAX_BODY: usize = 8 * 1024 * 1024;
 
 /// A token of hexadecimal digits has 128 bits from this length on.
@@ -95,7 +96,7 @@ impl App {
     }
 
     /// The access token, when one is needed.
-    pub fn token(&self) -> Option<&str> {
+    pub(crate) fn token(&self) -> Option<&str> {
         self.0.token.as_deref()
     }
 
@@ -138,7 +139,7 @@ impl App {
 
 /// Exactly these two: a browser gives the rest of `127.0.0.0/8` no name that rule 1 allows.
 fn is_loopback(ip: IpAddr) -> bool {
-    ["127.0.0.1", "::1"].contains(&ip.to_string().as_str())
+    ip == Ipv4Addr::LOCALHOST || ip == Ipv6Addr::LOCALHOST
 }
 
 const HTTP: &str = "http://";
@@ -230,6 +231,19 @@ pub(crate) fn random_hex() -> Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+/// Runs `work` where it may block. A panic in it is an error.
+pub(crate) async fn blocking<T, E>(
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: From<Error> + Send + 'static,
+{
+    spawn_blocking(work)
+        .await
+        .unwrap_or_else(|_| Err(Error::internal("the request stopped because of a bug").into()))
+}
+
 /// Compares in a time that depends on the length only.
 pub(crate) fn same_secret(given: &str, secret: &str) -> bool {
     let difference = given
@@ -284,6 +298,20 @@ mod tests {
     }
 
     const TOKEN: &str = "0123456789abcdef0123456789ABCDEF";
+
+    #[test]
+    fn only_two_addresses_are_loopback() {
+        for (ip, expected) in [
+            ("127.0.0.1", true),
+            ("::1", true),
+            ("127.0.0.2", false),
+            ("0.0.0.0", false),
+            ("::", false),
+            ("::ffff:127.0.0.1", false),
+        ] {
+            assert_eq!(is_loopback(ip.parse().unwrap()), expected, "{ip}");
+        }
+    }
 
     #[test]
     fn a_loopback_address_needs_nothing() {
