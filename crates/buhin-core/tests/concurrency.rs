@@ -9,11 +9,11 @@ use std::sync::Barrier;
 use std::thread;
 
 use buhin_core::testkit::{TestHome, assert_store_consistent};
-use buhin_core::{Buhin, Result};
+use buhin_core::{Buhin, ErrorCode, Result};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use common::{add_part, add_project, call, keyed, number, on_hand};
+use common::{add_part, add_project, call, keyed, new_request, number, on_hand};
 
 const THREADS: usize = 16;
 /// Every commit reaches the disk, so the number of rounds is what the suite spends its time on.
@@ -45,6 +45,20 @@ fn race<T: Send>(
             .map(|worker| worker.join().unwrap())
             .collect()
     })
+}
+
+/// A write that repeats a `busy` answer with the same key, as a caller is told to. On a slow disk a
+/// writer among many can wait longer than the lock timeout for its turn.
+fn patient(buhin: &Buhin, op: &str, input: &Value) -> Result<Value> {
+    let request = new_request();
+    let mut result = buhin.call(op, input.clone(), &request);
+    for _ in 1..20 {
+        if !matches!(&result, Err(error) if error.code() == ErrorCode::Busy) {
+            break;
+        }
+        result = buhin.call(op, input.clone(), &request);
+    }
+    result
 }
 
 /// The number of successes. Every failure must have the code `loss`.
@@ -235,7 +249,7 @@ fn readers_see_consistent_snapshots_while_others_write() {
         if index < PAIRS {
             for _ in 0..POSTS {
                 let input = json!({"part_id": part, "quantity": 2, "reason": "adjust"});
-                call(buhin, "stock_add", input).unwrap();
+                patient(buhin, "stock_add", &input).unwrap();
             }
             return;
         }
@@ -358,7 +372,8 @@ fn files_are_attached_while_others_are_exported() {
             if index < PAIRS {
                 fs::write(&path, format!("{index} {round}")).unwrap();
                 let input = json!({"part_id": part, "path": path});
-                assert_eq!(call(buhin, "attachment_add", input).unwrap()["added"], true);
+                let output = patient(buhin, "attachment_add", &input).unwrap();
+                assert_eq!(output["added"], true);
             } else {
                 let input = json!({"attachment_id": shared, "dest": path});
                 call(buhin, "attachment_export", input).unwrap();
