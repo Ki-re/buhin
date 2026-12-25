@@ -191,7 +191,12 @@ Agents read errors and warnings, so none of them repeats text from the package:
 ## Import semantics
 
 Matching is computed for every part against the store as it was when the import
-transaction began. The whole package is applied in one transaction; blobs are
+transaction began. Because conflicts are computed against that initial state,
+repeating `package_import` without an idempotency key (for example with
+`on_conflict: "replace"`) can still create or replace a part whose conflict the
+first call removed; repeated calls converge so a further call changes nothing,
+and sending an idempotency key makes a repeat return the first result without
+acting again. The whole package is applied in one transaction; blobs are
 written before it.
 
 When the store changes between `package_inspect` and `package_import`, the store at

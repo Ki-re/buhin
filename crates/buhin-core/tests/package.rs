@@ -1495,3 +1495,71 @@ fn a_replay_does_not_need_the_file() {
     fails(&side.buhin, "package_import", input, "io");
     side.check();
 }
+
+#[test]
+fn repeating_replace_without_a_key_converges_and_a_key_replays() {
+    let dir = TempDir::new().unwrap();
+    let initial = package(&dir, &[part(1, "alpha", json!({}))]);
+    let path = dir.path().join("update.buhin");
+    let blobs = [MODEL, SHEET].map(|content| (format!("blobs/{}", sha256(content)), content));
+    write_entries(
+        &path,
+        &manifest(&[part(1, "beta", json!({})), part(2, "alpha", json!({}))]),
+        &blobs,
+    );
+
+    let side = Side::new();
+    side.import(&initial, json!({}));
+
+    let first = side.import(&path, json!({"on_conflict": "replace"}));
+    assert_eq!(listed(&first, "replaced"), ["beta"]);
+    assert_eq!(listed(&first, "created"), [""; 0]);
+    assert_eq!(listed(&first, "conflicts"), ["alpha"]);
+    assert_eq!(first["conflicts"][0]["reason"], "similar");
+
+    let second = side.import(&path, json!({"on_conflict": "replace"}));
+    assert_eq!(listed(&second, "created"), ["alpha"]);
+    assert_eq!(listed(&second, "replaced"), ["beta"]);
+    assert_eq!(listed(&second, "conflicts"), [""; 0]);
+    let count = || side.dump()[0].as_array().unwrap().len();
+    assert_eq!(count(), 2);
+    let rev1 = side.part(&uuid(1))["revision"].as_i64().unwrap();
+    let rev2 = side.part(&uuid(2))["revision"].as_i64().unwrap();
+
+    let third = side.import(&path, json!({"on_conflict": "replace"}));
+    assert_eq!(listed(&third, "created"), [""; 0]);
+    assert_eq!(listed(&third, "replaced"), ["beta", "alpha"]);
+    assert_eq!(listed(&third, "conflicts"), [""; 0]);
+    assert_eq!(count(), 2);
+    assert_eq!(side.part(&uuid(1))["revision"], rev1);
+    assert_eq!(side.part(&uuid(2))["revision"], rev2);
+    side.check();
+
+    // With an idempotency key, repeating returns the first result and changes nothing.
+    let side = Side::new();
+    side.import(&initial, json!({}));
+    let input = json!({"path": path, "on_conflict": "replace"});
+    let mut first = side
+        .buhin
+        .call("package_import", input.clone(), &keyed("k"))
+        .unwrap();
+    assert_eq!(listed(&first, "replaced"), ["beta"]);
+    assert_eq!(first["conflicts"][0]["reason"], "similar");
+    let rev1 = side.part(&uuid(1))["revision"].as_i64().unwrap();
+
+    let second = side
+        .buhin
+        .call("package_import", input, &keyed("k"))
+        .unwrap();
+    first["replayed"] = json!(true);
+    assert_eq!(second, first);
+    assert_eq!(side.dump()[0].as_array().unwrap().len(), 1);
+    assert_eq!(side.part(&uuid(1))["revision"], rev1);
+    fails(
+        &side.buhin,
+        "part_get",
+        json!({"part_id": uuid(2)}),
+        "not_found",
+    );
+    side.check();
+}

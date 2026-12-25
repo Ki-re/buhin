@@ -560,7 +560,9 @@ Idempotency rows are kept forever in version 1.
   exception is a new file `tmp/upload-…`, which the web view makes for a download and
   removes when it was sent. On Windows a file name that contains
   a colon or ends with a dot or a space is `invalid_input`. A destination that exists
-  and is neither a file nor a link is `io`, with `overwrite` too.
+  and is not a regular file (a directory, a device, or a link whose target exists and is
+  not a regular file) is `io`, with `overwrite` too; a link to a regular file or whose
+  target does not exist counts as an existing file and is replaced itself with `overwrite`.
 - Accepted limits of these rules:
   - Without `overwrite` the name is first claimed with an empty file, because a link does
     not work on every file system. A reader can see the file empty for a moment, and a
@@ -574,9 +576,11 @@ Idempotency rows are kept forever in version 1.
     and `--home` are too, and are not checked.
   - `//?/C:/…`, the long form of a drive written with `/`, is `invalid_input` as a path of an
     operation, because its text is that of a share. `C:/…` and `\\?\C:\…` are accepted.
-  - A missing directory in the store that is given through a mapped drive or a second mount is
-    `io`, because only a new file shows that such a path leads into the store. Nothing is
-    written.
+  - The store checks its home, `blobs/`, each fan-out directory inside `blobs/`, and `tmp/`
+    across second mounts and shares. A missing directory in the store that is given through
+    a mapped drive or a second mount is still `io` (nothing is written), because only a new
+    file shows that such a path leads into the store, and a directory created manually
+    outside that layout and mounted under another name is not recognised.
   - Windows recognises a file of the database as a source by its path only, not through a hard
     link or a mapped drive. That is harmless: a lock belongs to the handle there, and the file is
     only read. A blob of the store may be a source, because it is only read.
@@ -649,14 +653,18 @@ buhin guide               how an agent should use Buhin
   unchanged until the complete output replaces it. A relative path belongs to the
   working directory. The command line makes the path absolute first, so on Windows
   `--out //?/C:/…` arrives as `\\?\C:\…` and is accepted, unlike as a path of an
-  operation. On Windows a share or a device, `NUL` included, is `invalid_input`;
+  operation, and dots and spaces at the end of a non-verbatim name are dropped
+  (`--out out.json.` writes `out.json`, unlike a `dest` of an operation); the path that is
+  judged against the store is the path that is written, and no path is returned. On Windows
+  a share or a device, `NUL` included, is `invalid_input`;
   elsewhere a device is `io`, as an existing directory is everywhere. The store is opened
   first; then the path is checked and a temporary file made beside it, the operation
   runs, and the file gets its name last. A process killed in between can leave
   `.buhin-*.tmp` there. On Windows a file that is read-only or that another program holds
   open is noticed only in that last step: the old content stays, and the error says that
-  the operation took effect. `--force` replaces a symbolic link itself with the file and
-  leaves its target unchanged; a link to a directory is refused.
+  the operation took effect. `--force` replaces a symbolic link to a regular file (or whose
+  target does not exist) itself and leaves its target unchanged; a link whose target exists
+  and is not a regular file (such as a directory or device) is refused (`io`).
 - The lines of `buhin batch`, `--json -` and `--json-file` are read into memory whole and
   have no size limit: they are the caller's own input.
 - `buhin batch` answers line N of the input with line N of the output, malformed
@@ -717,7 +725,11 @@ Rules for both:
   schema. Annotations on every tool: `readOnlyHint` is `KIND == Read && PATHS !=
   Writes`; `destructiveHint` is false only for read-only tools and for
   operations named `*_create` or `*_add`, which only add (everything else can
-  replace or remove something); `idempotentHint` is true; `openWorldHint` is
+  replace or remove something); `idempotentHint` is true for every tool, with one
+  documented exception: a `package_import` without an idempotency key, repeated, can still
+  create or replace a part whose conflict the first call removed; repeated calls converge
+  (a call after that changes nothing), and with an idempotency key a repeated call returns
+  the first answer; `openWorldHint` is
   `NETWORK`: a tool that takes a path does not reach another machine either, because a
   share or a device is refused (section 5, "Paths"). The list is one page; any `cursor` is `-32602`.
 - `tools/call`: an unknown tool, a missing `name` or `arguments` that is not an object is
