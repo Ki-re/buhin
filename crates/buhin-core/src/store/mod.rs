@@ -293,9 +293,7 @@ mod tests {
         assert_eq!(MIGRATIONS[0], schema);
     }
 
-    #[test]
-    fn the_long_columns_of_parts_come_last() {
-        const LONG: [&str; 5] = ["tags", "dimensions", "description", "notes", "extra"];
+    fn columns_of_parts() -> Vec<String> {
         let home = TestHome::new();
         let store = Store::open(home.home()).unwrap();
         let mut columns = Vec::new();
@@ -306,8 +304,21 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+        columns
+    }
+
+    #[test]
+    fn the_long_columns_of_parts_come_last() {
+        const LONG: [&str; 5] = ["tags", "dimensions", "description", "notes", "extra"];
+        let columns = columns_of_parts();
         let (_, last) = columns.split_at(columns.len() - LONG.len());
         assert_eq!(last, LONG);
+    }
+
+    #[test]
+    fn the_columns_of_the_match_by_value_come_before_the_name() {
+        let first = ["seq", "id", "category", "package_key", "name"];
+        assert_eq!(columns_of_parts()[..first.len()], first);
     }
 
     #[test]

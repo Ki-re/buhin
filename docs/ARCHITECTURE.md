@@ -102,9 +102,9 @@ or migrations; a schema change is a primitive request.
 Conventions: ids are UUIDv7 text; `seq` is the insertion order; timestamps are
 RFC 3339 UTC with milliseconds (`2026-12-24T10:00:00.000Z`); money is integer
 micro-units; `*_key` columns hold normalized values computed by `normalize.rs`.
-A column that can hold a long text goes to the end of its table, as in `parts`:
-SQLite reads a row from its start, so a short column behind a long text costs
-reading that text.
+A new column that can hold a long text goes to the end of its table, as in
+`parts`: SQLite reads a row from its start, so a short column behind a long text
+costs reading that text.
 
 ```sql
 PRAGMA application_id = 0x42554849;  -- 'BUHI'
@@ -112,9 +112,10 @@ PRAGMA application_id = 0x42554849;  -- 'BUHI'
 CREATE TABLE parts (
   seq          INTEGER PRIMARY KEY,
   id           TEXT NOT NULL UNIQUE,
+  category     TEXT NOT NULL,
+  package_key  TEXT NOT NULL DEFAULT '',
   name         TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
   name_key     TEXT NOT NULL,
-  category     TEXT NOT NULL,
   manufacturer TEXT,
   mpn          TEXT,
   mfr_key      TEXT NOT NULL DEFAULT '',
@@ -372,7 +373,7 @@ no database) and `bom/` (costing and rendering, no database).
 |---|---|
 | `name_key`, supplier `name_key`, `mfr_key` | Lowercase, whitespace runs collapsed to one space, trimmed. A placeholder gives `''` for `mfr_key` |
 | `mpn_key`, `sku_key` | Uppercase, all whitespace removed. Empty or a placeholder gives `NULL` |
-| `package_key` (not stored) | Uppercase; whitespace, `-` and `_` removed (`SOT-23` = `SOT23`) |
+| `package_key` | Uppercase; whitespace, `-` and `_` removed (`SOT-23` = `SOT23`). `''` without a package. Stored in `parts`; only `insert_part` and `update_part` in `store/parts.rs` write it |
 | `term_key` (not stored) | A search term of three or more characters: as `name_key`. A shorter one: lowercase in ASCII letters only |
 | `offer_key` | `s:` + `sku_key` when the offer has a SKU; else `u:` + `url_key` when it has a URL; else `''`. Unique per part and supplier: it is what makes `offer_set` and import update a listing instead of adding it twice |
 | Placeholders | `-`, `?`, `n/a`, `na`, `none`, `unknown`, `generic`, in any letter case |

@@ -70,10 +70,10 @@ pub(crate) fn insert_part(tx: &Tx<'_>, id: PartId, part: &NewPart) -> Result<()>
     tx.conn()
         .prepare_cached(
             "INSERT INTO parts (id, name, name_key, category, description, manufacturer, mpn,
-               mfr_key, mpn_key, package, location, stock_unit, tags, dimensions, extra, notes,
-               created_at, updated_at)
+               mfr_key, mpn_key, package, package_key, location, stock_unit, tags, dimensions,
+               extra, notes, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-               ?17, ?17)",
+               ?17, ?18, ?18)",
         )?
         .execute(params![
             id,
@@ -86,6 +86,7 @@ pub(crate) fn insert_part(tx: &Tx<'_>, id: PartId, part: &NewPart) -> Result<()>
             keys.mfr_key,
             keys.mpn_key,
             known(&part.package),
+            keys.package_key,
             known(&part.location),
             part.stock_unit,
             Json(&part.tags),
@@ -105,8 +106,8 @@ pub(crate) fn update_part(tx: &Tx<'_>, id: PartId, part: &NewPart) -> Result<()>
         .prepare_cached(
             "UPDATE parts SET name = ?2, name_key = ?3, category = ?4, description = ?5,
                manufacturer = ?6, mpn = ?7, mfr_key = ?8, mpn_key = ?9, package = ?10,
-               location = ?11, tags = ?12, dimensions = ?13, extra = ?14, notes = ?15,
-               revision = revision + 1, updated_at = ?16
+               package_key = ?11, location = ?12, tags = ?13, dimensions = ?14, extra = ?15,
+               notes = ?16, revision = revision + 1, updated_at = ?17
              WHERE id = ?1",
         )?
         .execute(params![
@@ -120,6 +121,7 @@ pub(crate) fn update_part(tx: &Tx<'_>, id: PartId, part: &NewPart) -> Result<()>
             keys.mfr_key,
             keys.mpn_key,
             known(&part.package),
+            keys.package_key,
             known(&part.location),
             Json(&part.tags),
             Json(&part.dimensions),
@@ -419,7 +421,7 @@ impl MatchedKey {
         } else {
             " LIMIT ?1"
         };
-        format!("SELECT seq, id, package FROM parts WHERE {condition}{limit}")
+        format!("SELECT seq, id, package_key FROM parts WHERE {condition}{limit}")
     }
 }
 
@@ -471,8 +473,7 @@ pub(crate) fn find_duplicates(
             .collect();
         let mut rows = statement.query(&*values)?;
         while let Some(row) = rows.next()? {
-            let package: Option<String> = row.get(2)?;
-            let package = package.as_deref().map(package_key).unwrap_or_default();
+            let package: String = row.get(2)?;
             let packages_differ =
                 !package.is_empty() && !keys.package_key.is_empty() && package != keys.package_key;
             if key == MatchedKey::Identity && packages_differ {
@@ -834,10 +835,66 @@ mod tests {
 
             // A part without a package matches whatever the candidate has.
             tx.conn()
-                .execute("UPDATE parts SET package = NULL", [])
+                .execute("UPDATE parts SET package = NULL, package_key = ''", [])
                 .unwrap();
             let found = find_duplicates(tx, &identity("resistor", 1e4, "0805"), None).unwrap();
             assert_eq!(found, [(id, Identity)]);
+            reindex_part(tx, id).unwrap();
+        });
+    }
+
+    #[test]
+    fn the_package_key_is_stored_with_the_part() {
+        in_store(|tx| {
+            let with_package = |package: Option<&str>| NewPart {
+                package: package.map(str::to_owned),
+                ..new_part("a")
+            };
+            let stored = |id: PartId| -> String {
+                tx.conn()
+                    .query_row("SELECT package_key FROM parts WHERE id = ?1", [id], |row| {
+                        row.get(0)
+                    })
+                    .unwrap()
+            };
+            assert_eq!(stored(add(tx, &with_package(None))), "");
+            let id = add(tx, &with_package(Some("sot-23")));
+            assert_eq!(stored(id), "SOT23");
+            for (package, key) in [(Some("TO 220_3"), "TO2203"), (None, "")] {
+                update_part(tx, id, &with_package(package)).unwrap();
+                assert_eq!(stored(id), key);
+            }
+            reindex_part(tx, id).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_match_by_value_compares_the_stored_package_key() {
+        in_store(|tx| {
+            let part = NewPart {
+                package: Some("SOT-23".to_owned()),
+                category: "resistor".to_owned(),
+                ..new_part("10k")
+            };
+            let id = add(tx, &part);
+            add_param(tx, id, "resistance", "10 kΩ", Some(1e4));
+            // No operation makes the two disagree; here it shows which one is read.
+            tx.conn()
+                .execute("UPDATE parts SET package_key = '0805'", [])
+                .unwrap();
+            for (package, expected) in [("0805", &[(id, MatchedKey::Identity)][..]), ("SOT23", &[])]
+            {
+                let keys = DuplicateKeys {
+                    category: "resistor".to_owned(),
+                    identity: Some(1e4),
+                    package_key: package.to_owned(),
+                    ..DuplicateKeys::default()
+                };
+                for limit in [None, Some(3)] {
+                    let found = find_duplicates(tx, &keys, limit).unwrap();
+                    assert_eq!(found, expected, "{package}");
+                }
+            }
             reindex_part(tx, id).unwrap();
         });
     }

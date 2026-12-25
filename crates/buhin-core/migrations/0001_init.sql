@@ -3,9 +3,10 @@ PRAGMA application_id = 0x42554849;  -- 'BUHI'
 CREATE TABLE parts (
   seq          INTEGER PRIMARY KEY,
   id           TEXT NOT NULL UNIQUE,
+  category     TEXT NOT NULL,
+  package_key  TEXT NOT NULL DEFAULT '',
   name         TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
   name_key     TEXT NOT NULL,
-  category     TEXT NOT NULL,
   manufacturer TEXT,
   mpn          TEXT,
   mfr_key      TEXT NOT NULL DEFAULT '',

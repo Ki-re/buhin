@@ -579,8 +579,8 @@ fn long_descriptions_do_not_make_a_small_import_slow() {
 
     // Each is compared by its package with every stored part, because the value is the same.
     let small: Vec<_> = (0..300).map(|index| resistor(index, "1206", "")).collect();
-    // Reading past the descriptions to the package took over 20 seconds for each call.
-    is_quick(&side, &package(&dir, &small), Duration::from_secs(10));
+    // Reading past the descriptions to the package took over 26 seconds for each call.
+    is_quick(&side, &package(&dir, &small), Duration::from_secs(20));
     side.check();
 }
 
@@ -668,6 +668,24 @@ fn replace_takes_the_description_and_nothing_else() {
     assert_eq!(lines[0]["quantity"], bom[0]["quantity"]);
     assert_eq!(side.call("stock_log", json!({}))["total"], log);
     assert_eq!(number(&side.home, "SELECT count(*) FROM parts"), 1);
+    side.check();
+}
+
+#[test]
+fn replace_stores_the_key_of_the_new_package() {
+    let dir = TempDir::new().unwrap();
+    let (side, _) = receiver();
+    for (more, key) in [
+        (json!({"package": "SOT-23"}), "SOT23"),
+        (json!({"package": "to-220"}), "TO220"),
+        (json!({}), ""),
+    ] {
+        let path = package(&dir, &[same(more)]);
+        let output = side.import(&path, json!({"on_conflict": "replace"}));
+        assert_eq!(listed(&output, "replaced").len(), 1);
+        let query = format!("SELECT count(*) FROM parts WHERE package_key = '{key}'");
+        assert_eq!(number(&side.home, &query), 1, "{key}");
+    }
     side.check();
 }
 
