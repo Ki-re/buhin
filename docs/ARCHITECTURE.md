@@ -609,10 +609,22 @@ buhin guide               how an agent should use Buhin
   JSON, with no newline added; the field has to be a required string of the output
   schema. `--out <file>` writes the output to a file instead of stdout
   (`buhin bom_export project=lamp format=csv --raw content --out bom.csv`) and
-  replaces an existing file only with `--force`. Both are checked, and the file is
-  opened, before the call, so a write does not commit with nowhere to put its
-  result. When the output of a write still cannot be written, the `io` error says
-  that the operation took effect.
+  replaces an existing file only with `--force`. Both are checked before the call, so
+  a write does not commit with nowhere to put its result. When the output of a write
+  still cannot be written, the error says that the operation took effect.
+- `--out` goes through `buhin_core::write_out`, the writer that operations use for a
+  destination, and has the same guarantees (section 5, "Paths"): no path inside the
+  store, `tmp/upload-…` included, nothing new left after an error, and an old file
+  unchanged until the complete output replaces it. A relative path belongs to the
+  working directory, and an existing directory or a device is `io`. The store is opened
+  first; then the path is checked and a temporary file made beside it, the operation
+  runs, and the file gets its name last. A process killed in between can leave
+  `.buhin-*.tmp` there. On Windows a file that is read-only or that another program holds
+  open is noticed only in that last step: the old content stays, and the error says that
+  the operation took effect. `--force` replaces a symbolic link itself with the file and
+  leaves its target unchanged; a link to a directory is refused.
+- The lines of `buhin batch`, `--json -` and `--json-file` are read into memory whole and
+  have no size limit: they are the caller's own input.
 - `buhin batch` answers line N of the input with line N of the output, malformed
   and blank lines included. Request: `{"op", "input"?, "idempotency_key"?}`;
   response: `{"ok": true, "result"}` or `{"ok": false, "error"}`. It opens the
