@@ -33,6 +33,8 @@ fn an_empty_list_says_how_to_start() {
         "No projects yet.Add a project to plan its parts."
     );
     assert_eq!(hrefs(&page, ".empty-state a"), ["/new-project"]);
+    let by_name = web.open("/projects?status=active", 200);
+    assert_eq!(by_name.text(), page.text());
     let page = web.open("/projects?status=archived", 200);
     assert_eq!(
         texts(&page, ".empty-state").concat(),
@@ -61,6 +63,13 @@ fn the_list_shows_the_projects_with_a_status() {
     assert_eq!(active, [["Lamp", "Active", "EUR"]]);
     assert!(page.text().contains("1 project<"), "{}", page.text());
     assert_eq!(hrefs(&page, "tbody a"), ["/projects/lamp"]);
+    let header = ["Name", "Status", "Currency", "Updated"];
+    assert_eq!(texts(&page, "thead th"), header);
+    let options = texts(&page, "#filter-status option");
+    assert_eq!(options, ["Active", "Archived", "All"]);
+    // The default by its name is no filter.
+    let by_name = web.open("/projects?status=active", 200);
+    assert_eq!(by_name.text(), page.text());
     let (_, archived) = rows("/projects?status=archived");
     assert_eq!(archived, [["Radio", "Archived", ""]]);
     let (page, all) = rows("/projects?status=all");
@@ -803,7 +812,15 @@ fn stored_text_is_never_markup() {
         let status = if page.contains("=x") { 422 } else { 200 };
         web.open(page, status);
     }
-    web.open("/projects/lamp/edit", 200);
+    let edit = Sheet::of(&web.open("/projects/lamp/edit", 200), "/projects/lamp");
+    web.update(
+        "lamp",
+        json!({ "description": format!("{HOSTILE}2"), "currency": "EUR" }),
+    );
+    let page_again = web.send(&edit.with(&[("description", "Mine")]), 409);
+    let stored = texts(&page_again, "#project-description-stored").concat();
+    assert_eq!(stored, format!("Now stored: {HOSTILE}2"));
+    web.update("lamp", json!({ "currency": "USD" }));
 
     let entered = [("name", HOSTILE), ("slug", HOSTILE), ("currency", HOSTILE)];
     let form = Sheet::of(&web.open("/new-project", 200), "/projects");
