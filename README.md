@@ -188,6 +188,7 @@ These operations exist today:
 | Catalog | `catalog_describe` |
 | Parts | `part_search`, `part_get`, `part_create`, `part_update`, `part_archive` |
 | Suppliers and offers | `supplier_list`, `offer_set`, `offer_remove` |
+| Attachments | `attachment_add`, `attachment_export`, `attachment_remove` |
 | Stock | `stock_add`, `stock_remove`, `stock_set`, `stock_log` |
 | Projects | `project_create`, `project_list`, `project_get`, `project_update` |
 | Bill of materials | `bom_set_lines`, `bom_remove_lines`, `bom_get`, `bom_export`, `bom_allocate` |
