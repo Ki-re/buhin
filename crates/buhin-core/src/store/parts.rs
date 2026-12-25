@@ -966,7 +966,8 @@ mod tests {
             assert_eq!(find(Some(3)), [(same, MatchedKey::Identity)]);
             forget_value(same);
 
-            for _ in 30..MAX_SAME_VALUE {
+            // The number that SPEC R30 and FORMAT.md promise.
+            for _ in 30..1_000 {
                 add_value("0805");
             }
             let last = add_value("SOT-23");
