@@ -109,7 +109,8 @@ pub struct CostedLine {
     pub on_hand: i64,
     /// What is missing.
     pub shortage: i64,
-    /// The selected offer. An unpriced line names the pinned offer, else the first one of the part.
+    /// The selected offer. An unpriced line names the pinned offer, else the first one of the part,
+    /// of those that are not retired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer_id: Option<OfferId>,
     /// The offer the line is pinned to, also when it is retired and another one is selected.
@@ -255,11 +256,14 @@ fn cost_line(
     let mut quotes = Vec::new();
     for offer in input.offers.iter().filter(|offer| !offer.retired) {
         let amounts = amounts(offer, required, shortage);
-        if amounts.is_none() && !offer.prices.is_empty() {
-            let is_pinned = pinned.is_some_and(|pin| pin.id == offer.id);
-            warnings.push(too_large(offer, is_pinned));
-        }
         quotes.push((offer, quote(offer, amounts, shortage)));
+    }
+    let has_amounts = quotes.iter().any(|(_, quote)| quote.line_cost.is_some());
+    for (offer, quote) in &quotes {
+        if quote.line_cost.is_none() && !offer.prices.is_empty() {
+            let is_pinned = pinned.is_some_and(|pin| pin.id == offer.id);
+            warnings.push(too_large(offer, is_pinned && has_amounts));
+        }
     }
     // A pin is never replaced by another offer because of its price.
     let selected = pinned
@@ -415,13 +419,14 @@ fn quote(offer: &Offer, amounts: Option<Amounts>, shortage: i64) -> Quote {
     }
 }
 
-/// The warning for an offer that has prices but no amounts for the line.
-fn too_large(offer: &Offer, is_pinned: bool) -> String {
+/// The warning for an offer that has prices but no amounts for the line. `advise_unpin` when the
+/// line is pinned to it and another offer has amounts.
+fn too_large(offer: &Offer, advise_unpin: bool) -> String {
     // A SKU such as `n/a` stands for none.
     let sku = offer.sku.as_deref();
     let sku = sku.filter(|sku| normalize::sku_key(sku).is_some());
     let sku = sku.map_or_else(String::new, |sku| format!(" (SKU {sku})"));
-    let unpin = if is_pinned {
+    let unpin = if advise_unpin {
         "; to use the price of another offer, pin that one or clear offer_id"
     } else {
         ""
@@ -1230,6 +1235,26 @@ mod tests {
         assert!(line.alternatives[0].offer_id == id(2));
         let unpin = "; to use the price of another offer, pin that one or clear offer_id";
         assert_eq!(line.warnings, [too_expensive(1) + unpin]);
+    }
+
+    #[test]
+    fn a_pin_is_not_advised_against_when_no_other_offer_has_amounts() {
+        let too_dear = |number| offer(number, "USD", 1, 1, &[(1, "600000000")]);
+        for (others, warned) in [
+            (vec![], &[1][..]),
+            (vec![offer(2, "USD", 1, 1, &[])], &[1]),
+            (vec![too_dear(2)], &[1, 2]),
+            (vec![retired(offer(2, "USD", 1, 1, &[(1, "1")]))], &[1]),
+        ] {
+            let line = one(Case {
+                quantity: 2,
+                pin: Some(1),
+                offers: [vec![too_dear(1)], others].concat(),
+                ..Case::default()
+            });
+            let warnings: Vec<_> = warned.iter().map(|number| too_expensive(*number)).collect();
+            assert_eq!(line.warnings, warnings);
+        }
     }
 
     #[test]

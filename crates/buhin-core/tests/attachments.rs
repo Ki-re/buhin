@@ -19,8 +19,9 @@ const UNKNOWN_ID: &str = "0193f1c0-0000-7000-8000-000000000001";
 
 /// A store with one part, and a directory for the files of the caller.
 struct Setup {
-    home: TestHome,
+    // Before `home`: an open database cannot be deleted on Windows.
     buhin: Buhin,
+    home: TestHome,
     part: String,
     dir: TempDir,
 }

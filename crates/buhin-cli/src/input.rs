@@ -74,7 +74,8 @@ fn value(operation: &Operation, key: &str, text: &str) -> Result<Value> {
     serde_json::from_str(text).map_err(|error| {
         Error::invalid_input(key, format!("`{key}` is not a JSON value: {error}")).with_hint(
             format!(
-                "Run `buhin schema {}` for the type of `{key}`.",
+                "Run `buhin schema {}` for the type of `{key}`. If the shell changes the quotes, \
+                 send the input on stdin with `--json -`.",
                 operation.name
             ),
         )
@@ -149,6 +150,8 @@ mod tests {
         assert_eq!(value(create, "initial_stock", "5").unwrap(), json!(5));
         assert_eq!(value(create, "tags", "[\"a\"]").unwrap(), json!(["a"]));
         assert_eq!(value(create, "dimensions", "{}").unwrap(), json!({}));
+        let error = value(create, "tags", "[a]").unwrap_err();
+        assert!(error.hint().unwrap().contains("`--json -`"));
         let add = Buhin::registry().get("stock_add").unwrap();
         assert_eq!(value(add, "unit_cost", "1.20").unwrap(), json!("1.20"));
     }

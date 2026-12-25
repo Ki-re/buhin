@@ -40,17 +40,14 @@ every later session, finds it there.
 
 ## How agents use it
 
-The same operations are available three ways:
+The same operations are available two ways:
 
 | Interface | Example |
 |---|---|
 | Command line | `buhin part_search mpn=7805` |
 | MCP server | `buhin mcp` exposes one tool per operation |
-| HTTP (v0.2) | `POST /api/v1/ops/part_search` from `buhin serve` |
 
-Operations that read or write a local file (attachments and `.buhin` packages)
-exist on the command line and the MCP server only; the web view will offer upload
-and download instead.
+The web view and the HTTP API come with the next version, v0.2.
 
 `buhin ops` lists every operation and `buhin schema <op>` prints its input and
 output schema.
@@ -86,12 +83,23 @@ categories, and `buhin schema part_create` all fields:
 buhin part_create name="5 V regulator" category=regulator mpn=7805 package=TO-220 initial_stock=5 --idempotency-key regulator-1 --pretty
 ```
 
-The result has the `id` of the new part. Use it in place of `<id>`:
+The result has the `id` of the new part. Use it in place of `<id>` to read the part, to
+record what a supplier asks for it, and to change its stock:
 
 ```sh
 buhin part_get part_id=<id> --pretty
+buhin offer_set part_id=<id> supplier="Example Parts" sku=EX-7805 currency=EUR prices='[{"min_qty": 1, "pack_price": "0.45"}]'
 buhin stock_add part_id=<id> quantity=10 reason=purchase --idempotency-key order-1
 buhin stock_remove part_id=<id> quantity=1 reason=broken --idempotency-key broken-1
+```
+
+Keep its files with it. The file is copied into the store, and the result has the `id` of
+the attachment, with which any agent gets the file back. A path must be absolute; the
+shell puts your home directory in the place of `$HOME`, in PowerShell too:
+
+```sh
+buhin attachment_add part_id=<id> kind=model3d path="$HOME/7805.step"
+buhin attachment_export attachment_id=<attachment-id> dest="$HOME/7805-copy.step"
 ```
 
 Plan a project with its bill of materials, and see what is available and what it
@@ -111,18 +119,22 @@ buhin bom_allocate project=lamp --idempotency-key lamp-build-1
 buhin bom_export project=lamp format=csv --raw content --out lamp-bom.csv
 ```
 
-Share the parts of the project as one file. On the other machine, look at what an
-import would do, then import. Files from other people deserve the look. The path must
-be absolute; the shell puts your home directory in the place of `$HOME`, in PowerShell
-too:
+Share the parts of the project as one file:
 
 ```sh
 buhin package_export project=lamp dest="$HOME/lamp.buhin"
-buhin package_inspect path="$HOME/lamp.buhin" --pretty
-buhin package_import path="$HOME/lamp.buhin"
 ```
 
-PowerShell treats the quotes in a JSON value such as `lines` differently;
+On the other machine, look at what an import would do, then import. Files from other
+people deserve the look. To try it on one machine, import into a second store: `--home`
+selects it for one call, as the variable `BUHIN_HOME` does for all:
+
+```sh
+buhin package_inspect path="$HOME/lamp.buhin" --home "$HOME/buhin-second" --pretty
+buhin package_import path="$HOME/lamp.buhin" --home "$HOME/buhin-second"
+```
+
+PowerShell treats the quotes in a JSON value such as `lines` or `prices` differently;
 `buhin guide` says what to write there.
 
 An idempotency key names one request. Repeating a call with the same key returns
@@ -140,37 +152,15 @@ each line.
 
 ## HTTP API
 
-The web view and the HTTP API arrive with v0.2 as `buhin serve`, on
-`127.0.0.1:7341`. The web view has a dashboard, the pages of parts (search with
-filters, add and edit, stock changes, files and offers) and those of projects and their
-BOM.
-
-`GET /api/v1/ops` lists the operations with their input schemas, and a POST calls one:
-
-```sh
-curl http://127.0.0.1:7341/api/v1/ops/project_create \
-  -H "Content-Type: application/json" -H "Idempotency-Key: lamp-1" \
-  -d '{"name": "Desk lamp"}'
-```
-
-The answer is the JSON that the command line prints, or its error object with a status
-of 400 or higher. `X-Buhin-Actor` names who makes the call.
-
-What protects the inventory:
-
-- It listens on this machine only, unless you choose another address, which needs an access token.
-- A request for another host name, or sent by a page of another site, is refused.
-- Scripts send the token as `Authorization: Bearer`; browsers log in once. It is never accepted in a URL.
-- Operations that take a path of the local file system are not served.
-- The server speaks plain HTTP. Beyond your own machine, put a TLS proxy in front of it.
-- The server sets no time limit for request headers, for the body of an API call and for a download that nobody reads. If others can reach it, the proxy has to set these limits.
+The web view and the HTTP API are not part of v0.1; they come with v0.2. What they will
+do is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 7.
 
 ## How it works
 
 A single Rust binary over a local SQLite store in `~/.buhin` (override with
 `BUHIN_HOME`). Every capability is one *operation* in the core registry; the
-command line, the MCP server and the HTTP API are generated from that registry,
-so they never drift apart. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+command line and the MCP server are generated from that registry, as the HTTP API
+will be, so they never drift apart. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Status
 

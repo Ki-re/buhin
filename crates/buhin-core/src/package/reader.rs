@@ -53,7 +53,8 @@ struct Blob {
 const UNREADABLE_BLOB: &str = "the file of this attachment cannot be read";
 
 impl<R: Read + Seek> Package<R> {
-    /// Opens a package and validates everything but the contents of its blobs.
+    /// Opens a package and validates everything but the contents of its blobs and the values of
+    /// its parameters, which the importer resolves.
     pub fn open(source: R) -> Result<Self> {
         let limits = ReadLimits {
             max_manifest_bytes: MAX_MANIFEST_BYTES,

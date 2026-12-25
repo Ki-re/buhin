@@ -78,8 +78,8 @@ Each requirement is verified by an automated test unless marked (manual).
   `notes`. Hole positions are measured from the lower-left corner of the
   length × width outline seen from above, with length along X.
 - R5. Parts can be searched by free text, category, tags, parameter ranges, stock
-  state, supplier, SKU, MPN and listing URL. Free text is split into terms on
-  whitespace; a part matches when **any** term matches as a substring of its
+  state, supplier, SKU, MPN and listing URL. Free text is split into terms at
+  white space or NUL; a part matches when **any** term matches as a substring of its
   searchable text; results are ordered by the number of matched terms, then by
   relevance. Terms of one or two characters (`5V`, `M3`, `1k`) match too; they
   ignore letter case for ASCII letters only.
@@ -362,7 +362,7 @@ one that is not retired and has at least one price break.
    `unit_price = pack_price / pack_qty`, derived.
    An offer whose amounts for a line (step 5) are out of range counts as an offer
    without a price for that line: it is not selected; it is listed as an
-   alternative without amounts, and the line gets a warning that names its
+   alternative without amounts, unless the line names it (step 4), and the line gets a warning that names its
    supplier and, when it has one, its SKU. It still counts in step 1.
 4. Selected offer. A pinned offer that is retired is ignored with a warning. Any
    other pinned offer is the line's offer, whatever it costs: without a price, or
