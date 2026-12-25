@@ -11,3 +11,4 @@ mod project;
 mod project_form;
 mod project_select;
 pub(crate) mod projects;
+pub mod sharing;

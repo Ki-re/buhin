@@ -92,7 +92,7 @@ impl Answer {
                 "textarea" => control.text().collect::<String>().replace('\n', "\r\n"),
                 _ => match control.attr("type").unwrap() {
                     "file" => continue,
-                    "checkbox" if control.attr("checked").is_none() => continue,
+                    "checkbox" | "radio" if control.attr("checked").is_none() => continue,
                     _ => control.attr("value").unwrap_or_default().to_owned(),
                 },
             };

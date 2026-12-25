@@ -10,13 +10,12 @@ use buhin_core::params::ParamFilter;
 use buhin_core::{Error, validate};
 use maud::Html;
 
-use super::{Fields, Page, all_parts, column, empty_inventory, first_choice, plain};
+use super::{Fields, Page, all_parts, column, empty_inventory, first_choice, maker, plain};
 use crate::format::{amounts, counted, parse_param, quantity};
 use crate::page::{Failure, PageRequest, Paging, Values, href};
 use crate::problem::{Answer, ControlPlace, FormPlace, Problem, answer};
 use crate::ui::badge::{Badge, badge};
 use crate::ui::button::{Variant, link_button};
-use crate::ui::code::code;
 use crate::ui::controls::{Checkbox, Choice, Control, checkbox};
 use crate::ui::disclosure::disclosure;
 use crate::ui::empty_state::empty_state;
@@ -385,11 +384,6 @@ fn row(part: &PartSummary) -> Vec<Html> {
         text.as_deref()
             .map_or_else(|| join(&[]), recorded_text::line)
     };
-    let mpn = part.mpn.as_deref().map(code);
-    let space = match (&part.manufacturer, &mpn) {
-        (Some(_), Some(_)) => " ",
-        _ => "",
-    };
     let prices: Vec<_> = part
         .best_prices
         .iter()
@@ -407,11 +401,7 @@ fn row(part: &PartSummary) -> Vec<Html> {
         line(&part.location),
         badge(Badge::Category(&part.category)),
         line(&part.package),
-        join(&[
-            &line(&part.manufacturer),
-            &space,
-            &mpn.unwrap_or_else(|| join(&[])),
-        ]),
+        maker(part.manufacturer.as_deref(), part.mpn.as_deref()),
         join(&[&amounts(&prices)]),
     ]
 }

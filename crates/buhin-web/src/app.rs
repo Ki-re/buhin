@@ -263,7 +263,8 @@ pub fn router(app: App) -> Router {
             .merge(pages::dashboard::routes())
             .merge(pages::parts::routes(validate::MAX_FILE_BYTES))
             .merge(pages::offers::routes())
-            .merge(pages::projects::routes()),
+            .merge(pages::projects::routes())
+            .merge(pages::sharing::routes(validate::MAX_FILE_BYTES)),
         app,
     )
 }
