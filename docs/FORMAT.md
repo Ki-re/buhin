@@ -14,6 +14,11 @@ A `.buhin` file carries component definitions between Buhin stores. Media type:
 - Readers MUST reject, with `package_invalid`, an archive in which any entry name
   occurs more than once, or in which `manifest.json` or a referenced blob is
   encrypted or uses a compression method other than stored or deflate.
+- No two entries share bytes, and no entry reaches into the central directory. The
+  bytes of an entry are its local header and its compressed data. Readers MUST
+  check this for every entry, also for those they ignore, before they read
+  `manifest.json`, and reject the file with `package_invalid` and the pointer `""`
+  when it does not hold or when the local header of an entry cannot be read.
 - Readers MUST check the end of the archive before they read its directory. The
   last end-of-central-directory record that fits into the last 65 557 bytes of
   the file counts; no earlier one is tried. The file is rejected with
