@@ -40,14 +40,13 @@ every later session, finds it there.
 
 ## How agents use it
 
-The same operations are available two ways:
+The same operations are available three ways:
 
 | Interface | Example |
 |---|---|
 | Command line | `buhin part_search mpn=7805` |
 | MCP server | `buhin mcp` exposes one tool per operation |
-
-The web view and the HTTP API come with the next version, v0.2.
+| HTTP API | `buhin serve` exposes `POST /api/v1/ops/<op>` alongside the web view |
 
 `buhin ops` lists every operation and `buhin schema <op>` prints its input and
 output schema.
@@ -150,27 +149,52 @@ another store.
 For many calls at once, `buhin batch` reads JSON Lines from stdin and answers
 each line.
 
-## HTTP API
+## Web view and HTTP API
 
-The web view and the HTTP API are not part of v0.1; they come with v0.2. What they will
-do is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 7.
+Start the self-hosted web view and HTTP API on `http://127.0.0.1:7341`:
+
+```sh
+buhin serve
+```
+
+Binding to loopback (`127.0.0.1` or `[::1]`) needs no token unless you pass one.
+To listen on another address behind a TLS proxy, pass `--public-origin`; a token
+is read from `--token` or `BUHIN_TOKEN`, or generated and printed on start:
+
+```sh
+buhin serve --bind 0.0.0.0:7341 --public-origin https://buhin.example.com
+```
+
+Over HTTP, `GET /api/v1/ops` lists the served operations and
+`POST /api/v1/ops/<op>` calls one with a JSON object body (pass `Idempotency-Key`
+and `Authorization: Bearer <token>` headers when required). Operations that take
+local filesystem paths are kept off HTTP; the web view provides file upload and
+download instead. Full details are in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 7.
+
+To build the CLI and MCP binary without the web server (cargo feature `web`, on
+by default):
+
+```sh
+cargo build --release --no-default-features
+```
 
 ## How it works
 
 A single Rust binary over a local SQLite store in `~/.buhin` (override with
 `BUHIN_HOME`). Every capability is one *operation* in the core registry; the
-command line and the MCP server are generated from that registry, as the HTTP API
-will be, so they never drift apart. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+command line, the MCP server and the HTTP API are generated from that registry so
+they never drift apart. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Status
 
 `v0.1.0` is released. Further work for v0.2 and v0.3 is tracked in
-[docs/SPEC.md](docs/SPEC.md) and GitHub issues (#64, #75, #76, #26).
+[docs/SPEC.md](docs/SPEC.md) and GitHub issues (#64, #76, #26).
 
 | Milestone | Scope | State |
 |---|---|---|
 | v0.1 | Local store, CLI, MCP server, `.buhin` sharing, BOM export | released (v0.1.0): local store, CLI, `buhin batch`, MCP server, BOM export and `.buhin` packages |
-| v0.2 | Self-hosted web view and HTTP API | in progress: the HTTP server, its API and all web view pages (dashboard, parts, offers, stock movements, projects, suppliers and sharing) exist as a library; `buhin serve` follows (#75) |
+| v0.2 | Self-hosted web view and HTTP API | ready for release: web view, HTTP API and `buhin serve` implemented |
 | v0.3 | Server and marketplace for published components | planned (#26, #76) |
 
 These operations exist today:

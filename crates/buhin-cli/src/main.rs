@@ -60,6 +60,21 @@ fn run() -> Result<()> {
             let session = Session::new(global.home);
             mcp::serve(io::stdin().lock(), io::stdout().lock(), session, actor)
         }
+        #[cfg(feature = "web")]
+        Command::Serve {
+            bind,
+            public_origin,
+            token,
+        } => {
+            let home = Home::resolve(global.home)?;
+            let token = args::resolve_token(token, std::env::var_os("BUHIN_TOKEN"))?;
+            return buhin_web::serve(&buhin_web::Config {
+                home,
+                bind,
+                public_origin,
+                token,
+            });
+        }
     };
     done.map_err(|error| Error::io(format!("cannot use stdin or stdout: {error}")))
 }

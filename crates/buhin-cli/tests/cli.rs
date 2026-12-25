@@ -673,3 +673,15 @@ fn a_repeated_call_with_the_same_key_is_replayed() {
     assert_eq!(on_hand(home, &part), 3);
     assert_clean(test.home());
 }
+
+#[cfg(not(feature = "web"))]
+#[test]
+fn without_the_web_feature_serve_is_unavailable_and_cli_still_works() {
+    let test = TestHome::new();
+    let home = test.home().root();
+    run(home, &["serve"]).error(2, "unknown_op");
+    let part = add_part(home, "Relay", 2);
+    assert_eq!(on_hand(home, &part), 2);
+    assert!(!run(home, &["guide"]).stdout.contains("buhin serve"));
+    assert_clean(test.home());
+}
