@@ -9,4 +9,5 @@ pub mod offers;
 pub mod parts;
 mod project;
 mod project_form;
+mod project_select;
 pub(crate) mod projects;

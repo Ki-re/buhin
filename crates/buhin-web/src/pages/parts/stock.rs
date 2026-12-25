@@ -1,21 +1,20 @@
 //! "Change stock" on the part page (DESIGN section 4.3).
 
 use axum::response::Response;
+use buhin_core::Error;
 use buhin_core::id::OfferId;
-use buhin_core::model::{Part, ProjectStatus};
-use buhin_core::ops::projects::{
-    ProjectGet, ProjectGetInput, ProjectList, ProjectListInput, ProjectStatusFilter,
-};
+use buhin_core::model::Part;
+use buhin_core::ops::projects::ProjectStatusFilter;
 use buhin_core::ops::stock::{
     AddReason, RemoveReason, StockAdd, StockAddInput, StockRemove, StockRemoveInput, StockSet,
     StockSetInput,
 };
-use buhin_core::{Error, ErrorCode, validate};
 use maud::Html;
 
 use super::{Fields, first_choice, href, load, plain};
-use crate::format::{offer_text, parse_money, parse_quantity, project_text};
+use crate::format::{offer_text, parse_money, parse_quantity};
 use crate::page::{Failure, Notice, PageRequest, Values, redirect};
+use crate::pages::project_select::{ProjectSelect, options};
 use crate::problem::{ControlPlace, Problem};
 use crate::ui::button::{Variant, button};
 use crate::ui::controls::{Choice, Control};
@@ -88,72 +87,39 @@ impl Change {
 
 /// The projects and offers that a change can name.
 pub(super) struct Choices {
-    /// Slugs and texts.
-    projects: Vec<(String, String)>,
-    more_projects: Option<String>,
+    projects: ProjectSelect,
+    /// Ids and texts.
     offers: Vec<(String, String)>,
-    is_project_gone: bool,
     is_offer_gone: bool,
 }
 
 impl Choices {
-    /// Loads them, and the submitted project when it is not one of the first.
+    /// Loads them.
     pub(super) fn load(
         request: &PageRequest,
         part: &Part,
         values: &Values,
     ) -> Result<Self, Failure> {
-        let list = request.run::<ProjectList>(ProjectListInput {
-            status: ProjectStatusFilter::Active,
-            query: None,
-            limit: validate::MAX_LIMIT,
-            offset: 0,
-        })?;
-        let (items, total) = (list.output.items, list.output.total.unsigned_abs());
-        let listed = items.len();
-        let more_projects = (total > listed as u64)
-            .then(|| format!(" Only the first {listed} of {total} projects are listed."));
-        let mut projects: Vec<_> = items
-            .iter()
-            .map(|project| (project.slug.clone(), project_text(project)))
-            .collect();
+        let status = ProjectStatusFilter::Active;
+        let projects = ProjectSelect::load(request, status, values.optional("project"))?;
         let offers: Vec<_> = part
             .offers
             .iter()
             .filter(|offer| !offer.retired)
             .map(|offer| (offer.id.to_string(), offer_text(offer)))
             .collect();
-
-        let mut is_project_gone = false;
-        if let Some(slug) = values.optional("project")
-            && projects.iter().all(|(listed, _)| listed != slug)
-        {
-            let project = slug.to_owned();
-            match request.run::<ProjectGet>(ProjectGetInput { project }) {
-                Ok(found)
-                    if found.output.project.status == ProjectStatus::Active
-                        && found.output.project.slug == slug =>
-                {
-                    projects.push((slug.to_owned(), project_text(&found.output.project)));
-                }
-                Err(error) if error.code() != ErrorCode::NotFound => return Err(error.into()),
-                _ => is_project_gone = true,
-            }
-        }
         let offer = values.optional("offer_id");
         Ok(Self {
             is_offer_gone: offer.is_some_and(|id| offers.iter().all(|(listed, _)| listed != id)),
             projects,
-            more_projects,
             offers,
-            is_project_gone,
         })
     }
 
     /// The names of the selects whose submitted record cannot be chosen any more.
     pub(super) fn gone(&self) -> Vec<&'static str> {
         [
-            ("project", self.is_project_gone),
+            ("project", self.projects.is_gone()),
             ("offer_id", self.is_offer_gone),
         ]
         .into_iter()
@@ -190,7 +156,9 @@ pub(super) fn panel(
     };
     let count = "For a count, enter the number you counted.";
     let needed = "Needed when the part was used in or came back from a project.";
-    let project_hint = needed.to_owned() + choices.more_projects.as_deref().unwrap_or_default();
+    let more = choices.projects.more();
+    let project_hint =
+        needed.to_owned() + &more.map_or_else(String::new, |more| format!(" {more}"));
 
     let details = ["offer_id", "unit_cost", "currency"];
     let is_open = details
@@ -221,7 +189,7 @@ pub(super) fn panel(
                 "project",
                 false,
                 Some(join(&[&project_hint])),
-                &options(&choices.projects),
+                &choices.projects.options(),
             ),
             fields.text("note", false),
             disclosure("Purchase details", is_open, &purchase),
@@ -229,15 +197,6 @@ pub(super) fn panel(
         actions: &[button("Record change", Variant::Primary)],
     });
     Ok(panel::panel("Change stock", &[], &[form]))
-}
-
-fn options(records: &[(String, String)]) -> Vec<Choice<'_>> {
-    let records = records.iter().map(|(value, text)| Choice {
-        value,
-        text,
-        recorded: true,
-    });
-    [first_choice("None")].into_iter().chain(records).collect()
 }
 
 /// A change that the page found nothing wrong with. The operation checks the rest.
