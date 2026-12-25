@@ -1,6 +1,7 @@
 //! Helpers shared by the integration tests. Each test file uses only some of them.
 #![allow(dead_code, reason = "compiled once per test file")]
 
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use buhin_core::op::CallMeta;
@@ -69,6 +70,19 @@ pub fn deepest_extra() -> (Value, Value) {
             return (deepest, deeper);
         }
         deepest = deeper;
+    }
+}
+
+/// A second path to a directory.
+pub fn link_directory(link: &Path, directory: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(directory, link).unwrap();
+    // Unlike a symbolic link, a junction needs no rights.
+    #[cfg(windows)]
+    {
+        let mut command = std::process::Command::new("cmd");
+        let made = command.args(["/C", "mklink", "/J"]).args([link, directory]);
+        assert!(made.output().unwrap().status.success());
     }
 }
 

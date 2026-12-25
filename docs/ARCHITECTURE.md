@@ -93,9 +93,11 @@ not FAT or exFAT): on any other, `put` fails with `io` and a hint to move the st
 An existing blob is never replaced or deleted: version 1 never deletes a blob
 file (`attachment_remove` removes the row only). A blob is always written before
 the row that refers to it; a failed transaction may leave an orphan blob, never a
-dangling row. Temp files are swept only when older than 24 hours. `store_check`
-reports as violations the attachment rows whose blob is missing or has the wrong
-size or hash; orphan blobs are expected, and it only counts them.
+dangling row. The sweep of temp files removes only regular files in `tmp/` that
+are older than 24 hours and named by a UUID, as `put` names them, and only when
+`tmp/` is a real directory and not a link. `store_check` reports as violations the
+attachment rows whose blob is missing or has the wrong size or hash; orphan blobs
+are expected, and it only counts them.
 
 ## 3. Schema (version 1)
 
