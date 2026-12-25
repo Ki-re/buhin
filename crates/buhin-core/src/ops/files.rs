@@ -349,9 +349,11 @@ fn absolute<'a>(home: &Home, field: &str, path: &'a Path) -> Result<&'a Path> {
                 .with_hint("Send the full path of the file, starting at the root of the disk."),
         );
     }
-    // Other systems have no prefix.
+    // The path as Windows reads it, which is only text too: `//?/C:/x` is on a drive, and
+    // `//?/C:/../UNC/host/share/x` is not. Other systems have no prefix.
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     let is_elsewhere = matches!(
-        path.components().next(),
+        full.components().next(),
         Some(Component::Prefix(prefix))
             if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
     );
@@ -733,7 +735,16 @@ mod tests {
         // Only text: nothing here reaches the file system.
         for (paths, refusal) in [
             (
-                &[r"C:\x", "C:/x", r"c:\x", r"\\?\C:\x", r"\\?\c:\x"][..],
+                &[
+                    r"C:\x",
+                    "C:/x",
+                    r"c:\x",
+                    r"\\?\C:\x",
+                    r"\\?\c:\x",
+                    "//?/C:/x",
+                    "//?/c:/x",
+                    "//?/UNC/../C:/x",
+                ][..],
                 None,
             ),
             (
@@ -752,9 +763,9 @@ mod tests {
                     r"\\.\C:\x",
                     r"\\.\NUL",
                     r"\\?\Volume{0}\x",
-                    // Rust takes these for a share, although Windows would open the drive.
+                    "//?/C:/../UNC/host.invalid/share/x",
+                    // Windows does not find this form either.
                     r"\\?\C:/x",
-                    "//?/C:/x",
                 ],
                 Some(ELSEWHERE),
             ),

@@ -572,8 +572,6 @@ Idempotency rows are kept forever in version 1.
   - A drive letter that the user mapped to a share, and a link or junction on a local disk
     that leads to a share, are the user's own configuration and are followed. `BUHIN_HOME`
     and `--home` are too, and are not checked.
-  - `//?/C:/…`, the long form of a drive with forward slashes, is refused as a share,
-    because its text is parsed as one. `C:/…` is accepted.
   - A missing directory in the store that is given through a mapped drive or a second mount is
     `io`, because only a new file shows that such a path leads into the store. Nothing is
     written.
