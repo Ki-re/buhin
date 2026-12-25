@@ -7,7 +7,7 @@ use crate::op::{Operation, Registry};
 pub mod attachments;
 pub mod bom;
 pub mod catalog;
-mod files;
+pub(crate) mod files;
 mod import;
 pub mod offers;
 pub mod package;

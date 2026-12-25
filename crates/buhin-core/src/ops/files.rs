@@ -17,6 +17,31 @@ const CHECK_DEST: &str =
 /// The start of the names that the web view gives its temporary files.
 const DOWNLOAD: &[u8] = b"upload-";
 
+/// How the errors of the writer name what its caller can change, and what the caller may do.
+struct Caller {
+    /// `details.field` of an error.
+    field: &'static str,
+    /// The destination, as the caller writes it.
+    name: &'static str,
+    /// How to replace a file that exists.
+    replace: &'static str,
+    /// Whether it may write a download of the web view into the store.
+    downloads: bool,
+}
+
+const OPERATION: Caller = Caller {
+    field: "dest",
+    name: "dest",
+    replace: "send `overwrite: true`",
+    downloads: true,
+};
+const COMMAND_LINE: Caller = Caller {
+    field: "out",
+    name: "--out",
+    replace: "add --force",
+    downloads: false,
+};
+
 /// Opens a regular file for reading, but none of the store's database.
 ///
 /// `check_size` is the rule for its size in bytes; its first argument is `field`.
@@ -26,7 +51,7 @@ pub(super) fn open_source(
     path: &str,
     check_size: impl FnOnce(&str, u64) -> Result<()>,
 ) -> Result<File> {
-    let source = absolute(field, path)?;
+    let source = absolute(field, Path::new(path))?;
     let unreadable = |error: io::Error| failed("read", source, &error).with_hint(CHECK_SOURCE);
     // Before it is opened, because opening or reading a pipe waits for its writer.
     let metadata = fs::metadata(source).map_err(unreadable)?;
@@ -57,19 +82,55 @@ pub(super) fn write_dest(
     overwrite: bool,
     write: impl FnOnce(&mut File) -> Result<()>,
 ) -> Result<PathBuf> {
-    let mut target = absolute("dest", dest)?.to_owned();
+    let dest = Path::new(dest);
+    write_file(home, &OPERATION, dest, Some(filename), overwrite, write)
+}
+
+/// Creates the file of `--out` with what `write` writes, under the rules for a destination.
+///
+/// The path is checked before `write` runs, and the file gets its name after it.
+pub fn write_out(
+    home: &Home,
+    path: &Path,
+    force: bool,
+    write: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<()> {
+    write_file(home, &COMMAND_LINE, path, None, force, write).map(drop)
+}
+
+/// Creates the file `path` or, when that is a directory, `filename` in it.
+fn write_file(
+    home: &Home,
+    caller: &Caller,
+    path: &Path,
+    filename: Option<&str>,
+    overwrite: bool,
+    write: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<PathBuf> {
+    let mut target = absolute(caller.field, path)?.to_owned();
+    let last = path.as_os_str().as_encoded_bytes().last();
     if target.is_dir() {
+        let Some(filename) = filename else {
+            return Err(if is_in_store(home, &target) {
+                inside_store(caller)
+            } else {
+                not_a_file(caller, &target)
+            });
+        };
         target.push(filename);
-    } else if dest.ends_with(std::path::is_separator) {
-        return Err(Error::io(format!("there is no directory `{dest}`")).with_hint(NO_DIRECTORY));
+    } else if last.is_some_and(|last| std::path::is_separator(char::from(*last))) {
+        return Err(no_directory(path));
     }
     // Windows would create the file before the colon and write to a hidden stream of it, and it
     // would leave out dots and spaces at the end.
     let name = target.file_name().unwrap_or_default().as_encoded_bytes();
     if cfg!(windows) && (name.contains(&b':') || matches!(name.last(), Some(b'.' | b' '))) {
         return Err(Error::invalid_input(
-            "dest",
-            "the file name in `dest` must not contain `:` or end with a dot or a space",
+            caller.field,
+            format!(
+                "the file name in `{}` must not contain `:` or end with a dot or a space",
+                caller.name
+            ),
         )
         .with_hint("Choose another file name."));
     }
@@ -77,34 +138,32 @@ pub(super) fn write_dest(
 
     let parent = target.parent().unwrap_or(&target);
     if !parent.is_dir() {
-        return Err(
-            Error::io(format!("there is no directory `{}`", parent.display()))
-                .with_hint(NO_DIRECTORY),
-        );
+        return Err(no_directory(parent));
     }
     let root = home.root().canonicalize().map_err(unwritable)?;
     let directory = parent.canonicalize().map_err(unwritable)?;
     // The web view exports to a file of its own, which it removes when it was sent.
-    let is_download =
-        name.starts_with(DOWNLOAD) && home.tmp().canonicalize().is_ok_and(|tmp| tmp == directory);
+    let is_download = caller.downloads
+        && name.starts_with(DOWNLOAD)
+        && home.tmp().canonicalize().is_ok_and(|tmp| tmp == directory);
     if directory.starts_with(root) && !is_download {
-        return Err(inside_store());
+        return Err(inside_store(caller));
     }
 
     let temp_name = format!(".buhin-{}.tmp", Uuid::now_v7());
     let temp = parent.join(&temp_name);
     let mut file = File::create_new(&temp).map_err(unwritable)?;
     let written = if !is_download && shows_in_store(home, &directory, &temp_name) {
-        Err(inside_store())
+        Err(inside_store(caller))
     } else {
         // Only now, so that a file of the store is not reported as one that can be replaced.
-        check_existing(&target, overwrite)
+        check_existing(caller, &target, overwrite)
             .and_then(|()| write(&mut file))
             .and_then(|()| file.sync_all().map_err(unwritable))
     };
     // Windows neither renames nor removes an open file.
     drop(file);
-    let placed = written.and_then(|()| place(&temp, &target, overwrite));
+    let placed = written.and_then(|()| place(caller, &temp, &target, overwrite));
     if placed.is_err() {
         remove(&temp, |_| true);
     }
@@ -112,26 +171,26 @@ pub(super) fn write_dest(
 }
 
 /// Refuses a target that exists, unless it is a file to overwrite.
-fn check_existing(target: &Path, overwrite: bool) -> Result<()> {
-    let Ok(metadata) = fs::symlink_metadata(target) else {
-        return Ok(());
+fn check_existing(caller: &Caller, target: &Path, overwrite: bool) -> Result<()> {
+    let metadata = match retry_transient(|| fs::symlink_metadata(target)) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        // A name that cannot be looked up, such as one that is too long, cannot be created either.
+        Err(error) => return Err(failed("write", target, &error).with_hint(CHECK_DEST)),
     };
     // A link counts as a file and is replaced itself, unless it leads to a directory.
     if target.is_dir() || !(metadata.is_file() || metadata.is_symlink()) {
-        return Err(
-            Error::io(format!("`{}` exists and is not a file", target.display()))
-                .with_hint("Choose another `dest`."),
-        );
+        return Err(not_a_file(caller, target));
     }
     if overwrite {
         Ok(())
     } else {
-        Err(file_exists(target))
+        Err(file_exists(caller, target))
     }
 }
 
 /// Gives a finished file its name.
-fn place(temp: &Path, target: &Path, overwrite: bool) -> Result<()> {
+fn place(caller: &Caller, temp: &Path, target: &Path, overwrite: bool) -> Result<()> {
     let unwritable = |error: io::Error| failed("write", target, &error).with_hint(CHECK_DEST);
     if !overwrite {
         // A rename replaces what is there. An empty file that only one caller can create claims
@@ -140,7 +199,7 @@ fn place(temp: &Path, target: &Path, overwrite: bool) -> Result<()> {
         // another program keeps it open for longer than the retries wait.
         // While another caller's rename replaces its claim, Windows denies access to the name.
         retry_transient(|| File::create_new(target)).map_err(|error| match error.kind() {
-            ErrorKind::AlreadyExists => file_exists(target),
+            ErrorKind::AlreadyExists => file_exists(caller, target),
             _ => unwritable(error),
         })?;
     }
@@ -233,18 +292,35 @@ fn shows_in_store(home: &Home, directory: &Path, name: &str) -> bool {
         })
 }
 
-fn inside_store() -> Error {
+/// Whether the canonical path of what exists there is inside the store.
+fn is_in_store(home: &Home, path: &Path) -> bool {
+    let root = home.root().canonicalize();
+    root.is_ok_and(|root| path.canonicalize().is_ok_and(|path| path.starts_with(root)))
+}
+
+fn inside_store(caller: &Caller) -> Error {
     Error::invalid_input(
-        "dest",
-        "`dest` must not be inside the directory of the store",
+        caller.field,
+        format!(
+            "`{}` must not be inside the directory of the store",
+            caller.name
+        ),
     )
     .with_hint("Choose a directory of your project.")
 }
 
-fn absolute<'a>(field: &str, path: &'a str) -> Result<&'a Path> {
-    let absolute = Path::new(path);
-    if absolute.is_absolute() {
-        return Ok(absolute);
+fn no_directory(directory: &Path) -> Error {
+    Error::io(format!("there is no directory `{}`", directory.display())).with_hint(NO_DIRECTORY)
+}
+
+fn not_a_file(caller: &Caller, target: &Path) -> Error {
+    Error::io(format!("`{}` exists and is not a file", target.display()))
+        .with_hint(format!("Choose another `{}`.", caller.name))
+}
+
+fn absolute<'a>(field: &str, path: &'a Path) -> Result<&'a Path> {
+    if path.is_absolute() {
+        return Ok(path);
     }
     Err(
         Error::invalid_input(field, format!("`{field}` must be an absolute path"))
@@ -252,12 +328,15 @@ fn absolute<'a>(field: &str, path: &'a str) -> Result<&'a Path> {
     )
 }
 
-fn file_exists(target: &Path) -> Error {
+fn file_exists(caller: &Caller, target: &Path) -> Error {
     Error::conflict(
         ConflictReason::FileExists,
         format!("the file `{}` exists", target.display()),
     )
-    .with_hint("Choose another `dest`, or send `overwrite: true` to replace the file.")
+    .with_hint(format!(
+        "Choose another `{}`, or {} to replace the file.",
+        caller.name, caller.replace
+    ))
 }
 
 fn failed(action: &str, path: &Path, error: &io::Error) -> Error {
@@ -271,11 +350,145 @@ mod tests {
     #[cfg(windows)]
     use crate::store::before_retry;
 
+    /// A home, and a directory beside it for the files of a caller.
+    fn setup() -> (tempfile::TempDir, Home, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::resolve(Some(dir.path().join("home"))).unwrap();
+        fs::create_dir_all(home.tmp()).unwrap();
+        let folder = dir.path().join("cad");
+        fs::create_dir(&folder).unwrap();
+        (dir, home, folder)
+    }
+
+    #[test]
+    fn the_errors_of_an_operation_name_its_fields() {
+        let (_dir, home, folder) = setup();
+        let old = folder.join("old");
+        fs::write(&old, "old").unwrap();
+        fs::create_dir(folder.join("sub")).unwrap();
+        let missing = folder.join("missing");
+        let export = |dest: &Path, filename: &str| {
+            let dest = dest.to_str().unwrap();
+            let error = write_dest(&home, dest, filename, false, |_| panic!("called")).unwrap_err();
+            (error.message().to_owned(), error.hint().unwrap().to_owned())
+        };
+        for (dest, message, hint) in [
+            (
+                old.clone(),
+                format!("the file `{}` exists", old.display()),
+                "Choose another `dest`, or send `overwrite: true` to replace the file.",
+            ),
+            (
+                folder.clone(),
+                format!(
+                    "`{}` exists and is not a file",
+                    folder.join("sub").display()
+                ),
+                "Choose another `dest`.",
+            ),
+            (
+                home.root().join("x"),
+                "`dest` must not be inside the directory of the store".to_owned(),
+                "Choose a directory of your project.",
+            ),
+            (
+                missing.join("x"),
+                format!("there is no directory `{}`", missing.display()),
+                "Create the directory first, or choose an existing one.",
+            ),
+            (
+                PathBuf::from("x"),
+                "`dest` must be an absolute path".to_owned(),
+                "Send the full path of the file, starting at the root of the disk.",
+            ),
+        ] {
+            assert_eq!(export(&dest, "sub"), (message, hint.to_owned()));
+        }
+        if cfg!(windows) {
+            let (message, hint) = export(&folder.join("ab:c"), "");
+            assert_eq!(
+                message,
+                "the file name in `dest` must not contain `:` or end with a dot or a space"
+            );
+            assert_eq!(hint, "Choose another file name.");
+        }
+    }
+
+    #[test]
+    fn the_errors_of_the_command_line_name_its_options() {
+        let (_dir, home, folder) = setup();
+        let old = folder.join("old");
+        fs::write(&old, "old").unwrap();
+        let export = |path: &Path, force| {
+            let error = write_out(&home, path, force, |_| panic!("called")).unwrap_err();
+            let hint = error.hint().unwrap();
+            for text in [error.message(), hint] {
+                assert!(
+                    !text.contains("dest") && !text.contains("overwrite"),
+                    "{text}"
+                );
+            }
+            (error.code(), hint.to_owned())
+        };
+        assert_eq!(
+            export(&old, false),
+            (
+                ErrorCode::Conflict,
+                "Choose another `--out`, or add --force to replace the file.".to_owned()
+            )
+        );
+        for force in [false, true] {
+            assert_eq!(
+                export(&folder, force),
+                (ErrorCode::Io, "Choose another `--out`.".to_owned())
+            );
+            assert_eq!(export(home.root(), force).0, ErrorCode::InvalidInput);
+            // A name that is too long is noticed before `write` runs.
+            assert_eq!(
+                export(&folder.join("x".repeat(300)), force).0,
+                ErrorCode::Io
+            );
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn only_an_operation_writes_a_download_into_the_store() {
+        let (_dir, home, _) = setup();
+        let download = home.tmp().join("upload-1");
+        let error = write_out(&home, &download, true, |_| Ok(())).unwrap_err();
+        assert_eq!(error.details()["field"], "out");
+        assert!(!download.exists());
+        write_dest(&home, download.to_str().unwrap(), "", false, |_| Ok(())).unwrap();
+        assert!(download.exists());
+    }
+
+    #[test]
+    fn a_failure_halfway_keeps_the_old_file() {
+        use std::io::Write;
+
+        fn fail(file: &mut File) -> Result<()> {
+            file.write_all(b"half").unwrap();
+            Err(Error::io("unplugged"))
+        }
+        let (_dir, home, folder) = setup();
+        let (old, new) = (folder.join("old"), folder.join("new"));
+        fs::write(&old, "old").unwrap();
+        for path in [&old, &new] {
+            let error = write_out(&home, path, true, fail).unwrap_err();
+            assert_eq!(error.message(), "unplugged");
+            let error = write_dest(&home, path.to_str().unwrap(), "", true, fail).unwrap_err();
+            assert_eq!(error.message(), "unplugged");
+        }
+        assert_eq!(fs::read(&old).unwrap(), b"old");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
+
     #[test]
     fn a_failed_rename_gives_the_name_back() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("a.step");
-        let error = place(&dir.path().join("missing"), &target, false).unwrap_err();
+        let error = place(&OPERATION, &dir.path().join("missing"), &target, false).unwrap_err();
         assert_eq!(error.code(), ErrorCode::Io);
         assert!(!target.exists());
     }
@@ -350,7 +563,11 @@ mod tests {
         drop(deleted);
         let error = File::create_new(&target).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::PermissionDenied);
-        before_retry::call(move || drop(open), || place(&temp, &target, false)).unwrap();
+        before_retry::call(
+            move || drop(open),
+            || place(&OPERATION, &temp, &target, false),
+        )
+        .unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new");
     }
 
@@ -365,7 +582,11 @@ mod tests {
                 fs::write(&target, "old").unwrap();
             }
             let open = open_without_delete(&dir.path().join(held));
-            before_retry::call(move || drop(open), || place(&temp, &target, overwrite)).unwrap();
+            before_retry::call(
+                move || drop(open),
+                || place(&OPERATION, &temp, &target, overwrite),
+            )
+            .unwrap();
             assert_eq!(fs::read(&target).unwrap(), b"new");
             assert!(!temp.exists());
         }
@@ -431,7 +652,8 @@ mod tests {
         let temp = dir.path().join("temp");
         fs::write(&temp, "new").unwrap();
         let _open = open_without_delete(&temp);
-        let error = before_retry::call(|| (), || place(&temp, &target, false)).unwrap_err();
+        let error =
+            before_retry::call(|| (), || place(&OPERATION, &temp, &target, false)).unwrap_err();
         assert_eq!(error.code(), ErrorCode::Io);
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
     }
@@ -447,7 +669,7 @@ mod tests {
         let claim = target.clone();
         let error = before_retry::call(
             move || fs::write(claim, "theirs").unwrap(),
-            || place(&temp, &target, false),
+            || place(&OPERATION, &temp, &target, false),
         )
         .unwrap_err();
         assert_eq!(error.code(), ErrorCode::Io);
