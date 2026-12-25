@@ -2,7 +2,7 @@
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{FromRequest, Json, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Json, Request, State};
 use axum::http::header::{CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -12,17 +12,21 @@ use buhin_core::{Buhin, Error, ErrorCode, Result, validate};
 
 use serde_json::{Value, json};
 
-use crate::app::{App, MAX_BODY};
+use crate::app::{App, blocking};
 use crate::guard::only;
 
 const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
 const ACTOR: HeaderName = HeaderName::from_static("x-buhin-actor");
+/// The largest body of a call. It is held in memory before it is parsed.
+const MAX_CALL: usize = 1024 * 1024;
+
 const MEDIA_TYPE: HeaderValue = HeaderValue::from_static("application/json; charset=utf-8");
 
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/ops", get(list))
         .route("/api/v1/ops/{op}", post(call))
+        .layer(DefaultBodyLimit::max(MAX_CALL))
 }
 
 /// Whether an address belongs to the API, whose errors are JSON.
@@ -97,10 +101,7 @@ async fn call(State(app): State<App>, request: Request) -> Response {
 
 /// Runs `work` where it may block and answers with its outcome.
 async fn answer(work: impl FnOnce() -> Result<Value> + Send + 'static) -> Response {
-    let result = tokio::task::spawn_blocking(work)
-        .await
-        .unwrap_or_else(|_| Err(Error::internal("the call stopped because of a bug")));
-    match result {
+    match blocking(work).await {
         Ok(output) => respond(StatusCode::OK, output),
         Err(error) => failure(&error),
     }
@@ -134,7 +135,7 @@ fn meta(headers: &HeaderMap) -> Result<CallMeta> {
 
 fn unreadable(status: StatusCode) -> Response {
     let message = if status == StatusCode::PAYLOAD_TOO_LARGE {
-        format!("the body is larger than {} MiB", MAX_BODY / (1024 * 1024))
+        format!("the body is larger than {} MiB", MAX_CALL / (1024 * 1024))
     } else {
         "the body could not be read".to_owned()
     };
@@ -236,7 +237,7 @@ mod tests {
             let (status, error) = send("bug").await;
             assert_eq!(status, 500);
             assert_eq!(error["code"], "internal");
-            assert_eq!(error["message"], "the call stopped because of a bug");
+            assert_eq!(error["message"], "the request stopped because of a bug");
             let (status, info) = send("store_info").await;
             assert_eq!(status, 200);
             assert_eq!(info["counts"]["parts"], 0);

@@ -369,6 +369,9 @@ fn an_offer_cannot_become_another_one() {
     assert_eq!(page.form(FORM).get("sku"), "C1");
 
     assert_eq!(page.texts(".alert a"), ["Example Parts, C1"]);
+    let says = "this part already has an offer for this listing. Open Example Parts, C1.";
+    assert_eq!(page.texts(".alert li"), [says]);
+    assert!(!page.texts("body").concat().contains(&first));
     let url = ("url", "https://example.com/1");
     offers.add(json!({"url": url.1}));
     let form = offers.edit_form(&second, &[("sku", ""), url]);
@@ -660,7 +663,7 @@ fn the_offers_of_an_archived_part_are_only_shown() {
         [
             "Example Parts",
             "C1",
-            "https://example.com/1",
+            "Example Parts on example.com",
             "USD",
             "10\u{a0}pcs",
             "1\u{a0}pcs",
@@ -669,6 +672,8 @@ fn the_offers_of_an_archived_part_are_only_shown() {
             "2026-12-24"
         ]
     );
+    let link = "dd a[href='https://example.com/1']";
+    assert_eq!(page.attribute(link, "rel"), "noopener noreferrer");
     let new = offers.url("/offers/new");
     for (path, answer) in [
         (&new, site.get(&new)),
@@ -686,6 +691,48 @@ fn the_offers_of_an_archived_part_are_only_shown() {
     }
     assert_eq!(offers.stored().as_array().unwrap().len(), 1);
     site.assert_consistent();
+}
+
+#[test]
+fn the_quantities_of_an_archived_offer_have_the_unit_of_the_part() {
+    let site = Site::new();
+    let part = site.add_part(json!({"stock_unit": "m"}));
+    let prices = json!([{"min_qty": 20, "pack_price": "0.21"}]);
+    let more = json!({"pack_qty": 10, "moq": 5, "prices": prices});
+    let offer = site.add_offer(&part, more);
+    site.output("part_archive", &json!({"part_id": part}));
+    let path = format!("/parts/{part}/offers/{offer}");
+    let page = Page {
+        archived: true,
+        ..Page::new(&path, "")
+    };
+    let page = site.get(&path).assert_page_with(200, page);
+    assert_eq!(
+        page.texts("dd"),
+        [
+            "Example Parts",
+            "USD",
+            "10\u{a0}m",
+            "5\u{a0}m",
+            "20\u{a0}m: 0.21\u{a0}USD"
+        ]
+    );
+    site.assert_consistent();
+}
+
+#[test]
+fn an_offer_that_is_removed_meanwhile_is_not_added_again() {
+    let offers = Offers::new();
+    let offer = offers.add(json!({}));
+    let form = offers.edit_form(&offer, &[("notes", "late")]);
+    let removed = offers
+        .site
+        .output("offer_remove", &json!({"offer_id": offer}));
+    assert_eq!(removed["outcome"], "removed");
+    let page = offers.site.submit(&form).assert_page(404, &form.action);
+    assert_eq!(page.texts("h1"), ["Offer not found"]);
+    assert_eq!(offers.stored(), Value::Null);
+    offers.site.assert_consistent();
 }
 
 #[test]
@@ -707,7 +754,9 @@ fn recorded_text_is_escaped() {
         "url",
         "currency",
         "pack_qty",
+        "moq",
         "prices",
+        "notes",
         "checked_at",
     ];
     let bad: Vec<_> = names.into_iter().map(|name| (name, HOSTILE)).collect();

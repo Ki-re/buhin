@@ -2,7 +2,7 @@
 
 use axum::extract::{Request, State};
 use axum::http::header::{
-    AUTHORIZATION, CONTENT_SECURITY_POLICY, COOKIE, HOST, ORIGIN, REFERRER_POLICY,
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, COOKIE, HOST, ORIGIN, REFERRER_POLICY,
     X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
@@ -23,15 +23,22 @@ const POLICY: HeaderValue = HeaderValue::from_static(
 
 /// Refuses a request that breaks rules 1, 2 or 6, and adds the headers of rule 5 to every answer.
 pub(crate) async fn guard(State(app): State<App>, request: Request, next: Next) -> Response {
+    let is_asset = assets::is_asset(request.uri().path());
     let mut response = match refusal(&app, &request) {
         Some(refusal) => refusal,
         None => next.run(request).await,
     };
+    let has_asset =
+        is_asset && [StatusCode::OK, StatusCode::NOT_MODIFIED].contains(&response.status());
     let headers = response.headers_mut();
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(REFERRER_POLICY, HeaderValue::from_static("same-origin"));
     // A download has a stricter one.
     headers.entry(CONTENT_SECURITY_POLICY).or_insert(POLICY);
+    // No route decides this for itself: the inventory is private, and an old page is wrong.
+    if !has_asset {
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     response
 }
 

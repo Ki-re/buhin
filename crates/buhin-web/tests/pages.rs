@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::Router;
 use axum::http::{Method, StatusCode};
@@ -43,9 +43,15 @@ fn the_login_page_follows_the_design() {
     assert_eq!(page.texts("button"), ["Log in"]);
     let csrf = page.hidden("csrf");
 
-    let before = Instant::now();
-    let wrong = site.post("/login", &[("csrf", &csrf), ("token", &TOKEN[1..])]);
-    assert!(before.elapsed() >= Duration::from_secs(1));
+    let wrong = site.form_request("/login", &[("csrf", &csrf), ("token", &TOKEN[1..])]);
+    let (wrong, time) = site.runtime.block_on(async {
+        // The clock runs ahead whenever nothing else is left to do.
+        tokio::time::pause();
+        let before = tokio::time::Instant::now();
+        let wrong = answer(site.router.clone(), wrong).await;
+        (wrong, before.elapsed())
+    });
+    assert_eq!(time.as_secs(), 1);
     assert_eq!(wrong.status, 401);
     assert_login_ok(&wrong, "/login");
     let text = "this token is not valid. Copy it again from the output of buhin serve.";
@@ -96,11 +102,14 @@ fn guessing_a_token_keeps_nobody_waiting() {
     let wrong = site.form_request("/login", &[("csrf", &csrf), ("token", "x")]);
     let page = site.request(Method::GET, "/login");
     site.runtime.block_on(async {
+        tokio::time::pause();
+        let before = tokio::time::Instant::now();
         let guess = tokio::spawn(answer(site.router.clone(), wrong));
         tokio::task::yield_now().await;
         let page = answer(site.router.clone(), page).await;
         assert_eq!(page.status, 200);
         assert!(!guess.is_finished());
+        assert_eq!(before.elapsed(), Duration::ZERO);
         assert_eq!(guess.await.unwrap().status, 401);
     });
 }
@@ -239,7 +248,6 @@ fn every_error_page_follows_the_design() {
 #[test]
 fn any_other_error_shows_its_message() {
     for (error, status) in [
-        (Error::io(HOSTILE), 500),
         (Error::internal(HOSTILE), 500),
         (Error::store(StoreReason::Corrupt, HOSTILE), 500),
         (Error::conflict(ConflictReason::FileExists, HOSTILE), 500),
@@ -275,6 +283,30 @@ fn any_other_error_shows_its_message() {
     }
 }
 
+/// The message of an `io` error names a path of this machine, which a browser never gets.
+#[test]
+fn a_file_error_shows_no_path() {
+    let says = "a file could not be read or written. Check the disk of the computer that runs \
+                Buhin, then try again.";
+    let site = failing(PART, &Error::io("cannot read `/secret/a.png`"));
+    let fields = [("csrf", ""), ("idempotency_key", "k")];
+    for (answer, title, button) in [
+        (
+            site.get(PART),
+            "The page could not be loaded",
+            ("Open dashboard", "/"),
+        ),
+        (
+            site.post(PART, &fields),
+            "Nothing was saved",
+            ("Open part", PART),
+        ),
+    ] {
+        assert_error_page(&answer, PART, 500, title, says, button);
+        assert!(!answer.text().contains("secret"));
+    }
+}
+
 #[test]
 fn a_failure_that_no_page_explains_is_refused() {
     let refuse =
@@ -292,8 +324,14 @@ fn a_failure_that_no_page_explains_is_refused() {
 fn a_panic_is_an_error_page() {
     let site = Site::with(Router::new().route("/parts", get(|_| panic!("a bug"))));
     let answer = site.get("/parts");
-    assert_eq!(answer.status, 500);
-    assert_page_ok(&Page::new("/parts", answer.text()));
+    assert_error_page(
+        &answer,
+        "/parts",
+        500,
+        "The page could not be loaded",
+        "the request stopped because of a bug.",
+        ("Open dashboard", "/"),
+    );
 }
 
 #[test]
@@ -348,8 +386,8 @@ fn a_form_is_read_up_to_the_limit() {
         let notes = "x".repeat(length);
         site.post("/parts", &[("idempotency_key", "k"), ("notes", &notes)])
     };
-    let answer = send(1024 * 1024);
-    assert_eq!(answer.texts("p"), ["1048576"]);
+    let answer = send(2 * 1024 * 1024);
+    assert_eq!(answer.texts("p"), ["2097152"]);
     let too_large = send(3 * 1024 * 1024);
     assert_eq!(too_large.status, 413);
     assert_eq!(too_large.texts("h1"), ["Request refused"]);
@@ -358,7 +396,16 @@ fn a_form_is_read_up_to_the_limit() {
         fields.resize(1 + more, ("a", ""));
         assert_eq!(site.post("/parts", &fields).status, status, "{more}");
     }
-    let mut json = site.form_request("/parts", &[]);
-    support::http::set(&mut json, "content-type", "application/json");
-    assert_eq!(site.send(json).status, 415);
+    let status = |media_type: &str, body: &'static [u8]| {
+        let mut request = site.form_request("/parts", &[]);
+        support::http::set(&mut request, "content-type", media_type);
+        *request.body_mut() = body.into();
+        site.send(request).status
+    };
+    assert_eq!(status("application/json", b"{}"), 415);
+    assert_eq!(status("", b"idempotency_key=k"), 415);
+    let form = "application/x-www-form-urlencoded";
+    assert_eq!(status(form, b"idempotency_key=k&notes=%C3%B1"), 200);
+    // What is no UTF-8 is replaced, and nothing stops.
+    assert_eq!(status(form, b"idempotency_key=k&notes=%ff"), 200);
 }

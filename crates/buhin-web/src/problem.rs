@@ -8,6 +8,7 @@ use axum::response::Response;
 use buhin_core::id::PartId;
 use buhin_core::{Error, ErrorCode, normalize};
 use maud::Html;
+use serde_json::Value;
 
 use crate::format::{quantity, supplier_text};
 use crate::page::{Failure, PageRequest, html};
@@ -25,6 +26,14 @@ const FILE_AGAIN: &str = " Choose the file again.";
 
 /// The error of a select whose entered value can no longer be chosen (DESIGN section 3.8).
 pub(crate) const GONE: &str = "this choice is no longer available. Choose again.";
+
+/// The title of a form with an old CSRF token.
+pub(crate) const OLD_FORM: &str =
+    "this form was open for too long and nothing was saved. Submit it again.";
+
+/// Stands for every `io` error. Its message can have a path of the machine that runs the server.
+const IO: &str = "a file could not be read or written. Check the disk of the computer that runs \
+                  Buhin, then try again.";
 
 /// The address of a request.
 #[derive(Debug, Clone, Copy)]
@@ -79,13 +88,12 @@ impl At<'_> {
 
 /// The page for an address that has none.
 pub(crate) fn no_page(status: StatusCode) -> Response {
-    let dashboard = link_button("Open dashboard", "/", Variant::Secondary);
     error_shell(
         status,
         None,
         "Page not found",
         "there is no page at this address.",
-        actions(&[dashboard]),
+        dashboard(),
     )
 }
 
@@ -117,33 +125,33 @@ pub(crate) fn error_page(failure: &Failure, at: At<'_>) -> Response {
             None => return refused(StatusCode::UNPROCESSABLE_ENTITY),
         },
     };
-    let kind = error.details().get("kind").and_then(|kind| kind.as_str());
-    let missing = (error.code() == ErrorCode::NotFound)
-        .then_some(kind)
-        .flatten();
+    let missing = match error.code() {
+        ErrorCode::NotFound => detail(error, "kind"),
+        _ => "",
+    };
     let list = |text, href| Some((text, href));
     let (title, message, button) = match missing {
-        Some("part") => (
+        "part" => (
             "Part not found",
             "there is no part at this address.",
             list("Show parts", "/parts"),
         ),
-        Some("project") => (
+        "project" => (
             "Project not found",
             "there is no project at this address. Its slug may have changed.",
             list("Show projects", "/projects"),
         ),
-        Some("offer") => (
+        "offer" => (
             "Offer not found",
             "this part has no such offer. It may have been removed.",
             None,
         ),
-        Some("attachment") => (
+        "attachment" => (
             "File not found",
             "this part has no such file. It may have been removed.",
             None,
         ),
-        Some("bom_line") => (
+        "bom_line" => (
             "BOM line not found",
             "this BOM has no such line. It may have been removed.",
             None,
@@ -155,7 +163,10 @@ pub(crate) fn error_page(failure: &Failure, at: At<'_>) -> Response {
             };
             let record = at.record().filter(|_| at.write);
             let button = record.map_or_else(dashboard, |record| record_button(&record));
-            let message = full_sentence(error.message());
+            let message = match error.code() {
+                ErrorCode::Io => IO.to_owned(),
+                _ => full_sentence(error.message()),
+            };
             return error_shell(page_status(error), at.entry(), title, &message, button);
         }
     };
@@ -203,7 +214,9 @@ fn page_status(error: &Error) -> StatusCode {
     match error.code() {
         ErrorCode::InvalidInput | ErrorCode::PackageInvalid => StatusCode::UNPROCESSABLE_ENTITY,
         ErrorCode::NotFound => StatusCode::NOT_FOUND,
-        ErrorCode::Conflict if reason(error) == "file_exists" => StatusCode::INTERNAL_SERVER_ERROR,
+        ErrorCode::Conflict if detail(error, "reason") == "file_exists" => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
         ErrorCode::Conflict
         | ErrorCode::PossibleDuplicate
         | ErrorCode::RevisionConflict
@@ -220,11 +233,15 @@ fn page_status(error: &Error) -> StatusCode {
     }
 }
 
-fn reason(error: &Error) -> &str {
-    let reason = error.details().get("reason");
-    reason
-        .and_then(|reason| reason.as_str())
-        .unwrap_or_default()
+/// A text in the details of an error. Empty when there is none.
+fn detail<'a>(error: &'a Error, key: &str) -> &'a str {
+    let detail = error.details().get(key);
+    detail.and_then(Value::as_str).unwrap_or_default()
+}
+
+/// A text of a record in the details of an error.
+fn text<'a>(record: &'a Value, key: &str) -> Option<&'a str> {
+    record.get(key).and_then(Value::as_str)
 }
 
 /// A control of a form, as far as an error can concern it.
@@ -360,8 +377,7 @@ pub fn answer(request: &PageRequest, failure: &Failure, form: &FormPlace<'_>) ->
 fn explain(at: At<'_>, failure: &Failure, form: &FormPlace<'_>) -> Answer {
     let error = match failure {
         Failure::Csrf => {
-            let title = "this form was open for too long and nothing was saved. Submit it again.";
-            return form.summary(StatusCode::FORBIDDEN, title, Vec::new());
+            return form.summary(StatusCode::FORBIDDEN, OLD_FORM, Vec::new());
         }
         Failure::TooLarge(limit) => {
             let limit = limit / (1024 * 1024);
@@ -383,7 +399,7 @@ fn explain(at: At<'_>, failure: &Failure, form: &FormPlace<'_>) -> Answer {
     match error.code() {
         ErrorCode::InvalidInput => form.invalid(std::slice::from_ref(error)),
         ErrorCode::PossibleDuplicate => form.duplicates(status, error),
-        ErrorCode::Conflict => match reason(error) {
+        ErrorCode::Conflict => match detail(error, "reason") {
             "unique_key" => form.taken(at, status, error).unwrap_or_else(plain),
             "archived" => form.archived(at, status).unwrap_or_else(plain),
             "return_exceeds_use" => {
@@ -395,11 +411,9 @@ fn explain(at: At<'_>, failure: &Failure, form: &FormPlace<'_>) -> Answer {
         ErrorCode::RevisionConflict => form.changed(status),
         ErrorCode::IdempotencyConflict => form.already_saved(at, status),
         ErrorCode::InsufficientStock => form.shortages(status, error),
-        ErrorCode::NotFound => {
-            let kind = error.details().get("kind").and_then(|kind| kind.as_str());
-            form.unavailable(StatusCode::UNPROCESSABLE_ENTITY, kind)
-                .unwrap_or_else(page)
-        }
+        ErrorCode::NotFound => form
+            .unavailable(StatusCode::UNPROCESSABLE_ENTITY, detail(error, "kind"))
+            .unwrap_or_else(page),
         ErrorCode::PackageInvalid => {
             match form.controls.iter().position(|control| control.is_file) {
                 Some(file) => {
@@ -442,8 +456,9 @@ impl FormPlace<'_> {
         mut errors: Vec<(Option<usize>, String)>,
     ) -> Problem {
         for (at, control) in self.controls.iter().enumerate() {
-            let has_error = errors.iter().any(|(other, _)| *other == Some(at));
-            if self.gone.contains(&control.name) && !has_error {
+            if self.gone.contains(&control.name) {
+                // The select no longer shows the value that another error is about.
+                errors.retain(|(other, _)| *other != Some(at));
                 errors.push((Some(at), GONE.to_owned()));
             }
         }
@@ -489,8 +504,7 @@ impl FormPlace<'_> {
     /// 3.7, "From an error to its control").
     fn locate(&self, error: &Error) -> (Option<usize>, String) {
         let text = full_sentence(error.message());
-        let input = error.details().get("field");
-        let input = input.and_then(|input| input.as_str()).unwrap_or_default();
+        let input = detail(error, "field");
         let field = ["patch.", "lines[0]."]
             .iter()
             .find_map(|start| input.strip_prefix(start))
@@ -537,9 +551,9 @@ impl FormPlace<'_> {
     }
 
     /// An error at the select that offers this kind of record.
-    fn unavailable(&self, status: StatusCode, kind: Option<&str>) -> Option<Answer> {
+    fn unavailable(&self, status: StatusCode, kind: &str) -> Option<Answer> {
         let mut controls = self.controls.iter();
-        let select = controls.position(|control| kind.is_some() && control.selects == kind)?;
+        let select = controls.position(|control| control.selects == Some(kind))?;
         Some(self.at_controls(status, vec![(select, GONE.to_owned())]))
     }
 
@@ -548,11 +562,13 @@ impl FormPlace<'_> {
         let candidates = candidates.and_then(|candidates| candidates.as_array());
         let mut items = Vec::new();
         for part in candidates.into_iter().flatten() {
-            let text = |key: &str| part.get(key).and_then(|value| value.as_str());
             let on_hand = part.get("on_hand").and_then(|value| value.as_i64());
-            if let (Some(id), Some(name), Some(unit), Some(on_hand)) =
-                (text("id"), text("name"), text("stock_unit"), on_hand)
-            {
+            if let (Some(id), Some(name), Some(unit), Some(on_hand)) = (
+                text(part, "id"),
+                text(part, "name"),
+                text(part, "stock_unit"),
+                on_hand,
+            ) {
                 let part = link(&format!("/parts/{id}"), recorded_text::line(name));
                 items.push(join(&[&part, &", ", &quantity(on_hand, unit)]));
             }
@@ -578,16 +594,18 @@ impl FormPlace<'_> {
             return Some(self.at_controls(status, vec![(file, text.to_owned())]));
         }
         let existing = error.details().get("existing")?;
-        let text = |key: &str| existing.get(key).and_then(|value| value.as_str());
+        let text = |key| text(existing, key);
+        let mut message = full_sentence(error.message());
         let (href, name) = if let Some(slug) = text("slug") {
             (format!("/projects/{slug}"), text("name")?.to_owned())
         } else if let Some(supplier) = text("supplier") {
+            // That of the operation has the id of the offer, which the user has never seen.
+            message = "this part already has an offer for this listing.".to_owned();
             let href = format!("{}/offers/{}", at.record()?.href, text("id")?);
             (href, supplier_text(supplier, text("sku"), text("url")))
         } else {
             (format!("/parts/{}", text("id")?), text("name")?.to_owned())
         };
-        let message = full_sentence(error.message());
         let existing = link(&href, recorded_text::line(&name));
         let items = vec![join(&[&message, &" Open ", &existing, &"."])];
         Some(self.summary(status, &self.title(), items))
@@ -605,7 +623,7 @@ impl FormPlace<'_> {
         if at.is_project() {
             return None;
         }
-        self.unavailable(status, Some("project"))
+        self.unavailable(status, "project")
     }
 
     fn changed(&self, status: StatusCode) -> Answer {
@@ -644,7 +662,7 @@ impl FormPlace<'_> {
         let shortages = shortages.and_then(|shortages| shortages.as_array());
         let mut items = Vec::new();
         for shortage in shortages.into_iter().flatten() {
-            let text = |key: &str| shortage.get(key).and_then(|value| value.as_str());
+            let text = |key| text(shortage, key);
             let number = |key: &str| shortage.get(key).and_then(|value| value.as_i64());
             let part = text("name").zip(text("stock_unit")).or_else(|| {
                 let mut parts = self.parts.iter();

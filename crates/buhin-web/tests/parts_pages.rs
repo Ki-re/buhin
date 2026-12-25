@@ -117,11 +117,28 @@ fn the_page_shows_everything_that_is_known() {
     let holes = "Mounting holes (x, y, diameter)";
     for (term, value) in [
         (format!("Allocated to {slug}"), "5\u{a0}pcs"),
+        ("Category".to_owned(), "resistor"),
         (holes.to_owned(), "1, 2.5, 3\u{a0}mm"),
     ] {
         assert!(terms.contains(&(term, value.to_owned())), "{terms:?}");
     }
     assert_eq!(page.texts("caption"), ["Stock movements, newest first"]);
+    assert_eq!(
+        page.texts("thead th"),
+        [
+            "When",
+            "Change",
+            "Reason",
+            "On hand after",
+            "Project",
+            "By",
+            "Note"
+        ]
+    );
+    let newest = site.output("stock_log", &json!({"limit": 1}))["items"][0].take();
+    let day = &newest["created_at"].as_str().unwrap()[..10];
+    let when = page.texts("tbody tr:first-child th").concat();
+    assert!(when.starts_with(day), "{when}");
     assert_eq!(page.texts(".button-primary"), ["Record change"]);
     for (end, text) in [("edit", "Edit part"), ("archive", "Archive part")] {
         let link = format!(".page-header a[href='{url}/{end}']");
@@ -184,6 +201,7 @@ fn the_forms_say_what_they_need() {
         "Currency",
     ];
     assert_eq!(page.texts("#stock-form label"), labels);
+    assert_eq!(page.texts("#stock-form summary"), ["Purchase details"]);
     assert_eq!(
         page.texts("#stock-form .field-hint"),
         [
@@ -257,6 +275,21 @@ fn offers_have_a_row_for_each_price() {
             "Stock movements, newest first"
         ]
     );
+    assert_eq!(
+        page.texts("thead th")[..7],
+        [
+            "Supplier",
+            "From quantity",
+            "Pack price",
+            "Unit price (calculated)",
+            "SKU",
+            "Checked",
+            "Actions"
+        ]
+    );
+    // C1 has two rows. An offer without a price has empty cells.
+    let without = page.texts("tbody tr:nth-child(3) td");
+    assert_eq!(without[..5], ["", "", "", "C2", ""]);
     let last = page.texts("tr:last-child th");
     assert!(last.iter().any(|text| text.contains("Retired")), "{last:?}");
     assert_eq!(page.attribute("a[rel]", "href"), "https://example.com/1");
@@ -666,7 +699,7 @@ fn a_value_that_cannot_be_read_is_an_error_at_its_field() {
         (
             &[("offer_id", "x")],
             "offer_id",
-            "this value is not one of the options. Choose one of them.",
+            "this choice is no longer available. Choose again.",
         ),
     ] {
         let page = stock.refused(422, &[&purchase[..], more].concat());
@@ -685,6 +718,10 @@ fn the_stock_that_is_not_there_is_an_error_at_the_quantity() {
     let stock = Stock::new();
     let slug = stock.slug.as_str();
     let page = stock.refused(409, &[("change", "lost"), ("quantity", "101")]);
+    assert_eq!(
+        page.texts(".alert-title"),
+        ["Error: the stock was not changed."]
+    );
     let text = "Error: the stock on hand is 100\u{a0}pcs. Enter a smaller quantity.";
     assert_eq!(
         page.errors(),

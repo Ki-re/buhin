@@ -13,6 +13,7 @@ use buhin_web::page::{Notice, get, html, post, redirect};
 use buhin_web::problem::{FormPlace, answer};
 use maud::html as markup;
 use serde_json::json;
+use support::forms::UNKNOWN;
 use support::http::{Answer, HOST, PUBLIC_HOST, Reach, Site, TOKEN, set};
 
 const LIST: &str = "/api/v1/ops";
@@ -204,7 +205,7 @@ fn stock_pages() -> Router<buhin_web::App> {
 
 /// The site, the address of a part with 5 pieces, and the CSRF token of the pages.
 fn stock_site() -> (Site, String, String) {
-    let site = Site::with(stock_pages().merge(Router::new()));
+    let site = Site::with(stock_pages());
     let part = site_part(&site);
     let page = format!("/parts/{part}");
     let csrf = site.get(&page).hidden("csrf");
@@ -468,10 +469,123 @@ fn every_answer_has_the_headers() {
         assert_eq!(answer.header("content-security-policy"), policy);
         assert_eq!(answer.header("x-content-type-options"), "nosniff");
         assert_eq!(answer.header("referrer-policy"), "same-origin");
+        // The tag of a static file saves sending it again.
+        let caching = match answer.header("etag") {
+            "" => "no-store",
+            _ => "no-cache",
+        };
+        assert_eq!(answer.header("cache-control"), caching);
         let cors = |name: &&axum::http::HeaderName| name.as_str().starts_with("access-control");
         assert_eq!(answer.headers.keys().find(cors), None);
     }
     stock.assert_consistent();
+}
+
+/// The addresses of all routes. The router tells them only through `Debug`.
+fn routes(router: &Router) -> Vec<String> {
+    let text = format!("{router:?}");
+    let quoted = text.split('"').skip(1).step_by(2);
+    let mut paths: Vec<_> = quoted
+        // The one with a star is the address of every other request.
+        .filter(|text| text.starts_with('/') && !text.contains("{*"))
+        .map(str::to_owned)
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+#[test]
+fn no_answer_of_any_route_is_stored() {
+    let site = Site::new();
+    let part = site.add_part(json!({}));
+    let offer = site.add_offer(&part, json!({}));
+    let slug = site.add_project("Lamp");
+    let line = json!({ "project": slug, "lines": [{ "part_id": part, "quantity": 1 }] });
+    site.output("bom_set_lines", &line);
+    let form = site.page(&format!("/parts/{part}")).form("#file-form");
+    let added = site.submit_file(&form, "a.txt", b"a");
+    assert_eq!(added.status, 303);
+    assert_eq!(added.header("cache-control"), "no-store");
+    let file = site.stored(&part)["attachments"][0]["id"].take();
+    let file = file.as_str().unwrap();
+
+    let paths = routes(&site.router);
+    for known in ["/", "/login", "/parts/{id}", "/api/v1/ops/{op}"] {
+        assert!(paths.iter().any(|path| path == known), "{known}: {paths:?}");
+    }
+    for path in &paths {
+        let of_known = path
+            .replace("{id}", &part)
+            .replace("{part_id}", &part)
+            .replace("{offer_id}", &offer)
+            .replace("{attachment_id}", file)
+            .replace("{slug}", &slug)
+            .replace("{op}", "store_info");
+        assert!(!of_known.contains('{'), "name a record for {path}");
+        let of_unknown: Vec<_> = path
+            .split('/')
+            .map(|segment| match segment.starts_with('{') {
+                true => UNKNOWN,
+                false => segment,
+            })
+            .collect();
+        let of_unknown = of_unknown.join("/");
+
+        let query = match path.ends_with("/export") {
+            true => "?format=csv",
+            false => "",
+        };
+        let page = site.get(&format!("{of_known}{query}"));
+        let is_static = path.starts_with("/static/");
+        let is_right = match path.as_str() {
+            // This site needs no login.
+            "/login" => page.status == 404,
+            _ => page.status.is_success() || page.status == 405,
+        };
+        assert!(is_right, "{path}: {}", page.status);
+        let caching = if is_static { "no-cache" } else { "no-store" };
+        assert_eq!(page.header("cache-control"), caching, "{path}");
+
+        let foreign = with(
+            site.request(Method::GET, &of_known),
+            &[("host", "evil.example")],
+        );
+        let foreign = site.send(foreign);
+        assert_eq!(foreign.status, 403, "{path}");
+        let mut others = vec![foreign, site.post(&of_known, &[])];
+        if of_unknown != *path {
+            let missing = site.get(&of_unknown);
+            assert!([404, 405].contains(&missing.status.as_u16()), "{path}");
+            others.extend([missing, site.post(&of_unknown, &[])]);
+        }
+        for answer in others {
+            let status = answer.status;
+            assert_eq!(
+                answer.header("cache-control"),
+                "no-store",
+                "{path}: {status}"
+            );
+        }
+    }
+    let called = site.call("store_info", &json!({}));
+    assert_eq!(called.status, 200);
+    assert_eq!(called.header("cache-control"), "no-store");
+    site.assert_consistent();
+}
+
+#[test]
+fn a_route_cannot_let_its_answer_be_stored() {
+    let page = |_: &buhin_web::page::PageRequest| {
+        let mut page = html(StatusCode::OK, markup! { "private" });
+        let public = HeaderValue::from_static("public, max-age=60");
+        page.headers_mut().insert("cache-control", public);
+        Ok(page)
+    };
+    let site = Site::with(Router::new().route("/parts", get(page)));
+    let answer = site.get("/parts");
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.header("cache-control"), "no-store");
 }
 
 #[test]

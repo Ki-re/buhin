@@ -850,7 +850,7 @@ options are in the order of the operation, after the first option:
 | Project in "Change stock" (section 4.3) | Name and, in brackets, the slug: `Desk lamp (lamp)` | The slug | Active projects | 500 |
 | Project in the filter of the stock movements and in the export (sections 4.5 and 4.9) | The same; an archived project: `Desk lamp (lamp, archived)` | The slug | All projects | 500 |
 | Offer in "Change stock" and in the BOM line form (sections 4.3 and 4.7) | The offer text below | The id of the offer | The part's offers that are not retired, also those without a price. In the BOM line form also the retired offer that the line is pinned to, as the last option | None: `part_get` returns all offers |
-| Part in the form that adds a BOM line (section 4.7) | Name and, in brackets, what the part has of manufacturer, MPN, package, stock and location: `10k 0805 1% resistor (Yageo, RC0805FR-0710KL, 0805, 250 pcs, Drawer A3)` | The id of the part | The matches of the search without the parts that have a line | 50 |
+| Part in the form that adds a BOM line (section 4.7) | Name and, in brackets, what the part has of manufacturer, MPN, package, stock and location: `10k 0805 1% resistor (Yageo, RC0805FR-0710KL, 0805, 250 pcs, Drawer A3)` | The id of the part | The matches of the search that are not archived, without the parts that have a line | 50 |
 | Supplier in the filter of the parts list (section 4.2) | Name | The name | All suppliers | 500 |
 
 - **Offer text.** The supplier, a comma and the SKU: `Example Parts, C17414`. An
@@ -869,7 +869,8 @@ options are in the order of the operation, after the first option:
   the record does not exist or cannot be chosen here (an archived project in "Change
   stock", a retired offer other than the pinned one), the select shows its first
   option and has the error "Error: this choice is no longer available. Choose again."
-  Section 5.3 gives the status.
+  Section 5.3 gives the status. A part that was archived while the form was open stays
+  the chosen option of the form that comes back.
 - An option holds text only, so `dir="auto"` is on the `<option>` itself.
 
 ```html
@@ -1454,7 +1455,8 @@ the record itself:
 - **Review of agents' work:** the "By" column shows the actor of each movement, so
   initial stock, purchases and uses that agents recorded are visible here. No
   operation lists recently added parts, so the dashboard does not claim to.
-- **Empty:** without parts, the stats and panels are replaced by one empty state:
+- **Empty:** without a part that is not archived, the stats and panels are replaced by
+  one empty state:
   "The inventory is empty. Add a part or import a .buhin file." With parts, a
   panel without rows shows its own empty state: "No stock movements yet." or "No
   active projects. Add a project."
@@ -1490,8 +1492,9 @@ the record itself:
   Swap the two values." are at "Parameter". A value that cannot be read has at "From" or
   "To" the text that section 3.8 gives for a parameter.
 - **Empty:** section 3.21, or "No part matches the filters." when there is no search
-  text; without any part and without a filter: "The inventory is
-  empty. Add a part or import a .buhin file."
+  text; without a filter and without a part that is not archived: "The inventory is
+  empty. Add a part or import a .buhin file." When there are archived parts, "Show archived
+  parts." follows, with a link to `/parts?archived=true`.
 - **Narrow:** name, stock and location remain. The location is the only
   `cell-location` (section 3.11).
 - **Filter that is not valid:** status 422, the error summary "the list cannot be shown
@@ -1654,7 +1657,9 @@ the record itself:
   a pack, for example “100: 0.21”." Last checked: "For example 2026-12-24."
 - **Offer of an archived part.** The description list has the labels of the form, without the
   fields that are empty. Quantities have the stock unit and prices the currency
-  (section 6.2): "100 pcs: 0.21 USD".
+  (section 6.2): "100 pcs: 0.21 USD". The listing URL is the link of section 3.11 to the
+  listing, "Example Parts on example.com", or plain recorded text when it is not valid. The
+  page has the info alert of an archived part (section 4.3).
 - **Last checked** becomes `checked_at` at midnight UTC of that day
   (`2026-12-24T00:00:00.000Z`). When the date is still that of the stored timestamp, the
   stored timestamp is sent, so that saving another field does not change the time. The
@@ -1897,8 +1902,8 @@ the record itself:
   | The project does not exist, or has another slug by now | Project not found | "Error: there is no project at this address. Its slug may have changed." | "Show projects" |
   | The project has no line for this part | BOM line not found | "Error: this BOM has no such line. It may have been removed." | "Open project" |
   | A request was refused (section 5.3) | Request refused | "Error: Buhin did not accept this request." | None; the sentence of section 5.3 |
-  | Any other error of a page | The page could not be loaded | "Error: " and the message of the error | "Open dashboard" |
-  | Any other error of a write | Nothing was saved | "Error: " and the message of the error | "Open part" or "Open project" for the record in the address, otherwise "Open dashboard" |
+  | Any other error of a page | The page could not be loaded | "Error: " and the message of the error, or for `io` the text of section 5.3 | "Open dashboard" |
+  | Any other error of a write | Nothing was saved | "Error: " and the message of the error, or for `io` the text of section 5.3 | "Open part" or "Open project" for the record in the address, otherwise "Open dashboard" |
 
 ### 4.11 What the pages need from the operations
 
@@ -1978,7 +1983,7 @@ not listed for the page is ignored.
 | | `archived` | `true`: archived parts are included |
 | `/stock` | `part` | A part id |
 | | `project` | A project slug |
-| `/projects` | `status` | Empty: active. `archived`: archived. `all`: both |
+| `/projects` | `status` | Empty or `active`: active. `archived`: archived. `all`: both |
 | `/parts`, `/stock`, `/projects`, `/suppliers` | `page` | A number from 1 (section 3.13) |
 | `/projects/{slug}` | `sort` | `part`, `required`, `on_hand`, `short` or `allocated` |
 | | `dir` | `asc` (also when empty) or `desc` |
@@ -2045,8 +2050,9 @@ to one operation: when "Change stock" is sent again with an option of another op
   breadcrumbs, so its result pages have "Import and export / Import finished" and
   "Import and export / Contents of the file". After a confirmation page they are those
   of the part or project: "Parts / 10k 0805 1% resistor / Saved with warnings".
-  Reloading it is harmless: the key replays the result, and an import can be
-  repeated.
+  Reloading it is harmless. The browser asks whether to send the form again, the key
+  replays the result, and an import can be repeated. One exception: an edit with warnings
+  finds no difference the second time, so the answer is the redirect with "Saved."
 
   | Write | Page header | Content | Link-button |
   |---|---|---|---|
@@ -2098,7 +2104,7 @@ to one operation: when "Change stock" is sent again with an option of another op
 |---|---|---|
 | `invalid_input` | 422 | The form again: message at the field, error summary |
 | `possible_duplicate` | 409 | The form again: candidates and the checkbox of section 4.4 |
-| `conflict`, `unique_key` | 409 | The form again: summary with a link to the existing part, project or offer. For an attachment, an error at "File": "Error: this part already has another file with this name. Rename your file, or remove the other one first." |
+| `conflict`, `unique_key` | 409 | The form again: summary with a link to the existing part, project or offer. For an offer, the summary is "this part already has an offer for this listing. Open Example Parts, C17414." For an attachment, an error at "File": "Error: this part already has another file with this name. Rename your file, or remove the other one first." |
 | `conflict`, `archived` | 409 | When the part or project in the address is archived: its page with "Error: this part is archived. Restore it to change it." or "Error: this project is archived. Restore it to change it." When it is the project chosen in a field: the form again, with the error of section 3.8 at that field. Otherwise, for example when the BOM has an archived part: the form again, with the message of the error in the summary |
 | `conflict`, `return_exceeds_use` | 409 | The form again: error at "Quantity" |
 | `conflict`, `file_exists` | 500 | Error page; the web view never exports onto an existing file |
@@ -2109,7 +2115,13 @@ to one operation: when "Change stock" is sent again with an option of another op
 | `not_found`, for any other record | 404 | Error page (section 4.10). The record is one that the address names |
 | `package_invalid` | 422 | The form again: error at "File" |
 | `busy` | 503 | The form again: "Error: the inventory is busy and nothing was saved. Submit the form again." |
-| `io`, `store`, `internal`, `unknown_op`, `idempotency_key_required`, `unavailable`, `unauthorized` | 500 | Error page |
+| `io` | 500 | Error page with a text of its own instead of the message, which can have a path of the computer that runs Buhin: "Error: a file could not be read or written. Check the disk of the computer that runs Buhin, then try again." The API answers with the message |
+| `store`, `internal`, `unknown_op`, `idempotency_key_required`, `unavailable`, `unauthorized` | 500 | Error page |
+
+When a form is shown again and the value of a select can no longer be chosen, that select has
+the error of section 3.8 and no other one, whatever else failed. The failure keeps its status
+and its title: 403 for an old form, 409 for a conflict, 503 for a busy store. A failure that is
+shown as an error page stays one.
 
 ### 5.4 Destructive actions
 

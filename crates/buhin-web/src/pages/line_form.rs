@@ -5,22 +5,28 @@ use buhin_core::id::PartId;
 use buhin_core::model::{Part, Project};
 use buhin_core::ops::bom::{BomGet, BomGetInput, BomLineInput, BomSetLines, BomSetLinesInput};
 use buhin_core::ops::parts::{PartGet, PartGetInput};
-use buhin_core::{Error, ErrorCode, Result};
+use buhin_core::{Error, Result};
 use maud::Html;
 
 use super::projects::{Page, address};
-use crate::page::{Failure, Notice, PageRequest, Values, redirect};
-use crate::problem::{ControlPlace, GONE, Problem};
+use crate::page::{Notice, PageRequest, Values, redirect};
+use crate::problem::{ControlPlace, Problem};
 use crate::ui::button::{Variant, button, link_button};
 use crate::ui::controls::{Choice, Control};
 use crate::ui::form::{Field, Form, Prefix, Submit, field, form};
 use crate::ui::join;
 
-pub(super) const PART: ControlPlace<'_> = ControlPlace::new(Prefix::Line, "part_id", "Part");
+pub(super) const PART: ControlPlace<'_> = ControlPlace {
+    selects: Some("part"),
+    ..ControlPlace::new(Prefix::Line, "part_id", "Part")
+};
 pub(super) const QUANTITY: ControlPlace<'_> =
     ControlPlace::new(Prefix::Line, "quantity", "Quantity for one build");
 pub(super) const REFS: ControlPlace<'_> = ControlPlace::new(Prefix::Line, "refs", "References");
-pub(super) const OFFER: ControlPlace<'_> = ControlPlace::new(Prefix::Line, "offer_id", "Offer");
+pub(super) const OFFER: ControlPlace<'_> = ControlPlace {
+    selects: Some("offer"),
+    ..ControlPlace::new(Prefix::Line, "offer_id", "Offer")
+};
 pub(super) const NOTES: ControlPlace<'_> = ControlPlace::new(Prefix::Line, "notes", "Notes");
 
 pub(super) const NOT_SAVED: &str = "the line was not saved";
@@ -60,24 +66,6 @@ pub(super) fn save(request: &PageRequest, line: BomLineInput) -> Page {
         format!("/projects/{}", saved.slug),
         Notice::Saved,
     )?)
-}
-
-/// The failure with an error at a select whose entered choice is gone, because the form cannot
-/// show that value again.
-pub(super) fn with_gone_choice(failure: &Failure, select: &str) -> Failure {
-    let field_of = |error: &Error| error.details().get("field").cloned();
-    let mut errors = match failure {
-        Failure::Invalid(errors) => errors.clone(),
-        Failure::Op(error) if error.code() == ErrorCode::InvalidInput => vec![error.clone()],
-        _ => Vec::new(),
-    };
-    errors.retain(|error| {
-        let field = field_of(error);
-        let field = field.as_ref().and_then(|field| field.as_str());
-        field.is_none_or(|field| !field.ends_with(select))
-    });
-    errors.push(Error::invalid_input(select, GONE));
-    Failure::Invalid(errors)
 }
 
 /// A form with its values and what is wrong with them.

@@ -6,9 +6,9 @@ mod support;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
-use std::thread::sleep;
+use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -16,9 +16,13 @@ use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode};
 use axum::middleware::map_response;
 use axum::response::Response;
-use buhin_core::Error;
 use buhin_core::home::Home;
-use buhin_web::page::{Notice, get, html, redirect};
+use buhin_core::model::AttachmentKind;
+use buhin_core::ops::attachments::{
+    AttachmentAdd, AttachmentAddInput, AttachmentExport, AttachmentExportInput,
+};
+use buhin_core::{Error, ErrorCode};
+use buhin_web::page::{Failure, Notice, get, html, redirect};
 use buhin_web::problem::{Answer as Shown, ControlPlace, FormPlace, answer};
 use buhin_web::temp::TempFile;
 use buhin_web::ui::form::Prefix;
@@ -26,8 +30,10 @@ use buhin_web::upload::upload;
 use buhin_web::{App, Config, protect};
 use http_body_util::channel::Channel;
 use maud::html as markup;
+use serde_json::json;
 use support::forms::{Part, multipart};
 use support::http::{Answer, Site, set};
+use tokio::sync::oneshot;
 
 #[test]
 fn static_files_are_checked_on_each_use() {
@@ -196,6 +202,104 @@ fn a_file_exists_while_its_page_works_on_it() {
     assert_eq!(filename, "reel.png");
     assert!(*found == content);
     assert_eq!(notes, "a\nb");
+}
+
+#[test]
+fn a_text_that_is_no_utf_8_is_kept_as_far_as_it_is() {
+    let uploads = Uploads::new();
+    let answer = uploads.send(&[
+        uploads.csrf(),
+        ("notes", None, b"a\xffb"),
+        ("file", Some("x"), b"x"),
+    ]);
+    assert_eq!(answer.status, 303);
+    assert_eq!(uploads.received.lock().unwrap()[0].3, "a\u{fffd}b");
+}
+
+#[test]
+fn a_panic_after_an_upload_is_an_error_page() {
+    let uploads = Uploads::new();
+    let route = upload(CAP, |_, _, _| panic!("a bug"), |_, _, _| unreachable!());
+    let site = Site::with(upload_pages(&uploads.received).route("/parts/x", route));
+    let csrf = site.get("/parts").hidden("csrf");
+    let parts = [("csrf", None, csrf.as_bytes()), ("file", Some("x"), b"x")];
+    let answer = site.send(site.multipart_request("/parts/x", &parts));
+    assert_eq!(answer.status, 500);
+    assert_eq!(
+        answer.texts(".alert-title"),
+        ["Error: the request stopped because of a bug."]
+    );
+    assert_eq!(temp_files(site.home()), [] as [PathBuf; 0]);
+}
+
+/// The path of the store stays on this machine, also when an operation puts it in its message.
+#[test]
+fn a_file_error_of_an_operation_shows_no_path() {
+    fn leaks(error: Error, path: &Path) -> Failure {
+        assert_eq!(error.code(), ErrorCode::Io);
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(error.message().contains(name), "{}", error.message());
+        error.into()
+    }
+    let add = upload(
+        CAP,
+        |request, _, upload| {
+            fs::remove_file(upload.path()).unwrap();
+            let input = AttachmentAddInput {
+                part_id: request.id("id", "part")?,
+                path: upload.path().to_str().unwrap().to_owned(),
+                filename: Some("a.txt".to_owned()),
+                kind: AttachmentKind::Other,
+                media_type: None,
+                notes: String::new(),
+            };
+            let result = request.run::<AttachmentAdd>(input);
+            Err(leaks(result.unwrap_err(), upload.path()))
+        },
+        |_, _, failure| Err(failure.clone()),
+    );
+    let export = get(|request| {
+        let missing = request.home().tmp().join("nowhere").join("a.txt");
+        let input = AttachmentExportInput {
+            attachment_id: request.id("attachment_id", "attachment")?,
+            dest: missing.to_str().unwrap().to_owned(),
+            overwrite: false,
+        };
+        let result = request.run::<AttachmentExport>(input);
+        Err(leaks(result.unwrap_err(), missing.parent().unwrap()))
+    });
+    let site = Site::with(
+        upload_pages(&Received::default())
+            .route("/parts/{id}/add", add)
+            .route("/files/{attachment_id}", export),
+    );
+    let buhin = buhin_core::Buhin::open(site.home()).unwrap();
+    let call = |op, input| buhin.call(op, input, &Default::default()).unwrap();
+    let part = json!({ "name": "a", "category": "other", "idempotency_key": "part" });
+    let part = call("part_create", part)["part"]["id"].take();
+    let source = site.home().tmp().join("a.txt");
+    fs::write(&source, "a").unwrap();
+    let file = json!({ "part_id": part, "path": source });
+    let file = call("attachment_add", file)["attachment"]["id"].take();
+    fs::remove_file(source).unwrap();
+
+    let csrf = site.get("/parts").hidden("csrf");
+    let parts = [("csrf", None, csrf.as_bytes()), ("file", Some("x"), b"x")];
+    let action = format!("/parts/{}/add", part.as_str().unwrap());
+    let added = site.send(site.multipart_request(&action, &parts));
+    let exported = site.get(&format!("/files/{}", file.as_str().unwrap()));
+    for answer in [added, exported] {
+        assert_eq!(answer.status, 500);
+        assert_eq!(
+            answer.texts(".alert-title"),
+            [
+                "Error: a file could not be read or written. Check the disk of the computer that \
+                 runs Buhin, then try again."
+            ]
+        );
+        assert!(!answer.text().contains("tmp"), "{}", answer.text());
+    }
+    site.assert_consistent();
 }
 
 #[test]
@@ -383,6 +487,7 @@ fn a_file_needs_the_token_before_it() {
     let file = ("file", Some("x"), &b"x"[..]);
     for parts in [
         &[file][..],
+        &[("csrf", None, b"\xff"), file],
         &[file, uploads.csrf()],
         &[("csrf", None, b"wrong"), file],
         &[("csrf", None, b"wrong")],
@@ -448,6 +553,18 @@ struct Server {
     /// The status of each answer. A client that still sends when the connection is closed may lose
     /// the answer, so it is taken here.
     answers: mpsc::Receiver<StatusCode>,
+    /// Dropping the sender ends the thread.
+    running: Option<(oneshot::Sender<()>, JoinHandle<()>)>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some((stop, thread)) = self.running.take() {
+            drop(stop);
+            let ended = thread.join();
+            assert!(ended.is_ok() || std::thread::panicking());
+        }
+    }
 }
 
 impl Server {
@@ -475,8 +592,13 @@ impl Server {
                 answered.send(answer.status()).unwrap();
                 std::future::ready(answer)
             }));
-        // It ends with the process.
-        std::thread::spawn(move || runtime.block_on(async { axum::serve(listener, router).await }));
+        let (stop, stopped) = oneshot::channel();
+        let thread = std::thread::spawn(move || {
+            runtime.block_on(async {
+                tokio::spawn(axum::serve(listener, router).into_future());
+                let _ = stopped.await;
+            });
+        });
 
         let mut page = TcpStream::connect(bound).unwrap();
         write!(
@@ -494,6 +616,7 @@ impl Server {
             bound,
             csrf,
             answers,
+            running: Some((stop, thread)),
         };
         assert_eq!(server.status(), 200);
         server

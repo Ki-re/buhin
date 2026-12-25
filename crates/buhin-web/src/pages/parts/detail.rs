@@ -6,7 +6,7 @@ use buhin_core::model::{Dimensions, Offer, Part};
 use buhin_core::ops::stock::{StockLog, StockLogEntry, StockLogInput};
 use maud::Html;
 
-use super::{Page, column, explain, href, load, parents, project_link, record, stock};
+use super::{ARCHIVED, Page, column, explain, href, load, parents, project_link, record, stock};
 use crate::format::{change, dimension, money, offer_text, quantity, reason_label};
 use crate::page::{self, Failure, PageRequest, Values, notice_alert};
 use crate::problem::{Answer, FormPlace, Problem, answer};
@@ -44,9 +44,8 @@ struct Shown<'a> {
 pub(super) fn show(request: &PageRequest) -> Result<Response, Failure> {
     let part = load(request)?;
     let archived = || {
-        let title = "This part is archived. Restore it to change it.";
         part.archived
-            .then(|| alert(Alert::Info, join(&[&title]), &[]))
+            .then(|| alert(Alert::Info, join(&[&ARCHIVED]), &[]))
     };
     let shown = Shown {
         alert: notice_alert(request.query()).or_else(archived),
