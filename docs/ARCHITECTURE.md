@@ -545,9 +545,10 @@ Idempotency rows are kept forever in version 1.
   `invalid_input` as a source and are not opened, because on Unix closing them would
   drop SQLite's locks. The directory of a destination must exist (`io` otherwise),
   also when the path ends in a separator, and must not be inside the store
-  (`invalid_input`), whichever path leads there. The one exception is a new file
-  `tmp/upload-…`, which the web view makes for a download and removes when it was
-  sent. On Windows a file name that contains
+  (`invalid_input`), whichever path leads there. The rule of the store wins: a missing
+  directory whose nearest existing parent is in the store is `invalid_input`. The one
+  exception is a new file `tmp/upload-…`, which the web view makes for a download and
+  removes when it was sent. On Windows a file name that contains
   a colon or ends with a dot or a space is `invalid_input`. A destination that exists
   and is neither a file nor a link is `io`, with `overwrite` too.
 - Accepted limits of these rules:
@@ -558,6 +559,9 @@ Idempotency rows are kept forever in version 1.
     empty file, and content that arrives between this check and the rename, is replaced.
   - The checks of a source and of a destination use the path twice, so the caller must not
     move or relink the directories of a path during the call.
+  - A missing directory in the store that is given through a share or a second mount is
+    `io`, because only a new file shows that such a path leads into the store. Nothing is
+    written.
   - Windows recognises a file of the database as a source by its path only, not through a hard
     link or a share. That is harmless: a lock belongs to the handle there, and the file is
     only read. A blob of the store may be a source, because it is only read.

@@ -273,12 +273,18 @@ fn out_does_not_write_into_the_store() {
         home.join("x.json"),
         test.home().tmp().join("upload-x"),
         test.home().blobs().join("x"),
+        // Nobody is told to create a directory there.
+        home.join("missing").join("x.json"),
+        home.join("missing/"),
+        test.home().tmp().join("missing").join("upload-x"),
+        test.home().blobs().join("zz").join("q"),
     ];
     let old = [
         home.to_owned(),
         test.home().blobs(),
         test.home().tmp(),
         test.home().database(),
+        home.join("buhin.db/"),
         home.join("buhin.db-wal"),
         blob.clone(),
     ];

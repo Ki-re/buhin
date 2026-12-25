@@ -578,12 +578,20 @@ fn nothing_is_exported_into_the_store() {
         home.database(),
         home.blobs(),
         setup.blobs()[0].clone(),
+        // Nobody is told to create a directory there.
+        home.root().join("missing").join("new.step"),
+        home.root().join("missing/"),
+        home.root().join("buhin.db/"),
+        home.database().join("new.step"),
+        home.tmp().join("missing").join("upload-1"),
+        home.blobs().join("zz").join("new.step"),
     ] {
         for overwrite in [false, true] {
             let input = json!({"attachment_id": id, "dest": dest, "overwrite": overwrite});
             rejects(&setup.buhin, "attachment_export", input, "dest");
         }
     }
+    assert!(!home.root().join("missing").exists());
     setup.check();
 }
 

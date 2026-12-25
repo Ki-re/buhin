@@ -125,7 +125,7 @@ fn write_file(
         };
         target.push(filename);
     } else if last.is_some_and(|last| std::path::is_separator(char::from(*last))) {
-        return Err(no_directory(path));
+        return Err(no_directory(home, caller, path));
     }
     // Windows would create the file before the colon and write to a hidden stream of it, and it
     // would leave out dots and spaces at the end.
@@ -146,7 +146,7 @@ fn write_file(
     // With a separator at the end, because Windows finds a directory whose name is given with a
     // space at the end, but nothing in it.
     if !parent.join("").is_dir() {
-        return Err(no_directory(parent));
+        return Err(no_directory(home, caller, parent));
     }
     let root = home.root().canonicalize().map_err(unwritable)?;
     let directory = parent.canonicalize().map_err(unwritable)?;
@@ -325,7 +325,13 @@ fn inside_store(caller: &Caller) -> Error {
     .with_hint("Choose a directory of your project.")
 }
 
-fn no_directory(directory: &Path) -> Error {
+/// The error for a directory that does not exist, which nobody should create in the store.
+fn no_directory(home: &Home, caller: &Caller, directory: &Path) -> Error {
+    // With a separator at the end, as in `write_file`.
+    let mut existing = directory.ancestors().filter(|path| path.join("").is_dir());
+    if existing.next().is_some_and(|path| is_in_store(home, path)) {
+        return inside_store(caller);
+    }
     Error::io(format!("there is no directory `{}`", directory.display())).with_hint(NO_DIRECTORY)
 }
 

@@ -259,7 +259,11 @@ fn a_file_error_of_an_operation_shows_no_path() {
         |_, _, failure| Err(failure.clone()),
     );
     let export = get(|request| {
-        let missing = request.home().tmp().join("nowhere").join("a.txt");
+        let missing = request
+            .home()
+            .root()
+            .with_extension("nowhere")
+            .join("a.txt");
         let input = AttachmentExportInput {
             attachment_id: request.id("attachment_id", "attachment")?,
             dest: missing.to_str().unwrap().to_owned(),
