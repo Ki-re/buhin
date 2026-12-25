@@ -563,13 +563,16 @@ impl Op for PackageImport {
         leaves the parts you already have as they are, so the same file can be imported again; \
         `replace` overwrites their name, category, description, manufacturer, MPN, package, tags, \
         dimensions, parameters, extra data and notes, clears those that the file leaves empty, \
-        and merges offers and files. Stock is ignored unless `stock: apply`, and then posted only for new parts. Other \
-        writers wait during an import and may get `busy`; they can repeat their call. Parts under \
-        `conflicts` were not imported. Their `reason`: `similar`: compare with `local` (the list \
+        and merges offers and files. Stock is ignored unless `stock: apply`, and then posted only \
+        for new parts. Other writers wait from the start of the import's transaction to its \
+        commit and may get `busy`; they can repeat their call. Parts under `conflicts` were not \
+        imported. When you repeat an import for them, use a new idempotency key; the old one \
+        returns the old result. Their `reason`: `similar`: compare with `local` (the list \
         of stored parts may be incomplete); `allow_duplicates: true` applies to the whole file, \
         so repeat with it only if all its similar parts are different components; \
-        `several_targets`: the id is one stored part, the manufacturer and MPN another; correct \
-        the MPN of the wrong one with part_update, then repeat; `shared_target`: two parts of the \
+        `several_targets`: the id is one stored part, the manufacturer and MPN another; if one of \
+        them has a wrong MPN, correct it with part_update and repeat, else update the right part \
+        with part_update; `shared_target`: two parts of the \
         file are this stored part; correct its MPN if it is wrong and repeat, else update the \
         part with part_update; `archived`: restore the stored part first; `stock_unit`: the units \
         differ and a unit cannot change; update the stored part with part_update; `offer_limit` \

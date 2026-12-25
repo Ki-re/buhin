@@ -31,7 +31,7 @@ every later session, finds it there.
   purchased, used in a project, returned, broken, lost, recounted.
 - **Projects and BOMs** with availability, shortages and costs per supplier,
   exported as CSV, Markdown or JSON.
-- **Attachments** (not built yet). 3D models (STEP, STL, 3MF, OpenSCAD or CadQuery source),
+- **Attachments.** 3D models (STEP, STL, 3MF, OpenSCAD or CadQuery source),
   datasheets, images, footprints, handed to tools as plain files.
 - **Sharing.** Export parts to a single `.buhin` file and import it on another
   machine.

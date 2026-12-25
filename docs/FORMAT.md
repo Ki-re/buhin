@@ -192,9 +192,10 @@ written before it.
 When the store changes between `package_inspect` and `package_import`, the store at
 the time of the import counts. The file is read again too.
 
-An import holds the write lock of the store from its first write to its commit.
-Other writers wait for it and may get `busy`, which they can retry. A large file
-holds it for longer, so inspect a file from a stranger before importing it.
+An import holds the write lock of the store from the start of its transaction to
+its commit. Other writers wait for it and may get `busy`, which they can retry. A
+large file holds it for longer, so inspect a file from a stranger before importing
+it.
 
 The **targets** of an incoming part are the local part with the same id, plus
 every local part that shares its hard key (manufacturer + MPN).
