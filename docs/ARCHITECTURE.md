@@ -541,7 +541,7 @@ Idempotency rows are kept forever in version 1.
   destination and renamed. The output returns the absolute path written.
   A source that is not a regular file (a directory, a pipe, a device) is `io`. The
   files of the store's own database (`buhin.db`, `buhin.db-wal`, `buhin.db-shm`) are
-  `invalid_input` as a source and are never opened, because on Unix closing them would
+  `invalid_input` as a source and are not opened, because on Unix closing them would
   drop SQLite's locks. The directory of a destination must exist (`io` otherwise),
   also when the path ends in a separator, and must not be inside the store
   (`invalid_input`), whichever path leads there. The one exception is a new file
@@ -549,6 +549,17 @@ Idempotency rows are kept forever in version 1.
   sent. On Windows a file name that contains
   a colon or ends with a dot or a space is `invalid_input`. A destination that exists
   and is neither a file nor a link is `io`, with `overwrite` too.
+- Accepted limits of these rules:
+  - Without `overwrite` the name is first claimed with an empty file, because a link does
+    not work on every file system. A reader can see the file empty for a moment, and a
+    process killed at that point leaves it; `overwrite: true` repairs it. When other content
+    is found in the claim before the rename, it is kept and the call is `conflict`. Another
+    empty file, and content that arrives between this check and the rename, is replaced.
+  - The checks of a source and of a destination use the path twice, so the caller must not
+    move or relink the directories of a path during the call.
+  - Windows recognises a file of the database as a source by its path only, not through a hard
+    link or a share. That is harmless: a lock belongs to the handle there, and the file is
+    only read. A blob of the store may be a source, because it is only read.
 - Non-fatal findings go in a `warnings: [string]` output field.
 - Outputs omit `null` and empty collections, except the `items` of a list.
 

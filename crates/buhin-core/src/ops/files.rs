@@ -191,23 +191,31 @@ fn check_existing(caller: &Caller, target: &Path, overwrite: bool) -> Result<()>
 
 /// Gives a finished file its name.
 fn place(caller: &Caller, temp: &Path, target: &Path, overwrite: bool) -> Result<()> {
-    let unwritable = |error: io::Error| failed("write", target, &error).with_hint(CHECK_DEST);
+    let refused = |error: io::Error| match error.kind() {
+        ErrorKind::AlreadyExists if !overwrite => file_exists(caller, target),
+        _ => failed("write", target, &error).with_hint(CHECK_DEST),
+    };
     if !overwrite {
         // A rename replaces what is there. An empty file that only one caller can create claims
         // the name first; a link would do the same, but not on every USB stick.
         // The empty file stays behind only if the process is killed between these two steps, or if
         // another program keeps it open for longer than the retries wait.
         // While another caller's rename replaces its claim, Windows denies access to the name.
-        retry_transient(|| File::create_new(target)).map_err(|error| match error.kind() {
-            ErrorKind::AlreadyExists => file_exists(caller, target),
-            _ => unwritable(error),
-        })?;
+        retry_transient(|| File::create_new(target)).map_err(refused)?;
     }
-    retry_transient(|| fs::rename(temp, target)).map_err(|error| {
+    retry_transient(|| {
+        // Others can write to the claim or replace it while this waits. What cannot be told apart
+        // from the claim is replaced: another empty file, and one that arrives after this check.
+        if !overwrite && fs::symlink_metadata(target).is_ok_and(|found| !is_claim(&found)) {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        fs::rename(temp, target)
+    })
+    .map_err(|error| {
         if !overwrite {
             remove(target, is_claim);
         }
-        unwritable(error)
+        refused(error)
     })
 }
 
@@ -660,20 +668,28 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_failed_export_keeps_the_file_that_replaced_its_claim() {
-        let dir = tempfile::tempdir().unwrap();
-        let (temp, target) = (dir.path().join("temp"), dir.path().join("a.step"));
-        fs::write(&temp, "ours").unwrap();
-        // Open until the end, so every rename fails.
-        let _open = open_without_delete(&temp);
-        let claim = target.clone();
-        let error = before_retry::call(
-            move || fs::write(claim, "theirs").unwrap(),
-            || place(&OPERATION, &temp, &target, false),
-        )
-        .unwrap_err();
-        assert_eq!(error.code(), ErrorCode::Io);
-        assert_eq!(fs::read(&target).unwrap(), b"theirs");
+    fn a_file_that_replaced_the_claim_is_kept() {
+        // Whether the rename becomes possible while it is retried, or not.
+        for released in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (temp, target) = (dir.path().join("temp"), dir.path().join("a.step"));
+            fs::write(&temp, "ours").unwrap();
+            let mut open = Some(open_without_delete(&temp));
+            let mut held = None;
+            if !released {
+                held = open.take();
+            }
+            let claim = target.clone();
+            let replace = move || {
+                fs::write(claim, "theirs").unwrap();
+                drop(open);
+            };
+            let export = || place(&OPERATION, &temp, &target, false);
+            let error = before_retry::call(replace, export).unwrap_err();
+            assert_eq!(error.details()["reason"], "file_exists");
+            assert_eq!(fs::read(&target).unwrap(), b"theirs");
+            drop(held);
+        }
     }
 
     #[test]
