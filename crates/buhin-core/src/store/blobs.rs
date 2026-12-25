@@ -97,22 +97,31 @@ impl BlobStore {
     }
 
     /// Removes the temp files that killed processes left. Best effort: the next call tries again.
+    ///
+    /// Anything else is not ours: the directory can have files of others, or be a link to theirs.
     fn sweep(&self) {
+        let tmp = self.home.tmp();
+        if !fs::symlink_metadata(&tmp).is_ok_and(|metadata| metadata.is_dir()) {
+            return;
+        }
         let now = SystemTime::now();
-        for entry in fs::read_dir(self.home.tmp())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
+        for entry in fs::read_dir(tmp).into_iter().flatten().flatten() {
             let stale = entry
                 .metadata()
-                .and_then(|metadata| metadata.modified())
-                .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > STALE_AFTER));
-            if stale {
+                .and_then(|metadata| Ok((metadata.is_file(), metadata.modified()?)))
+                .is_ok_and(|(is_file, at)| {
+                    is_file && now.duration_since(at).is_ok_and(|age| age > STALE_AFTER)
+                });
+            if stale && entry.file_name().to_str().is_some_and(is_temp_name) {
                 let _ = fs::remove_file(entry.path());
             }
         }
     }
+}
+
+/// Whether `put_limited` names its temp files like this; the parser takes other spellings too.
+fn is_temp_name(name: &str) -> bool {
+    Uuid::try_parse(name).is_ok_and(|id| id.to_string() == name)
 }
 
 /// Copies at most `limit` bytes and returns their SHA-256 and number.
@@ -304,13 +313,25 @@ mod tests {
         let home = TestHome::new();
         let buhin = home.open();
         let hour = Duration::from_secs(60 * 60);
-        for (name, age) in [("old", 25 * hour), ("new", 23 * hour)] {
+        let id = || Uuid::now_v7().to_string();
+        let files = [
+            (id(), 25 * hour, false),
+            (id(), 23 * hour, true),
+            ("old".to_owned(), 25 * hour, true),
+            (format!("upload-{}", id()), 25 * hour, true),
+            (format!("{}.tmp", id()), 25 * hour, true),
+            (id().to_uppercase(), 25 * hour, true),
+            (id().replace('-', ""), 25 * hour, true),
+        ];
+        for (name, age, _) in &files {
             let file = File::create_new(home.home().tmp().join(name)).unwrap();
-            file.set_modified(SystemTime::now() - age).unwrap();
+            file.set_modified(SystemTime::now() - *age).unwrap();
         }
         buhin.env().blobs().put(b"x".as_slice(), "path").unwrap();
-        assert!(!home.home().tmp().join("old").exists());
-        assert!(home.home().tmp().join("new").exists());
+        for (name, age, stays) in &files {
+            let exists = home.home().tmp().join(name).exists();
+            assert_eq!(exists, *stays, "{name} {age:?}");
+        }
         assert_store_consistent(home.home());
     }
 }

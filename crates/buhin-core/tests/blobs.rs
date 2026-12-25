@@ -3,13 +3,17 @@
 
 mod common;
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read};
 use std::sync::Barrier;
 use std::thread;
+use std::time::{Duration, SystemTime};
 
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use buhin_core::{BlobStore, ErrorCode, retry_transient};
+use tempfile::TempDir;
+
+use common::link_directory;
 
 const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
@@ -98,5 +102,24 @@ fn many_writers_of_the_same_content_all_succeed() {
         });
         assert_eq!((blob_files(&home), temp_files(&home)), (round, 0));
     }
+    assert_store_consistent(home.home());
+}
+
+#[test]
+fn a_linked_tmp_directory_is_not_swept() {
+    let home = TestHome::new();
+    home.open();
+    let others = TempDir::new().unwrap();
+    // The name and the age of a file that is swept.
+    let old = others.path().join("0193f1c0-0000-7000-8000-000000000001");
+    let two_days_ago = SystemTime::now() - Duration::from_secs(48 * 60 * 60);
+    let file = File::create_new(&old).unwrap();
+    file.set_modified(two_days_ago).unwrap();
+    fs::remove_dir(home.home().tmp()).unwrap();
+    link_directory(&home.home().tmp(), others.path());
+    BlobStore::new(home.home())
+        .put(b"abc".as_slice(), "path")
+        .unwrap();
+    assert!(old.exists());
     assert_store_consistent(home.home());
 }

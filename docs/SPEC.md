@@ -192,8 +192,12 @@ Each requirement is verified by an automated test unless marked (manual).
   and also when it is retired. Lines are ordered by part name in any letter case,
   then by part id. A BOM is always readable with `builds` = 1: an amount that is
   out of range is left out with a warning.
-- R24. BOM export formats: JSON, CSV, Markdown, returned as text. CSV cells that
-  start with `=`, `+`, `-`, `@`, tab or carriage return are prefixed with `'`;
+- R24. BOM export formats: JSON, CSV, Markdown, returned as text. In a CSV cell a
+  `'` is put directly before each `=`, `+`, `-` or `@` that is the first character
+  of the cell or the first after a `;`, tab, carriage return or line feed; spaces
+  and `"` in between do not count. A cell that starts with a tab or a carriage
+  return is prefixed with `'` too. This changes harmless text as well: `a; -5%` is
+  exported as `a; '-5%`, and in notes a list line that starts with `-` gets a `'`.
   Markdown cells escape `|`, `\` and `<`, and line breaks become a space.
 - R25. `bom_allocate` moves stock to the project for the whole BOM in one
   transaction: per line `max(0, quantity × builds − allocated)` as `use`
