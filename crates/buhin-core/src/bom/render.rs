@@ -103,16 +103,29 @@ fn display(value: Option<impl Display>) -> String {
 }
 
 fn csv_text(text: &str) -> String {
-    // A spreadsheet would run a cell that starts like a formula.
-    let guard = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        "'"
-    } else {
-        ""
-    };
-    if text.contains(['"', ',', '\r', '\n']) {
-        return format!("\"{guard}{}\"", text.replace('"', "\"\""));
+    let mut cell = String::with_capacity(text.len() + 1);
+    if text.starts_with(['\t', '\r']) {
+        cell.push('\'');
     }
-    format!("{guard}{text}")
+    // A spreadsheet would run a cell that starts like a formula, and many split a cell at more
+    // than the comma. The quotes that then lead a piece do not make it text.
+    let mut leading = true;
+    for c in text.chars() {
+        match c {
+            ';' | '\t' | '\r' | '\n' => leading = true,
+            ' ' | '"' => {}
+            '=' | '+' | '-' | '@' if leading => {
+                cell.push('\'');
+                leading = false;
+            }
+            _ => leading = false,
+        }
+        cell.push(c);
+    }
+    if cell.contains(['"', ',', '\r', '\n']) {
+        return format!("\"{}\"", cell.replace('"', "\"\""));
+    }
+    cell
 }
 
 fn markdown_text(text: &str) -> String {
@@ -125,6 +138,7 @@ fn markdown_text(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
     use serde_json::{Value, json};
 
     use super::*;
@@ -301,8 +315,32 @@ mod tests {
             ("a,b", "\"a,b\""),
             ("say \"hi\"", "\"say \"\"hi\"\"\""),
             ("a\nb", "\"a\nb\""),
+            ("a;=1+2", "a;'=1+2"),
+            ("a; =1", "a; '=1"),
+            (" =1", " '=1"),
+            ("a\t@x", "a\t'@x"),
+            ("\t=1", "'\t'=1"),
+            ("a\n+1", "\"a\n'+1\""),
+            ("a\r-1", "\"a\r'-1\""),
+            ("a;=1;-2", "a;'=1;'-2"),
+            ("a;=-1", "a;'=-1"),
+            ("a;\"=1;b", "\"a;\"\"'=1;b\""),
+            ("a;b", "a;b"),
+            ("a-b", "a-b"),
+            ("'=1", "'=1"),
         ] {
             assert_eq!(csv_text(text), cell);
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn no_piece_of_a_cell_starts_a_formula(text in "[-=+@;\t\r\n \"',a]{0,12}") {
+            let cell = csv_text(&text);
+            for piece in cell.split([';', '\t', '\r', '\n']) {
+                let start = piece.trim_start_matches([' ', '"']);
+                prop_assert!(!start.starts_with(['=', '+', '-', '@']), "{:?}", cell);
+            }
         }
     }
 
