@@ -165,12 +165,12 @@ will be, so they never drift apart. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE
 ## Status
 
 `v0.1.0` is released. Further work for v0.2 and v0.3 is tracked in
-[docs/SPEC.md](docs/SPEC.md) and GitHub issues (#64, #74, #75, #76, #26).
+[docs/SPEC.md](docs/SPEC.md) and GitHub issues (#64, #75, #76, #26).
 
 | Milestone | Scope | State |
 |---|---|---|
 | v0.1 | Local store, CLI, MCP server, `.buhin` sharing, BOM export | released (v0.1.0): local store, CLI, `buhin batch`, MCP server, BOM export and `.buhin` packages |
-| v0.2 | Self-hosted web view and HTTP API | in progress: the HTTP server, its API and the pages of dashboard, parts, offers, projects and sharing exist as a library; stock movements, suppliers and `buhin serve` follow (#74, #75) |
+| v0.2 | Self-hosted web view and HTTP API | in progress: the HTTP server, its API and all web view pages (dashboard, parts, offers, stock movements, projects, suppliers and sharing) exist as a library; `buhin serve` follows (#75) |
 | v0.3 | Server and marketplace for published components | planned (#26, #76) |
 
 These operations exist today:

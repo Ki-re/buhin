@@ -264,7 +264,9 @@ pub fn router(app: App) -> Router {
             .merge(pages::parts::routes(validate::MAX_FILE_BYTES))
             .merge(pages::offers::routes())
             .merge(pages::projects::routes())
-            .merge(pages::sharing::routes(validate::MAX_FILE_BYTES)),
+            .merge(pages::sharing::routes(validate::MAX_FILE_BYTES))
+            .merge(pages::stock::routes())
+            .merge(pages::suppliers::routes()),
         app,
     )
 }
