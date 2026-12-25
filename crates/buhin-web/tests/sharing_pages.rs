@@ -514,7 +514,8 @@ fn a_conflict_names_the_stored_parts() {
                   conflict.";
     assert_eq!(page.texts(".alert-warning"), [counts]);
     assert_eq!(page.texts("h2"), ["Conflicts"]);
-    let shares = "Another part of the file matches the same part of yours: “Shared”.";
+    let shares = "Another part of the file matches the same part of yours: “Shared”. Edit that \
+                  part or fix the duplicate in the file, then import again.";
     let looks = format!(
         "It looks like “{HOSTILE}”. If all such parts of the file are different components, \
          import it again with “Import parts that may be duplicates”."
@@ -527,7 +528,8 @@ fn a_conflict_names_the_stored_parts() {
         ],
         [
             "Pieces",
-            "“Metres” has another stock unit, which cannot be changed.",
+            "“Metres” has another stock unit, which cannot be changed. Keep the existing part, or \
+             add a separate part with the other stock unit.",
         ],
         ["Shared", shares],
         [HOSTILE, &looks],
@@ -636,8 +638,7 @@ fn a_check_shows_the_file() {
     let path = ["Import and export", "Contents of the file"];
     assert_eq!(page.texts(".breadcrumbs li"), path);
     assert_eq!(page.texts(".alert-success"), ["The file is valid."]);
-    let says = "Nothing was imported. Whether you already have a part is checked during the \
-                import.";
+    let says = "Nothing was imported. The table shows what importing with these options would do.";
     assert_eq!(page.texts(".sentence"), [says]);
     assert_eq!(page.texts("dt"), ["Name", "Author", "Created"]);
     let values = page.texts("dd");
@@ -648,6 +649,8 @@ fn a_check_shows_the_file() {
         page.texts("thead th"),
         [
             "Part",
+            "Action",
+            "Reason",
             "Category",
             "Package",
             "Manufacturer and MPN",
@@ -658,6 +661,8 @@ fn a_check_shows_the_file() {
     );
     let row = [
         "10k resistor",
+        "Create",
+        "",
         "resistor",
         "0805",
         "Yageo RC0805",
@@ -682,10 +687,12 @@ fn a_check_shows_the_file() {
     assert!(warnings[0].starts_with("1 of the parts have notes"));
     assert_eq!(page.texts("dt"), ["Name", "Created"]);
     let rows = [
-        ["Wire", "other", "", "", "0", "0", ""],
-        ["LED", "led", "", "", "0", "0", ""],
+        ["Wire", "Create", "", "other", "", "", "0", "0", ""],
+        ["LED", "Create", "", "led", "", "", "0", "0", ""],
         [
             "10k resistor",
+            "Create",
+            "",
             "resistor",
             "0805",
             "Yageo RC0805",
@@ -696,6 +703,100 @@ fn a_check_shows_the_file() {
     ];
     assert_eq!(cells(&page, "Parts in the file"), rows);
     assert_eq!((parts(&site), blobs(&site)), (0, 0));
+    from.assert_consistent();
+    site.assert_consistent();
+}
+
+#[test]
+fn a_check_shows_planned_actions_local_parts_and_reasons() {
+    let (from, resistor, wire) = sender();
+    let site = Site::new();
+    let first = package(&from, json!({"part_ids": [resistor]}));
+    send(&site, IMPORT, &[], &first, 200);
+    let archived = from.add_part(json!({"name": "Old relay", "category": "relay"}));
+    let archived_pkg = package(&from, json!({"part_ids": [archived]}));
+    send(&site, IMPORT, &[], &archived_pkg, 200);
+    archive(&site, &archived);
+    let similar = site.add_part(json!({"name": "Wire"}));
+
+    let file = package(&from, json!({"part_ids": [resistor, wire, archived]}));
+
+    // Default options (skip, no allow_duplicates): Skip, Conflict (similar), Skip (archived).
+    let skip_page = send(&site, CHECK, &[], &file, 200);
+    assert_eq!(hrefs(&skip_page, "tbody th a"), [""; 0]);
+    let rows = cells(&skip_page, "Parts in the file");
+    assert_eq!(
+        rows,
+        [
+            [
+                "10k resistor",
+                "Skip",
+                "You already have “10k resistor”.",
+                "resistor",
+                "0805",
+                "Yageo RC0805",
+                "1",
+                "1",
+                "",
+            ],
+            [
+                "Wire",
+                "Conflict",
+                "It looks like “Wire”. If all such parts of the file are different components, \
+                 import it again with “Import parts that may be duplicates”.",
+                "other",
+                "",
+                "",
+                "0",
+                "0",
+                "",
+            ],
+            [
+                "Old relay",
+                "Skip",
+                "You already have “Old relay”.",
+                "relay",
+                "",
+                "",
+                "0",
+                "0",
+                "",
+            ],
+        ]
+    );
+    assert_eq!(
+        hrefs(&skip_page, "tbody td a"),
+        [
+            format!("/parts/{resistor}"),
+            format!("/parts/{similar}"),
+            format!("/parts/{archived}"),
+        ]
+    );
+
+    // Replace + allow_duplicates: Replace, Create, Conflict (archived).
+    let replace_page = send(
+        &site,
+        CHECK,
+        &[("on_conflict", "replace"), ("allow_duplicates", "true")],
+        &file,
+        200,
+    );
+    let rows = cells(&replace_page, "Parts in the file");
+    assert_eq!(rows[0][1..3], ["Replace", "Replaces “10k resistor”."]);
+    assert_eq!(rows[1][1..3], ["Create", ""]);
+    assert_eq!(
+        rows[2][1..3],
+        [
+            "Conflict",
+            "“Old relay” is archived. Restore it, then import again.",
+        ]
+    );
+    assert_eq!(
+        hrefs(&replace_page, "tbody td a"),
+        [format!("/parts/{resistor}"), format!("/parts/{archived}")]
+    );
+    // Nothing was imported.
+    assert_eq!(parts(&site), 3);
     from.assert_consistent();
     site.assert_consistent();
 }
@@ -1016,7 +1117,7 @@ fn all_parts_are_exported() {
     let file = downloaded(&site, "/sharing/export?parts=all&project=");
     let rows = contents(&file);
     assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|row| row[6].is_empty()), "{rows:?}");
+    assert!(rows.iter().all(|row| row[8].is_empty()), "{rows:?}");
     let other = Site::new();
     let page = send(&other, CHECK, &[], &file, 200);
     assert_eq!(page.texts("dd")[0], "Buhin parts");
@@ -1027,7 +1128,7 @@ fn all_parts_are_exported() {
     let with_stock = downloaded(&site, "/sharing/export?include_stock=true");
     let mut stock: Vec<_> = contents(&with_stock)
         .into_iter()
-        .map(|mut row| row.remove(6))
+        .map(|mut row| row.remove(8))
         .collect();
     stock.sort();
     assert_eq!(stock, ["0 m", "250 pcs"]);
@@ -1056,11 +1157,11 @@ fn the_parts_of_a_project_are_exported() {
         let rows = contents(&downloaded(&site, &url));
         assert_eq!(rows.len(), 1);
         assert_eq!(
-            (rows[0][0].as_str(), rows[0][6].as_str()),
+            (rows[0][0].as_str(), rows[0][8].as_str()),
             ("10k resistor", "")
         );
         let rows = contents(&downloaded(&site, &format!("{url}&include_stock=true")));
-        assert_eq!(rows[0][6], "250 pcs");
+        assert_eq!(rows[0][8], "250 pcs");
         let patch = json!({"project": slug, "patch": {"status": status}});
         site.output("project_update", &patch);
     }
@@ -1081,7 +1182,7 @@ fn one_part_is_downloaded() {
         let rows = contents(&downloaded(&site, &url));
         assert_eq!(rows.len(), 1);
         assert_eq!(
-            (rows[0][0].as_str(), rows[0][6].as_str()),
+            (rows[0][0].as_str(), rows[0][8].as_str()),
             ("10k resistor", "")
         );
         // An archived part is still handed out.
