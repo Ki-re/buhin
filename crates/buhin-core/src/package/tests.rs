@@ -1051,12 +1051,14 @@ fn with_shallow_copy(manifest: &[u8], original: &str, copy: &str) -> Vec<u8> {
     archive.finish().unwrap().into_inner()
 }
 
-/// The sample blobs and, as the last entry, one that nothing refers to.
+/// The sample blobs and two entries that nothing refers to: one without data and, as the last
+/// entry, one with data.
 fn package_with_extra(manifest: &[u8]) -> Vec<u8> {
     zip_entries([
         ("manifest.json", manifest),
         (&blob_name(MODEL), MODEL),
         (&blob_name(SHEET), SHEET),
+        ("empty.bin", b""),
         ("extra.bin", b"x"),
     ])
 }
@@ -1078,7 +1080,12 @@ fn assert_shares_bytes(bytes: Vec<u8>) {
 fn entries_that_share_bytes_are_refused() {
     let manifest = sample().to_string();
     open(package_with_extra(manifest.as_bytes())).unwrap();
-    for original in [&*blob_name(MODEL), "extra.bin", "manifest.json"] {
+    for original in [
+        &*blob_name(MODEL),
+        "empty.bin",
+        "extra.bin",
+        "manifest.json",
+    ] {
         assert_shares_bytes(with_shallow_copy(manifest.as_bytes(), original, "copy"));
     }
     // Before the manifest is read.
