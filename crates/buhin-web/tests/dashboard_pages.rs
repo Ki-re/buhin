@@ -109,7 +109,11 @@ fn it_shows_the_newest_movements_with_their_unit_and_actor() {
     let day = &stored["updated_at"].as_str().unwrap()[..10];
     assert_eq!(updated, [day]);
     let log = site.output("stock_log", &json!({"limit": 1}));
-    let actor = log["items"][0]["actor"].as_str().unwrap();
+    let newest = &log["items"][0];
+    let day = &newest["created_at"].as_str().unwrap()[..10];
+    let when = &page.texts(".panel:first-of-type tbody tr:first-child td")[2];
+    assert!(when.starts_with(day), "{when}");
+    let actor = newest["actor"].as_str().unwrap();
     assert!(changes[0].ends_with(actor), "{}", changes[0]);
     site.assert_consistent();
 }

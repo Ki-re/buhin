@@ -288,7 +288,7 @@ fn any_other_error_shows_its_message() {
 fn a_file_error_shows_no_path() {
     let says = "a file could not be read or written. Check the disk of the computer that runs \
                 Buhin, then try again.";
-    let site = failing(PART, &Error::io("cannot read `C:/secret/a.png`"));
+    let site = failing(PART, &Error::io("cannot read `/secret/a.png`"));
     let fields = [("csrf", ""), ("idempotency_key", "k")];
     for (answer, title, button) in [
         (

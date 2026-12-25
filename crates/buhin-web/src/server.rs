@@ -192,7 +192,10 @@ mod tests {
         expect(&mut connection, "HTTP/1.1 100 Continue\r\n\r\n");
         stop.send(()).unwrap();
         // The server knows of the stop when it accepts no connection.
-        while TcpStream::connect(host).is_ok() {}
+        let asked = Instant::now();
+        while TcpStream::connect(host).is_ok() {
+            assert!(asked.elapsed() < GRACE, "it still accepts connections");
+        }
         connection.write_all(body.as_bytes()).unwrap();
         expect(&mut connection, "HTTP/1.1 200 OK\r\n");
         server.join().unwrap().unwrap();

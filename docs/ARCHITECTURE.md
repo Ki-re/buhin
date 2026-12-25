@@ -732,8 +732,7 @@ running requests 10 seconds and store work whose client is gone at most 10 more.
   (DESIGN section 5.3).
 
 - 1 MiB is a limit of the transport, not of the operations: a valid `bom_set_lines` with 500
-  lines and long notes can be larger. Send such a call through the command line or MCP, or
-  split it.
+  lines and long notes can be larger. Such a call must go through the command line or MCP.
 - Responses are `application/json; charset=utf-8`.
 - The header `Idempotency-Key` is the key of the call; a key in the input works too. The
   actor is `http`, or the value of `X-Buhin-Actor` when it is a valid actor; any other

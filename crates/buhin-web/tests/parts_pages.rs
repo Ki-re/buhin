@@ -135,6 +135,10 @@ fn the_page_shows_everything_that_is_known() {
             "Note"
         ]
     );
+    let newest = site.output("stock_log", &json!({"limit": 1}))["items"][0].take();
+    let day = &newest["created_at"].as_str().unwrap()[..10];
+    let when = page.texts("tbody tr:first-child th").concat();
+    assert!(when.starts_with(day), "{when}");
     assert_eq!(page.texts(".button-primary"), ["Record change"]);
     for (end, text) in [("edit", "Edit part"), ("archive", "Archive part")] {
         let link = format!(".page-header a[href='{url}/{end}']");

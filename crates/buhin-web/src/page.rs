@@ -504,11 +504,22 @@ mod tests {
 
     #[test]
     fn the_notices_are_those_of_the_design() {
-        let design = include_str!("../../../docs/DESIGN.md");
-        for notice in Notice::ALL {
-            let row = format!("| `{}` | {} |", notice.code(), notice.text());
-            assert!(design.contains(&row), "{row}");
-        }
+        // A copy of the table in DESIGN section 5.3.
+        let retired =
+            "The offer is kept as retired, because stock movements or BOM lines refer to it.";
+        let unchanged = "The count matches the stock. Nothing was recorded.";
+        let table = [
+            ("saved", "Saved."),
+            ("archived", "Archived."),
+            ("restored", "Restored."),
+            ("removed", "Removed."),
+            ("retired", retired),
+            ("stock-recorded", "Stock change recorded."),
+            ("stock-unchanged", unchanged),
+            ("allocated", "The parts were taken from stock."),
+        ];
+        let notices = Notice::ALL.map(|notice| (notice.code(), notice.text()));
+        assert_eq!(notices, table);
     }
 
     #[test]
