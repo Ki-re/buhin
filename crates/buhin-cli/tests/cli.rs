@@ -202,11 +202,24 @@ fn raw_prints_the_text_of_a_field() {
     assert_clean(&store);
 }
 
+/// The names in a directory.
+fn names(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
 #[test]
 fn out_writes_a_file_and_replaces_none_unasked() {
     let test = TestHome::new();
     let home = test.home().root();
-    let file = home.join("result.json");
+    // Not a store, only a directory for the files.
+    let files = TestHome::new();
+    let folder = files.home().root();
+    let file = folder.join("result.json");
     let path = file.to_str().unwrap();
     let read = || fs::read_to_string(&file).unwrap();
 
@@ -218,30 +231,171 @@ fn out_writes_a_file_and_replaces_none_unasked() {
 
     let error = run(home, &create("b", &["name=B", "--out", path])).error(4, "conflict");
     assert_eq!(error["details"]["reason"], "file_exists");
-    assert_eq!((read(), part_count(home)), (first.clone(), 1));
+    assert!(error["hint"].as_str().unwrap().contains("--force"));
+    assert_eq!((read(), part_count(home)), (first, 1));
 
     // A failed call changes no file and leaves none behind.
+    fs::write(&file, "old").unwrap();
     run(home, &create("c", &["name=a", "--out", path, "--force"])).error(4, "possible_duplicate");
-    assert_eq!(read(), first);
-    let new = home.join("new.json");
-    let new_path = new.to_str().unwrap();
-    run(home, &create("c", &["name=a", "--out", new_path])).error(4, "possible_duplicate");
-    assert!(!new.exists());
+    assert_eq!(read(), "old");
+    let new = folder.join("new.json");
+    let new = new.to_str().unwrap();
+    run(home, &create("c", &["name=a", "--out", new])).error(4, "possible_duplicate");
+    assert_eq!(names(folder), ["result.json"]);
 
     // The longer old content is gone completely.
+    fs::write(&file, "old".repeat(1000)).unwrap();
     let raw = ["store_info", "--raw", "home", "--out", path, "--force"];
     assert_eq!(run(home, &raw).exit, 0);
     assert_eq!(read(), home.to_str().unwrap());
+    assert_eq!(names(folder), ["result.json"]);
+    assert_clean(test.home());
+}
 
-    let nowhere = home.join("missing").join("x.json");
-    let arguments = create("d", &["name=D", "--out", nowhere.to_str().unwrap()]);
-    run(home, &arguments).error(1, "io");
+#[test]
+fn out_does_not_write_into_the_store() {
+    let test = TestHome::new();
+    let home = test.home().root();
+    let part = add_part(home, "Relay", 1);
+    let files = TestHome::new();
+    let source = files.home().root().join("a.txt");
+    fs::write(&source, "content").unwrap();
+    let add = [
+        "attachment_add".to_owned(),
+        format!("part_id={part}"),
+        format!("path={}", source.display()),
+    ];
+    let added = run(home, &add.each_ref().map(String::as_str)).json();
+    let sha256 = added["attachment"]["sha256"].as_str().unwrap();
+    let blob = test.home().blob(sha256).unwrap();
+
+    let new = [
+        home.join("x.json"),
+        test.home().tmp().join("upload-x"),
+        test.home().blobs().join("x"),
+        // Nobody is told to create a directory there.
+        home.join("missing").join("x.json"),
+        home.join("missing/"),
+        test.home().tmp().join("missing").join("upload-x"),
+        test.home().blobs().join("zz").join("q"),
+    ];
+    let old = [
+        home.to_owned(),
+        test.home().blobs(),
+        test.home().tmp(),
+        test.home().database(),
+        home.join("buhin.db/"),
+        home.join("buhin.db-wal"),
+        blob.clone(),
+    ];
+    for path in old.iter().chain(&new) {
+        let path = path.to_str().unwrap();
+        for arguments in [
+            vec!["store_info", "--out", path, "--force"],
+            create("b", &["name=B", "--out", path]),
+        ] {
+            let error = run(home, &arguments).error(2, "invalid_input");
+            assert_eq!(error["details"]["field"], "out", "{path}");
+        }
+    }
+    for path in new {
+        assert!(!path.exists(), "{path:?}");
+    }
+    assert_eq!(fs::read(&blob).unwrap(), b"content");
+    assert_eq!((part_count(home), on_hand(home, &part)), (1, 1));
+    assert_clean(test.home());
+}
+
+#[test]
+fn a_write_without_a_place_for_its_result_has_no_effect() {
+    let test = TestHome::new();
+    let home = test.home().root();
+    let files = TestHome::new();
+    let folder = files.home().root();
+    fs::create_dir(folder.join("sub")).unwrap();
+    let long = "x".repeat(300);
+    for name in ["missing/x.json", "missing/", "sub", "sub/", &long] {
+        let path = folder.join(name);
+        let path = path.to_str().unwrap();
+        for more in [
+            &["name=A", "--out", path][..],
+            &["name=A", "--out", path, "--force"],
+        ] {
+            run(home, &create("a", more)).error(1, "io");
+        }
+    }
+    assert_eq!(part_count(home), 0);
+    assert_eq!(names(folder), ["sub"]);
+    assert!(names(&folder.join("sub")).is_empty());
+    assert_clean(test.home());
+}
+
+#[test]
+fn a_relative_out_belongs_to_the_working_directory() {
+    let test = TestHome::new();
+    let files = TestHome::new();
+    let folder = files.home().root();
+    let sub = folder.join("sub");
+    fs::create_dir(&sub).unwrap();
+    // The first call creates the store as well.
+    let store = Home::resolve(Some(test.home().root().join("new"))).unwrap();
+    for path in ["a.json", "../b.json"] {
+        let mut command = buhin(store.root());
+        command.args(["store_info", "--out", path]);
+        assert_eq!(finish(command.current_dir(&sub)).exit, 0);
+    }
+    assert_eq!(names(&sub), ["a.json"]);
+    assert_eq!(names(folder), ["b.json", "sub"]);
+    assert_clean(&store);
+}
+
+#[cfg(unix)]
+#[test]
+fn out_replaces_a_link_and_not_its_target() {
+    let test = TestHome::new();
+    let home = test.home().root();
+    let files = TestHome::new();
+    let folder = files.home().root();
+    let (link, target) = (folder.join("link"), folder.join("target"));
+    fs::write(&target, "old").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let path = link.to_str().unwrap();
+    run(home, &["store_info", "--out", path]).error(4, "conflict");
+    let replaced = run(home, &["store_info", "--out", path, "--force"]);
+    assert_eq!(replaced.exit, 0, "{replaced:?}");
+    assert!(fs::symlink_metadata(&link).unwrap().is_file());
+    assert_eq!(fs::read(&target).unwrap(), b"old");
+    assert_clean(test.home());
+}
+
+/// Windows shows that a file cannot be replaced only when it is tried.
+#[cfg(windows)]
+#[test]
+fn a_file_that_another_program_holds_open_keeps_its_content() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_SHARE_READ: u32 = 0x1;
+    let test = TestHome::new();
+    let home = test.home().root();
+    let files = TestHome::new();
+    let folder = files.home().root();
+    let file = folder.join("open.csv");
+    fs::write(&file, "old").unwrap();
+    let mut options = fs::File::options();
+    let open = options.read(true).share_mode(FILE_SHARE_READ);
+    let open = open.open(&file).unwrap();
+    let arguments = ["name=A", "--out", file.to_str().unwrap(), "--force"];
+    let error = run(home, &create("a", &arguments)).error(1, "io");
+    assert!(error["hint"].as_str().unwrap().contains("did take effect"));
+    drop(open);
     assert_eq!(part_count(home), 1);
+    assert_eq!(fs::read(&file).unwrap(), b"old");
+    assert_eq!(names(folder), ["open.csv"]);
 
-    // A relative path belongs to the current directory.
-    let relative = ["store_info", "--out", "relative.json"];
-    assert_eq!(finish(buhin(home).args(relative).current_dir(home)).exit, 0);
-    assert!(home.join("relative.json").exists());
+    // The same call again gets the result.
+    assert_eq!(run(home, &create("a", &arguments)).exit, 0);
+    let result: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(result["replayed"], true);
     assert_clean(test.home());
 }
 
@@ -312,10 +466,12 @@ fn the_export_example_of_the_guide_saves_a_file() {
         .unwrap();
     let mut command = buhin(home);
     command.arg("bom_export").args(example.split(' '));
-    let export = finish(command.current_dir(home));
+    let files = TestHome::new();
+    let folder = files.home().root();
+    let export = finish(command.current_dir(folder));
     assert_eq!((export.exit, export.stdout.as_str()), (0, ""), "{export:?}");
     let file = example.split(' ').next_back().unwrap();
-    let csv = fs::read_to_string(home.join(file)).unwrap();
+    let csv = fs::read_to_string(folder.join(file)).unwrap();
     assert!(csv.lines().next().unwrap().contains(','), "{csv}");
     assert_clean(test.home());
 }

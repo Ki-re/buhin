@@ -1,10 +1,8 @@
 //! JSON that no shell can damage, and where a result goes.
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::io::{self, Write};
+use std::path::Path;
 
-use buhin_core::error::ConflictReason;
 use buhin_core::{Error, Result};
 use serde::Serialize;
 use serde_json::Value;
@@ -71,59 +69,6 @@ pub fn raw(result: &Value, field: &str) -> Result<String> {
 pub fn write_error(path: Option<&Path>, error: &io::Error) -> Error {
     let target = path.map_or("stdout".to_owned(), |path| format!("`{}`", path.display()));
     Error::io(format!("cannot write to {target}: {error}"))
-}
-
-/// The file of `--out`, opened before the call and written after it.
-#[derive(Debug)]
-pub struct OutFile {
-    path: PathBuf,
-    file: File,
-    is_new: bool,
-}
-
-impl OutFile {
-    /// Creates the file. With `force`, an existing one is opened and stays unchanged until `finish`.
-    pub fn open(path: &Path, force: bool) -> Result<Self> {
-        let (file, is_new) = match File::create_new(path) {
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                if !force {
-                    return Err(Error::conflict(
-                        ConflictReason::FileExists,
-                        format!("`{}` already exists", path.display()),
-                    )
-                    .with_hint("Choose another file, or add --force to replace it."));
-                }
-                (OpenOptions::new().write(true).open(path), false)
-            }
-            created => (created, true),
-        };
-        Ok(Self {
-            path: path.to_owned(),
-            file: file.map_err(|error| write_error(Some(path), &error))?,
-            is_new,
-        })
-    }
-
-    /// Makes `text` the whole content of the file.
-    pub fn finish(mut self, text: &str) -> io::Result<()> {
-        let written = self
-            .file
-            .set_len(0)
-            .and_then(|()| self.file.write_all(text.as_bytes()));
-        if written.is_err() {
-            self.discard();
-        }
-        written
-    }
-
-    /// Removes the file if `open` created it.
-    pub fn discard(self) {
-        drop(self.file);
-        if self.is_new {
-            // An empty file left behind matters less than the error being reported.
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
 }
 
 #[cfg(test)]

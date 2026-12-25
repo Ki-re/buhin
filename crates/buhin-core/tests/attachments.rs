@@ -579,12 +579,20 @@ fn nothing_is_exported_into_the_store() {
         home.database(),
         home.blobs(),
         setup.blobs()[0].clone(),
+        // Nobody is told to create a directory there.
+        home.root().join("missing").join("new.step"),
+        home.root().join("missing/"),
+        home.root().join("buhin.db/"),
+        home.database().join("new.step"),
+        home.tmp().join("missing").join("upload-1"),
+        home.blobs().join("zz").join("new.step"),
     ] {
         for overwrite in [false, true] {
             let input = json!({"attachment_id": id, "dest": dest, "overwrite": overwrite});
             rejects(&setup.buhin, "attachment_export", input, "dest");
         }
     }
+    assert!(!home.root().join("missing").exists());
     setup.check();
 }
 
@@ -692,6 +700,48 @@ fn a_file_name_that_windows_changes_creates_nothing() {
     }
     assert_eq!(setup.names(), ["a.step"]);
     assert_eq!(fs::read_to_string(setup.path("a.step")).unwrap(), "x");
+    setup.check();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_directory_with_a_space_at_the_end_does_not_exist() {
+    let setup = Setup::new();
+    let id = setup.attach("a.step", "x");
+    let folder = setup.path("cad");
+    fs::create_dir(&folder).unwrap();
+    let spaced = format!("{} ", text(&folder));
+    for dest in [spaced.clone(), format!("{spaced}\\b.step")] {
+        let error = setup.export_fails(&id, &dest, false, "io");
+        assert!(
+            error
+                .message()
+                .contains(&format!("no directory `{spaced}`"))
+        );
+        assert!(error.hint().unwrap().contains("Create the directory"));
+    }
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    assert_eq!(setup.names(), ["a.step", "cad"]);
+    setup.check();
+}
+
+#[cfg(windows)]
+#[test]
+fn the_path_written_has_the_separators_of_the_platform() {
+    let setup = Setup::new();
+    let id = setup.attach("a.step", "x");
+    let folder = setup.path("cad");
+    fs::create_dir(&folder).unwrap();
+    let forward = text(&folder).replace('\\', "/");
+    for (dest, name) in [
+        (forward.clone(), "a.step"),
+        (format!("{forward}/"), "a.step"),
+        (format!("{forward}/b.step"), "b.step"),
+    ] {
+        let input = json!({"attachment_id": id, "dest": dest, "overwrite": true});
+        let output = call(&setup.buhin, "attachment_export", input).unwrap();
+        assert_eq!(output["path"], json!(folder.join(name)));
+    }
     setup.check();
 }
 

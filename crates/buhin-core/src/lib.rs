@@ -30,5 +30,6 @@ pub mod validate;
 
 pub use buhin::Buhin;
 pub use error::{Error, ErrorCode, Result};
+pub use ops::files::write_out;
 pub use store::blobs::{BlobStore, retry_transient};
 pub use store::search::hits_sql;

@@ -1221,6 +1221,12 @@ fn an_export_follows_the_rules_for_paths() {
         "each package has its own id"
     );
 
+    if cfg!(windows) {
+        let forward = path.to_str().unwrap().replace('\\', "/");
+        let third = side.call("package_export", export(Path::new(&forward), true));
+        assert_eq!(third["path"], json!(path));
+    }
+
     let missing = dir.path().join("missing").join("a.buhin");
     fails(&side.buhin, "package_export", export(&missing, false), "io");
     rejects(

@@ -10,15 +10,17 @@ mod session;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
+use buhin_core::home::Home;
 use buhin_core::op::{CallMeta, OpKind};
-use buhin_core::{Error, Result};
+use buhin_core::{Buhin, Error, Result};
 use clap::CommandFactory;
 use serde_json::json;
 
 use crate::args::{Cli, Command, Global, OpArgs};
-use crate::output::{OutFile, ascii_json, write_error, write_line};
+use crate::output::{ascii_json, write_error, write_line};
 use crate::session::Session;
 
 fn main() -> ExitCode {
@@ -62,8 +64,8 @@ fn run() -> Result<()> {
     done.map_err(|error| Error::io(format!("cannot use stdin or stdout: {error}")))
 }
 
-/// Calls one operation. Whatever can be checked is checked before the store is opened, so that a
-/// write never commits with nowhere to put its result.
+/// Calls one operation. The input, `--raw` and the place of `--out` are checked before the
+/// operation runs, so that a write does not commit with nowhere to put its result.
 fn call(outer: Global, argv: Vec<OsString>) -> Result<()> {
     let mut argv = argv.into_iter();
     let name = argv.next().unwrap_or_default();
@@ -75,8 +77,11 @@ fn call(outer: Global, argv: Vec<OsString>) -> Result<()> {
         output::check_raw(&operation.output_schema, field)?;
     }
     let input = input::read(&args, operation)?;
+    // A relative path belongs to the working directory.
     let out = match &args.out {
-        Some(path) => Some(OutFile::open(path, args.force)?),
+        Some(path) => {
+            Some(std::path::absolute(path).map_err(|error| write_error(Some(path), &error))?)
+        }
         None => None,
     };
 
@@ -85,27 +90,40 @@ fn call(outer: Global, argv: Vec<OsString>) -> Result<()> {
         actor: global.actor().unwrap_or_default(),
         idempotency_key: args.idempotency_key,
     };
-    let result = match Session::new(global.home).call(operation.name, input, &meta) {
-        Ok(result) => result,
-        Err(error) => {
-            if let Some(out) = out {
-                out.discard();
-            }
-            return Err(error);
+    let home = Home::resolve(global.home)?;
+    let buhin = Buhin::open(&home)?;
+    let out = out.as_deref().map(|path| (&home, path, args.force));
+    deliver(out, operation.kind != OpKind::Read, || {
+        let result = buhin.call(operation.name, input, &meta)?;
+        match &args.raw {
+            Some(field) => output::raw(&result, field),
+            None => Ok(ascii_json(&result, args.pretty)? + "\n"),
         }
-    };
+    })
+}
 
-    let text = match &args.raw {
-        Some(field) => output::raw(&result, field)?,
-        None => ascii_json(&result, args.pretty)? + "\n",
+/// Prints the text that `produce` returns, or makes it the file of `--out`: the home, the path
+/// and whether to replace a file.
+fn deliver(
+    out: Option<(&Home, &Path, bool)>,
+    is_write: bool,
+    produce: impl FnOnce() -> Result<String>,
+) -> Result<()> {
+    let mut is_done = false;
+    let produce = || {
+        let text = produce()?;
+        is_done = true;
+        Ok(text)
     };
-    let written = match out {
-        Some(out) => out.finish(&text),
-        None => print(&text),
+    let delivered = match out {
+        Some((home, path, force)) => buhin_core::write_out(home, path, force, |file| {
+            file.write_all(produce()?.as_bytes())
+                .map_err(|error| write_error(Some(path), &error))
+        }),
+        None => produce().and_then(|text| print(&text).map_err(|error| write_error(None, &error))),
     };
-    written.map_err(|error| {
-        let error = write_error(args.out.as_deref(), &error);
-        if operation.kind == OpKind::Read {
+    delivered.map_err(|error| {
+        if !(is_done && is_write) {
             return error;
         }
         error.with_hint(
@@ -119,4 +137,44 @@ fn print(text: &str) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     stdout.write_all(text.as_bytes())?;
     stdout.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use buhin_core::testkit::TestHome;
+
+    use super::*;
+
+    #[test]
+    fn a_result_without_a_file_says_that_the_write_took_effect() {
+        let (store, files) = (TestHome::new(), TestHome::new());
+        let path = files.home().root().join("x.json");
+        for (is_write, force) in [(true, false), (true, true), (false, false), (false, true)] {
+            let out = Some((store.home(), path.as_path(), force));
+            let error = deliver(out, is_write, || {
+                // Another program takes the name while the operation runs.
+                fs::create_dir(&path).unwrap();
+                Ok("text".to_owned())
+            })
+            .unwrap_err();
+            let hint = error.hint().unwrap();
+            assert_eq!(hint.contains("did take effect"), is_write, "{hint}");
+            // Only the directory: no temporary file is left.
+            assert_eq!(fs::read_dir(files.home().root()).unwrap().count(), 1);
+            fs::remove_dir(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_failed_operation_is_reported_as_it_is() {
+        let (store, files) = (TestHome::new(), TestHome::new());
+        let path = files.home().root().join("x.json");
+        for out in [None, Some((store.home(), path.as_path(), false))] {
+            let error = deliver(out, true, || Err(Error::busy())).unwrap_err();
+            assert_eq!(error, Error::busy());
+        }
+        assert_eq!(fs::read_dir(files.home().root()).unwrap().count(), 0);
+    }
 }

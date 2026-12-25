@@ -543,17 +543,33 @@ Idempotency rows are kept forever in version 1.
   `invalid_input`. A destination that is an existing directory gets the stored
   safe filename appended. An existing file is not replaced unless
   `overwrite: true`. Output files are written to a temporary file beside the
-  destination and renamed. The output returns the absolute path written.
+  destination and renamed. The output returns the absolute path written, with the
+  separators of the platform.
   A source that is not a regular file (a directory, a pipe, a device) is `io`. The
   files of the store's own database (`buhin.db`, `buhin.db-wal`, `buhin.db-shm`) are
-  `invalid_input` as a source and are never opened, because on Unix closing them would
+  `invalid_input` as a source and are not opened, because on Unix closing them would
   drop SQLite's locks. The directory of a destination must exist (`io` otherwise),
   also when the path ends in a separator, and must not be inside the store
-  (`invalid_input`), whichever path leads there. The one exception is a new file
-  `tmp/upload-…`, which the web view makes for a download and removes when it was
-  sent. On Windows a file name that contains
+  (`invalid_input`), whichever path leads there. The rule of the store wins: a missing
+  directory whose nearest existing parent is in the store is `invalid_input`. The one
+  exception is a new file `tmp/upload-…`, which the web view makes for a download and
+  removes when it was sent. On Windows a file name that contains
   a colon or ends with a dot or a space is `invalid_input`. A destination that exists
   and is neither a file nor a link is `io`, with `overwrite` too.
+- Accepted limits of these rules:
+  - Without `overwrite` the name is first claimed with an empty file, because a link does
+    not work on every file system. A reader can see the file empty for a moment, and a
+    process killed at that point leaves it; `overwrite: true` repairs it. When other content
+    is found in the claim before the rename, it is kept and the call is `conflict`. Another
+    empty file, and content that arrives between this check and the rename, is replaced.
+  - The checks of a source and of a destination use the path twice, so the caller must not
+    move or relink the directories of a path during the call.
+  - A missing directory in the store that is given through a share or a second mount is
+    `io`, because only a new file shows that such a path leads into the store. Nothing is
+    written.
+  - Windows recognises a file of the database as a source by its path only, not through a hard
+    link or a share. That is harmless: a lock belongs to the handle there, and the file is
+    only read. A blob of the store may be a source, because it is only read.
 - Non-fatal findings go in a `warnings: [string]` output field.
 - Outputs omit `null` and empty collections, except the `items` of a list.
 
@@ -614,10 +630,22 @@ buhin guide               how an agent should use Buhin
   JSON, with no newline added; the field has to be a required string of the output
   schema. `--out <file>` writes the output to a file instead of stdout
   (`buhin bom_export project=lamp format=csv --raw content --out bom.csv`) and
-  replaces an existing file only with `--force`. Both are checked, and the file is
-  opened, before the call, so a write does not commit with nowhere to put its
-  result. When the output of a write still cannot be written, the `io` error says
-  that the operation took effect.
+  replaces an existing file only with `--force`. Both are checked before the call, so
+  a write does not commit with nowhere to put its result. When the output of a write
+  still cannot be written, the error says that the operation took effect.
+- `--out` goes through `buhin_core::write_out`, the writer that operations use for a
+  destination, and has the same guarantees (section 5, "Paths"): no path inside the
+  store, `tmp/upload-…` included, nothing new left after an error, and an old file
+  unchanged until the complete output replaces it. A relative path belongs to the
+  working directory, and an existing directory or a device is `io`. The store is opened
+  first; then the path is checked and a temporary file made beside it, the operation
+  runs, and the file gets its name last. A process killed in between can leave
+  `.buhin-*.tmp` there. On Windows a file that is read-only or that another program holds
+  open is noticed only in that last step: the old content stays, and the error says that
+  the operation took effect. `--force` replaces a symbolic link itself with the file and
+  leaves its target unchanged; a link to a directory is refused.
+- The lines of `buhin batch`, `--json -` and `--json-file` are read into memory whole and
+  have no size limit: they are the caller's own input.
 - `buhin batch` answers line N of the input with line N of the output, malformed
   and blank lines included. Request: `{"op", "input"?, "idempotency_key"?}`;
   response: `{"ok": true, "result"}` or `{"ok": false, "error"}`. It opens the
