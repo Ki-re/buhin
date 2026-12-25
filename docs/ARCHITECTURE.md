@@ -625,7 +625,7 @@ buhin ops                 list operations
 buhin schema <op>         input and output JSON Schema: {"input": …, "output": …}
 buhin batch               JSON Lines on stdin → JSON Lines on stdout, one transaction per line
 buhin mcp                 MCP stdio server
-buhin serve               web view and HTTP API (feature `web`; arrives with v0.2)
+buhin serve               web view and HTTP API (feature `web`)
 buhin guide               how an agent should use Buhin
 ```
 

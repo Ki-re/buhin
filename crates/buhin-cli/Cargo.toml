@@ -1,6 +1,6 @@
 [package]
 name = "buhin-cli"
-description = "The buhin command line, batch mode and MCP server"
+description = "The buhin command line, batch mode, MCP server and web server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,8 +10,13 @@ publish.workspace = true
 name = "buhin"
 path = "src/main.rs"
 
+[features]
+default = ["web"]
+web = ["dep:buhin-web"]
+
 [dependencies]
 buhin-core = { path = "../buhin-core" }
+buhin-web = { path = "../buhin-web", optional = true }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -134,6 +134,7 @@ name = "buhin-cli"
 version = "0.1.0"
 dependencies = [
  "buhin-core",
+ "buhin-web",
  "clap",
  "serde",
  "serde_json",

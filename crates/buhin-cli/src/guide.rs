@@ -77,7 +77,25 @@ Many calls at once
 
 Each line takes effect on its own: a failed line does not undo the lines before it or stop \
 the lines after it. The exit code is 0 even when lines failed, so check `ok` on every line.
+";
 
+#[cfg(feature = "web")]
+const SERVE_SECTION: &str = "\
+Web view and HTTP API
+
+`buhin serve` serves the web view and HTTP API on `127.0.0.1:7341` by default (override with \
+`--bind <addr>`). Binding outside loopback requires `--public-origin <origin>` and uses an access \
+token from `--token`, `BUHIN_TOKEN`, or one generated and printed on start.
+
+  GET  /api/v1/ops         list the operations available over HTTP
+  POST /api/v1/ops/<op>    call one operation with a JSON object body
+
+";
+
+#[cfg(not(feature = "web"))]
+const SERVE_SECTION: &str = "";
+
+const OPERATIONS_HEADER: &str = "\
 Operations
 
 R reads, W writes, W! writes and requires an idempotency key; paths means that it reads or \
@@ -86,7 +104,10 @@ writes a local file.
 
 /// The whole guide.
 pub fn guide() -> String {
-    format!("{INSTRUCTIONS}\n{COMMAND_LINE}\n{}", operation_list())
+    format!(
+        "{INSTRUCTIONS}\n{COMMAND_LINE}\n{SERVE_SECTION}{OPERATIONS_HEADER}\n{}",
+        operation_list()
+    )
 }
 
 /// One line per operation: name, kind, paths marker and the first sentence of its description.
@@ -162,7 +183,7 @@ mod tests {
                 .iter()
                 .any(|operation| operation.input_schema["properties"].get(word).is_some())
         };
-        let text = [INSTRUCTIONS, COMMAND_LINE].concat();
+        let text = [INSTRUCTIONS, COMMAND_LINE, SERVE_SECTION, OPERATIONS_HEADER].concat();
         let names: Vec<_> = text
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
             // The names in capitals are environment variables.

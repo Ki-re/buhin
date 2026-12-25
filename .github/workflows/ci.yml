@@ -31,4 +31,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo clippy --locked -p buhin-cli --all-targets --no-default-features -- -D warnings
       - run: cargo test --locked --workspace --all-features
+      - run: cargo test --locked -p buhin-cli --no-default-features
