@@ -4,9 +4,10 @@
 mod support;
 
 use serde_json::{Value, json};
+use support::busy::while_busy;
 use support::check::Page;
 use support::forms::{Filled, HOSTILE};
-use support::http::{Answer, Site};
+use support::http::{Answer, Site, answer};
 
 const FORM: &str = "#part-form";
 
@@ -47,9 +48,34 @@ fn a_part_keeps_everything_that_was_entered() {
     assert_eq!(page.texts("h1"), ["Add part"]);
     assert_eq!(page.form(FORM).get("stock_unit"), "pcs");
     assert_eq!(page.texts("input[type=checkbox]").len(), 0);
-    let mut labels = page.texts("#part-form label");
-    labels.retain(|label| label.contains('('));
-    assert_eq!(labels, ["Name (required)", "Category (required)"]);
+    assert_eq!(
+        page.texts("#part-form label"),
+        [
+            "Name (required)",
+            "Category (required)",
+            "Stock unit",
+            "Quantity in stock",
+            "Location",
+            "Manufacturer",
+            "MPN",
+            "Package",
+            "Parameters",
+            "Length in mm",
+            "Width in mm",
+            "Height in mm",
+            "Diameter in mm",
+            "Pin pitch in mm",
+            "Pin count",
+            "Row spacing in mm",
+            "Weight in g",
+            "Mounting holes",
+            "Notes on dimensions",
+            "Tags",
+            "Description",
+            "Notes",
+            "Extra data"
+        ]
+    );
     assert_eq!(
         page.texts("#part-form .field-hint"),
         [
@@ -377,7 +403,10 @@ fn an_entry_with_a_line_break_is_shown_and_kept() {
         "tags": ["smd", "two\nlines"], "params": {"remark": "a\nb", "tolerance": "1%"},
     }));
     let url = format!("/parts/{part}/edit");
-    let kept = site.page(&url).texts("#part-form .recorded-text");
+    let page = site.page(&url);
+    let says = "Not shown above, because it has a line break. Saving keeps it:";
+    assert_eq!(page.texts("#part-form .sentence"), [says, says]);
+    let kept = page.texts("#part-form .recorded-text");
     assert_eq!(kept, ["remark: a\nb", "two\nlines"]);
     let form = edit_form(&site, &part, &[("tags", "reel"), ("params", "")]);
     saved(&site.submit(&form));
@@ -479,6 +508,49 @@ fn a_form_that_is_not_complete_or_too_old_is_refused() {
     }
     assert_eq!(site.stored(&part)["name"], "10k");
     assert_eq!(total(&site), 1);
+    site.assert_consistent();
+}
+
+/// Takes as long as a write waits for another one: 30 seconds.
+#[test]
+fn a_busy_store_gives_the_form_and_the_question_back() {
+    let site = Site::new();
+    let part = site.add_part(json!({}));
+    let archive = format!("/parts/{part}/archive");
+    let forms = [
+        new_form(&site, &[("name", "11k")]),
+        edit_form(&site, &part, &[("name", "11k")]),
+        site.get(&archive).form("main form"),
+    ];
+    let answers = while_busy(&site, || {
+        site.runtime.block_on(async {
+            let sent = forms.each_ref().map(|form| {
+                let request = site.submit_request(form);
+                tokio::spawn(answer(site.router.clone(), request))
+            });
+            let mut answers = Vec::new();
+            for one in sent {
+                answers.push(one.await.unwrap());
+            }
+            answers
+        })
+    });
+    for (answer, form) in answers.into_iter().zip(&forms) {
+        let page = Page {
+            confirmation: form.action == archive,
+            ..Page::new(&form.action, "")
+        };
+        let page = answer.assert_page_with(503, page);
+        let says = "the inventory is busy and nothing was saved. Submit the form again.";
+        assert!(page.alert().contains(says), "{}", page.alert());
+        let again = page.form("main form");
+        assert_eq!(again.action, form.action);
+        for name in ["name", "idempotency_key"] {
+            assert_eq!(again.get(name), form.get(name), "{name}");
+        }
+    }
+    assert_eq!(total(&site), 1);
+    assert_eq!(site.stored(&part)["name"], "10k");
     site.assert_consistent();
 }
 
