@@ -1,7 +1,5 @@
 //! The rules for paths a caller gives (ARCHITECTURE section 5, "Conventions").
 
-use std::borrow::Cow;
-use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -54,9 +52,9 @@ pub(super) fn open_source(
     check_size: impl FnOnce(&str, u64) -> Result<()>,
 ) -> Result<File> {
     let source = absolute(home, field, Path::new(path))?;
-    let unreadable = |error: io::Error| failed("read", &source, &error).with_hint(CHECK_SOURCE);
+    let unreadable = |error: io::Error| failed("read", source, &error).with_hint(CHECK_SOURCE);
     // Before it is opened, because opening or reading a pipe waits for its writer.
-    let metadata = fs::metadata(&source).map_err(unreadable)?;
+    let metadata = fs::metadata(source).map_err(unreadable)?;
     let canonical = source.canonicalize().map_err(unreadable)?;
     if !is_regular_file(&metadata, &canonical) {
         return Err(Error::io(format!("`{path}` is not a file")).with_hint(CHECK_SOURCE));
@@ -71,7 +69,7 @@ pub(super) fn open_source(
         .with_hint("Choose another file; the database is in use."));
     }
     check_size(field, metadata.len())?;
-    File::open(&source).map_err(unreadable)
+    File::open(source).map_err(unreadable)
 }
 
 /// Creates the file `dest`, or `filename` in the directory `dest`, with what `write` writes.
@@ -115,8 +113,7 @@ fn write_file(
     overwrite: bool,
     write: impl FnOnce(&mut File) -> Result<()>,
 ) -> Result<PathBuf> {
-    let mut target = absolute(home, caller.field, path)?.into_owned();
-    let mut sent_name = path.file_name();
+    let mut target = absolute(home, caller.field, path)?.to_owned();
     let last = path.as_os_str().as_encoded_bytes().last();
     if target.is_dir() {
         let Some(filename) = filename else {
@@ -127,15 +124,13 @@ fn write_file(
             });
         };
         target.push(filename);
-        sent_name = None;
     } else if last.is_some_and(|last| std::path::is_separator(char::from(*last))) {
-        return Err(no_directory(home, caller, &target));
+        return Err(no_directory(home, caller, path));
     }
     // Windows would create the file before the colon and write to a hidden stream of it, and it
-    // would leave out dots and spaces at the end. `absolute` may have left them out already.
+    // would leave out dots and spaces at the end.
     let name = target.file_name().unwrap_or_default().as_encoded_bytes();
-    let sent_name = sent_name.map_or(name, OsStr::as_encoded_bytes);
-    if cfg!(windows) && (name.contains(&b':') || matches!(sent_name.last(), Some(b'.' | b' '))) {
+    if cfg!(windows) && (name.contains(&b':') || matches!(name.last(), Some(b'.' | b' '))) {
         return Err(Error::invalid_input(
             caller.field,
             format!(
@@ -348,43 +343,33 @@ fn not_a_file(caller: &Caller, target: &Path) -> Error {
 /// Accepts an absolute path on a drive, without a call to the file system: Windows offers the
 /// sign-in of the user to the machine of a share as soon as it is asked about a path there.
 ///
-/// Only the returned path may reach the file system: the one that was sent can have a parent on a
-/// share, as in `//?/UNC/host/share/../../../C:/x`.
-fn absolute<'a>(home: &Home, field: &str, path: &'a Path) -> Result<Cow<'a, Path>> {
+/// The path is judged and used as it was sent. One that starts with a drive stays on that drive
+/// however Windows reads the rest: `..` cannot leave the root of a drive, and the long form is
+/// taken literally. So the path and every ancestor of it are there. Nothing else is accepted.
+fn absolute<'a>(home: &Home, field: &str, path: &'a Path) -> Result<&'a Path> {
     if !path.is_absolute() {
         return Err(
             Error::invalid_input(field, format!("`{field}` must be an absolute path"))
                 .with_hint("Send the full path of the file, starting at the root of the disk."),
         );
     }
-    // The path as Windows reads it, which is only text too: `//?/C:/x` is on a drive, and
-    // `//?/C:/../UNC/host/share/x` is not. Other systems have no prefix.
-    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-    let is_elsewhere = |path: &Path| {
-        matches!(
-            path.components().next(),
-            Some(Component::Prefix(prefix))
-                if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-        )
-    };
+    // Other systems have no prefix.
+    let is_elsewhere = matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    );
     // The user may keep the store on a share, and the web view its temporary files in the store.
-    let is_accepted = !is_elsewhere(&full) || path.parent() == Some(&home.tmp());
-    if !is_accepted {
+    if is_elsewhere && path.parent() != Some(&home.tmp()) {
         return Err(Error::invalid_input(
             field,
             format!("`{field}` must be on a local disk; a share or a device is not opened"),
         )
         .with_hint(
-            "Copy the file to a local disk, or map the share to a drive letter, and send that path.",
+            r"Send a path that starts with a drive, such as `C:\dir\file`. For a share, copy the file to a local disk or map the share to a drive letter first.",
         ));
     }
-    // A path that is on a drive as sent stays as it is, with a dot or a space at its end.
-    let is_rewritten = is_elsewhere(path) && !is_elsewhere(&full);
-    Ok(if is_rewritten {
-        full.into()
-    } else {
-        path.into()
-    })
+    Ok(path)
 }
 
 fn file_exists(caller: &Caller, target: &Path) -> Error {
@@ -758,9 +743,8 @@ mod tests {
                     r"c:\x",
                     r"\\?\C:\x",
                     r"\\?\c:\x",
-                    "//?/C:/x",
-                    "//?/c:/x",
-                    "//?/UNC/../C:/x",
+                    // A device, but of this computer.
+                    r"C:\x\NUL",
                 ][..],
                 None,
             ),
@@ -779,12 +763,25 @@ mod tests {
                     r"\\.\pipe\x",
                     r"\\.\C:\x",
                     r"\\.\NUL",
-                    // Windows reads this as the device too.
-                    r"C:\x\NUL",
                     r"\\?\Volume{0}\x",
-                    "//?/C:/../UNC/host.invalid/share/x",
-                    // Windows does not find this form either.
                     r"\\?\C:/x",
+                    // Shares by their text, although Windows reads some of them as a drive.
+                    "//?/C:/x",
+                    "//?/c:/x",
+                    "//?/UNC/../C:/x",
+                    "//?/C:/../UNC/host.invalid/share/x",
+                    "//?/UNC/host.invalid/share/../../../Q:/missing/x",
+                    // Windows leaves out the name of these shares.
+                    r"\\host.invalid\.",
+                    r"\\host.invalid\..",
+                    r"\\host.invalid\...",
+                    r"\\host.invalid\ ",
+                    r"\\host.invalid\. ",
+                    "//host.invalid/.",
+                    "//host.invalid/..",
+                    "//host.invalid/...",
+                    "//host.invalid/ ",
+                    "//host.invalid/./..",
                 ],
                 Some(ELSEWHERE),
             ),
@@ -804,60 +801,21 @@ mod tests {
             for path in paths {
                 let error = absolute(&home, "path", Path::new(path)).err();
                 assert_eq!(error.as_ref().map(Error::message), refusal, "{path}");
+                let code = error.as_ref().map(Error::code);
+                assert_eq!(code, refusal.map(|_| ErrorCode::InvalidInput), "{path}");
             }
         }
     }
 
     #[cfg(windows)]
     #[test]
-    fn the_path_that_was_checked_is_the_one_that_is_used() {
+    fn an_accepted_path_is_returned_unchanged() {
         let home = Home::resolve(Some(PathBuf::from(r"C:\home"))).unwrap();
-        // Only text, because the file system would ask the host about a parent of the sent path.
-        for (path, expected) in [
-            (
-                "//?/UNC/host.invalid/share/../../../Q:/missing/x",
-                r"\\?\Q:\missing\x",
-            ),
-            ("//?/C:/x", r"\\?\C:\x"),
-            // Unchanged, so that a name that Windows changes is still seen.
-            (r"\\?\C:\x.", r"\\?\C:\x."),
-            ("C:/a/../x ", "C:/a/../x "),
-        ] {
+        // The writer refuses such names, so it has to see them.
+        for path in [r"C:\x.", r"C:\x ", "C:/a/../x ", r"\\?\C:\x.", r"\\?\C:\x "] {
             let used = absolute(&home, "path", Path::new(path)).unwrap();
-            assert_eq!(used.as_os_str(), expected, "{path}");
+            assert_eq!(used.as_os_str(), path);
         }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_destination_in_another_form_of_a_drive_follows_the_same_rules() {
-        let (_dir, home, folder) = setup();
-        let sent = |name: &str| {
-            let folder = folder.display().to_string().replace('\\', "/");
-            format!("//?/UNC/../{folder}/{name}")
-        };
-        let export = |name: &str| {
-            let error = write_dest(&home, &sent(name), "", false, |_| panic!("called"));
-            error.unwrap_err().message().to_owned()
-        };
-        // The message shows which path the search for an existing parent used.
-        for name in ["missing/", "missing/x"] {
-            let message = export(name);
-            assert!(
-                message.starts_with(r"there is no directory `\\?\"),
-                "{message}"
-            );
-        }
-        for name in ["x.", "x ", "x:y", "x:y/a/.."] {
-            assert_eq!(
-                export(name),
-                "the file name in `dest` must not contain `:` or end with a dot or a space",
-                "{name}"
-            );
-        }
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
-        write_dest(&home, &sent("x"), "", false, |_| Ok(())).unwrap();
-        assert!(folder.join("x").is_file());
     }
 
     #[cfg(windows)]
@@ -889,8 +847,8 @@ mod tests {
             );
             assert_eq!(
                 error.hint().unwrap(),
-                "Copy the file to a local disk, or map the share to a drive letter, and send that \
-                 path."
+                "Send a path that starts with a drive, such as `C:\\dir\\file`. For a share, copy \
+                 the file to a local disk or map the share to a drive letter first."
             );
         }
     }

@@ -671,13 +671,10 @@ fn the_long_form_of_a_drive_is_accepted() {
     let setup = Setup::new();
     let source = setup.file("a.step", "x").canonicalize().unwrap();
     assert!(text(&source).starts_with(r"\\?\"));
-    let forward = PathBuf::from(text(&source).replace('\\', "/"));
-    for (source, name) in [(source, "b.step"), (forward, "c.step")] {
-        let output = setup.add(&source, json!({}));
-        let id = output["attachment"]["id"].as_str().unwrap();
-        setup.export(id, &source.with_file_name(name));
-        assert_eq!(fs::read(setup.path(name)).unwrap(), b"x");
-    }
+    let output = setup.add(&source, json!({}));
+    let id = output["attachment"]["id"].as_str().unwrap();
+    setup.export(id, &source.with_file_name("b.step"));
+    assert_eq!(fs::read(setup.path("b.step")).unwrap(), b"x");
     setup.check();
 }
 

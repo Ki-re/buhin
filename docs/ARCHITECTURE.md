@@ -572,6 +572,8 @@ Idempotency rows are kept forever in version 1.
   - A drive letter that the user mapped to a share, and a link or junction on a local disk
     that leads to a share, are the user's own configuration and are followed. `BUHIN_HOME`
     and `--home` are too, and are not checked.
+  - `//?/C:/…`, the long form of a drive written with `/`, is `invalid_input` as a path of an
+    operation, because its text is that of a share. `C:/…` and `\\?\C:\…` are accepted.
   - A missing directory in the store that is given through a mapped drive or a second mount is
     `io`, because only a new file shows that such a path leads into the store. Nothing is
     written.
@@ -645,7 +647,9 @@ buhin guide               how an agent should use Buhin
   destination, and has the same guarantees (section 5, "Paths"): no path inside the
   store, `tmp/upload-…` included, nothing new left after an error, and an old file
   unchanged until the complete output replaces it. A relative path belongs to the
-  working directory. On Windows a share or a device, `NUL` included, is `invalid_input`;
+  working directory. The command line makes the path absolute first, so on Windows
+  `--out //?/C:/…` arrives as `\\?\C:\…` and is accepted, unlike as a path of an
+  operation. On Windows a share or a device, `NUL` included, is `invalid_input`;
   elsewhere a device is `io`, as an existing directory is everywhere. The store is opened
   first; then the path is checked and a temporary file made beside it, the operation
   runs, and the file gets its name last. A process killed in between can leave
