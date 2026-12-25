@@ -44,6 +44,13 @@ impl Drop for TempFile {
     }
 }
 
+/// The path of such a file, as an operation takes it.
+pub(crate) fn path_text(path: &Path) -> Result<&str> {
+    path.to_str().ok_or_else(|| {
+        Error::io("the path of the store has characters that cannot be written as text")
+    })
+}
+
 /// Removes the files that a process left behind when it was killed.
 pub(crate) fn sweep_stale(home: &Home) {
     let Ok(entries) = fs::read_dir(home.tmp()) else {
