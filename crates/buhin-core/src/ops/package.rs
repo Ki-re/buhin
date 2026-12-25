@@ -566,8 +566,10 @@ impl Op for PackageImport {
         and merges offers and files. Stock is ignored unless `stock: apply`, and then posted only \
         for new parts. Other writers wait from the start of the import's transaction to its \
         commit and may get `busy`; they can repeat their call. Parts under `conflicts` were not \
-        imported. When you repeat an import for them, use a new idempotency key; the old one \
-        returns the old result. Their `reason`: `similar`: compare with `local` (the list \
+        imported. Send an idempotency key; without one, calling again can still import a part that \
+        the first call reported as a conflict. When you repeat an import for them, use a new \
+        idempotency key; the old one returns the old result. Their `reason`: `similar`: compare \
+        with `local` (the list \
         of stored parts may be incomplete); `allow_duplicates: true` applies to the whole file, \
         so repeat with it only if all its similar parts are different components; \
         `several_targets`: the id is one stored part, the manufacturer and MPN another; if one of \

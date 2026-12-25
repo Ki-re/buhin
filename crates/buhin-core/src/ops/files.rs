@@ -157,6 +157,7 @@ fn write_file(
     if directory.starts_with(root) && !is_download {
         return Err(inside_store(caller));
     }
+    refuse_non_file(caller, &target)?;
 
     let temp_name = format!(".buhin-{}.tmp", Uuid::now_v7());
     let temp = parent.join(&temp_name);
@@ -178,16 +179,65 @@ fn write_file(
     placed.map(|()| target)
 }
 
+/// Whether `target` names a Windows device namespace path such as `C:\dir\NUL`.
+fn is_windows_device(target: &Path) -> bool {
+    cfg!(windows)
+        && std::path::absolute(target).is_ok_and(|abs| {
+            matches!(
+                abs.components().next(),
+                Some(Component::Prefix(prefix))
+                    if matches!(prefix.kind(), Prefix::DeviceNS(_))
+            )
+        })
+}
+
+/// Whether `metadata` and `target` describe a regular file on disk, not a directory or device.
+fn is_regular_target(metadata: &Metadata, target: &Path) -> bool {
+    metadata.is_file()
+        && (!cfg!(windows)
+            || match target.canonicalize() {
+                Ok(canonical) => is_on_disk(&canonical),
+                Err(_) => true,
+            })
+}
+
+/// Refuses a target that exists and is not a regular file, before creating a temporary file.
+fn refuse_non_file(caller: &Caller, target: &Path) -> Result<()> {
+    if is_windows_device(target) {
+        return Err(not_a_file(caller, target));
+    }
+    match retry_transient(|| fs::symlink_metadata(target)) {
+        Ok(metadata) if metadata.is_symlink() => match retry_transient(|| fs::metadata(target)) {
+            Ok(pointed) if !is_regular_target(&pointed, target) => Err(not_a_file(caller, target)),
+            Ok(_) | Err(_) => Ok(()),
+        },
+        Ok(metadata) if !is_regular_target(&metadata, target) => Err(not_a_file(caller, target)),
+        Ok(_) | Err(_) => Ok(()),
+    }
+}
+
 /// Refuses a target that exists, unless it is a file to overwrite.
 fn check_existing(caller: &Caller, target: &Path, overwrite: bool) -> Result<()> {
+    if is_windows_device(target) {
+        return Err(not_a_file(caller, target));
+    }
     let metadata = match retry_transient(|| fs::symlink_metadata(target)) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         // A name that cannot be looked up, such as one that is too long, cannot be created either.
         Err(error) => return Err(failed("write", target, &error).with_hint(CHECK_DEST)),
     };
-    // A link counts as a file and is replaced itself, unless it leads to a directory.
-    if target.is_dir() || !(metadata.is_file() || metadata.is_symlink()) {
+    // A link counts as a file and is replaced itself, unless its target exists and is not a file.
+    let is_target_file = if metadata.is_symlink() {
+        match retry_transient(|| fs::metadata(target)) {
+            Ok(pointed) => is_regular_target(&pointed, target),
+            Err(error) if error.kind() == ErrorKind::NotFound => true,
+            Err(error) => return Err(failed("write", target, &error).with_hint(CHECK_DEST)),
+        }
+    } else {
+        is_regular_target(&metadata, target)
+    };
+    if !is_target_file {
         return Err(not_a_file(caller, target));
     }
     if overwrite {
@@ -298,14 +348,28 @@ fn is_on_disk(path: &Path) -> bool {
 fn shows_in_store(home: &Home, directory: &Path, name: &str) -> bool {
     // A share or a mount can also start inside the store.
     let starts = [home.root().to_owned(), home.blobs(), home.tmp()];
-    directory
+    let in_known_root = directory
         .ancestors()
         .filter_map(|ancestor| directory.strip_prefix(ancestor).ok())
         .any(|rest| {
             starts
                 .iter()
                 .any(|start| start.join(rest).join(name).exists())
-        })
+        });
+    in_known_root || shows_in_blob_fan_out(home, name)
+}
+
+/// Whether `name` appears in any blob fan-out directory, such as one mounted under another name.
+fn shows_in_blob_fan_out(home: &Home, name: &str) -> bool {
+    let Ok(entries) = fs::read_dir(home.blobs()) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_type()
+            .is_ok_and(|kind| kind.is_dir() || kind.is_symlink())
+            && entry.path().join(name).exists()
+    })
 }
 
 /// Whether the canonical path of what exists there is inside the store.
@@ -337,7 +401,7 @@ fn no_directory(home: &Home, caller: &Caller, directory: &Path) -> Error {
 
 fn not_a_file(caller: &Caller, target: &Path) -> Error {
     Error::io(format!("`{}` exists and is not a file", target.display()))
-        .with_hint(format!("Choose another `{}`.", caller.name))
+        .with_hint(format!("Give the path of a file for `{}`.", caller.name))
 }
 
 /// Accepts an absolute path on a drive, without a call to the file system: Windows offers the
@@ -428,7 +492,7 @@ mod tests {
                     "`{}` exists and is not a file",
                     folder.join("sub").display()
                 ),
-                "Choose another `dest`.",
+                "Give the path of a file for `dest`.",
             ),
             (
                 home.root().join("x"),
@@ -484,7 +548,10 @@ mod tests {
         for force in [false, true] {
             assert_eq!(
                 export(&folder, force),
-                (ErrorCode::Io, "Choose another `--out`.".to_owned())
+                (
+                    ErrorCode::Io,
+                    "Give the path of a file for `--out`.".to_owned()
+                )
             );
             assert_eq!(export(home.root(), force).0, ErrorCode::InvalidInput);
             // A name that is too long is noticed before `write` runs.
@@ -551,7 +618,98 @@ mod tests {
             assert!(shows_in_store(&home, &directory, "new"), "{inside}");
             assert!(!shows_in_store(&home, &directory, "other"), "{inside}");
         }
-        assert!(!shows_in_store(&home, &mount, "new"));
+        assert!(shows_in_store(&home, &mount, "new"));
+        assert!(!shows_in_store(&home, &mount, "other"));
+    }
+
+    #[test]
+    fn a_mounted_blob_directory_under_another_name_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::resolve(Some(dir.path().join("home"))).unwrap();
+        let fan_out = home.blobs().join("ab");
+        fs::create_dir_all(&fan_out).unwrap();
+        let marker = fan_out.join("new");
+        fs::write(&marker, "").unwrap();
+        let exports = dir.path().join("exports");
+        assert!(shows_in_store(&home, &exports, "new"));
+        assert!(!shows_in_store(&home, &exports, "other"));
+        fs::remove_file(&marker).unwrap();
+        assert!(!shows_in_store(&home, &exports, "new"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_device_or_link_to_a_device_is_not_replaced() {
+        let (_dir, home, folder) = setup();
+        let link = folder.join("link");
+        std::os::unix::fs::symlink("/dev/null", &link).unwrap();
+        for path in [link.as_path(), Path::new("/dev/null")] {
+            for overwrite in [false, true] {
+                for error in [
+                    write_dest(&home, path.to_str().unwrap(), "", overwrite, |_| {
+                        panic!("called")
+                    })
+                    .unwrap_err(),
+                    write_out(&home, path, overwrite, |_| panic!("called")).unwrap_err(),
+                ] {
+                    assert_eq!(error.code(), ErrorCode::Io);
+                    assert!(error.message().contains("is not a file"), "{error}");
+                    assert!(
+                        error.hint().unwrap().contains("Give the path of a file"),
+                        "{error}"
+                    );
+                }
+            }
+        }
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+
+        // A dangling link and a link to a regular file still behave as existing files.
+        let dangling = folder.join("dangling");
+        std::os::unix::fs::symlink(folder.join("missing"), &dangling).unwrap();
+        let regular_target = folder.join("target");
+        fs::write(&regular_target, "target").unwrap();
+        let regular_link = folder.join("regular_link");
+        std::os::unix::fs::symlink(&regular_target, &regular_link).unwrap();
+
+        for path in [&dangling, &regular_link] {
+            let error = write_dest(&home, path.to_str().unwrap(), "", false, |_| {
+                panic!("called")
+            })
+            .unwrap_err();
+            assert_eq!(error.code(), ErrorCode::Conflict);
+            let error = write_out(&home, path, false, |_| panic!("called")).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::Conflict);
+        }
+        write_dest(&home, dangling.to_str().unwrap(), "", true, |_| Ok(())).unwrap();
+        assert!(fs::symlink_metadata(&dangling).unwrap().is_file());
+        write_out(&home, &regular_link, true, |_| Ok(())).unwrap();
+        assert!(fs::symlink_metadata(&regular_link).unwrap().is_file());
+        assert_eq!(fs::read_to_string(&regular_target).unwrap(), "target");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_device_path_in_a_directory_is_refused_as_not_a_file() {
+        let (_dir, home, folder) = setup();
+        let path = folder.join("NUL");
+        for overwrite in [false, true] {
+            for error in [
+                write_dest(&home, path.to_str().unwrap(), "", overwrite, |_| {
+                    panic!("called")
+                })
+                .unwrap_err(),
+                write_out(&home, &path, overwrite, |_| panic!("called")).unwrap_err(),
+            ] {
+                assert_eq!(error.code(), ErrorCode::Io);
+                assert!(error.message().contains("is not a file"), "{error}");
+                assert!(
+                    error.hint().unwrap().contains("Give the path of a file"),
+                    "{error}"
+                );
+            }
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
     }
 
     #[test]

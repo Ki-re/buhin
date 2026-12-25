@@ -407,6 +407,42 @@ fn out_replaces_a_link_and_not_its_target() {
     assert_clean(test.home());
 }
 
+#[cfg(unix)]
+#[test]
+fn out_does_not_replace_a_link_to_a_device() {
+    let test = TestHome::new();
+    let home = test.home().root();
+    let files = TestHome::new();
+    let folder = files.home().root();
+    let link = folder.join("link");
+    std::os::unix::fs::symlink("/dev/null", &link).unwrap();
+    for path in [link.to_str().unwrap(), "/dev/null"] {
+        for arguments in [
+            vec!["store_info", "--out", path],
+            vec!["store_info", "--out", path, "--force"],
+            create("a", &["name=A", "--out", path]),
+            create("a", &["name=A", "--out", path, "--force"]),
+        ] {
+            let error = run(home, &arguments).error(1, "io");
+            assert!(
+                error["message"].as_str().unwrap().contains("is not a file"),
+                "{error}"
+            );
+            assert!(
+                error["hint"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Give the path of a file"),
+                "{error}"
+            );
+        }
+    }
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(part_count(home), 0);
+    assert_eq!(names(folder), ["link"]);
+    assert_clean(test.home());
+}
+
 /// Windows shows that a file cannot be replaced only when it is tried.
 #[cfg(windows)]
 #[test]

@@ -563,6 +563,48 @@ fn a_link_is_a_file_that_exists() {
     setup.check();
 }
 
+#[cfg(unix)]
+#[test]
+fn a_device_or_link_to_one_is_not_replaced() {
+    let setup = Setup::new();
+    let id = setup.attach("a.step", "x");
+    let link = setup.path("link");
+    std::os::unix::fs::symlink("/dev/null", &link).unwrap();
+    for dest in [text(&link), "/dev/null"] {
+        for overwrite in [false, true] {
+            let error = setup.export_fails(&id, dest, overwrite, "io");
+            assert!(error.message().contains("is not a file"), "{error}");
+            assert!(
+                error.hint().unwrap().contains("Give the path of a file"),
+                "{error}"
+            );
+        }
+    }
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(setup.names(), ["a.step", "link"]);
+    setup.check();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_device_in_a_directory_is_not_replaced() {
+    let setup = Setup::new();
+    let id = setup.attach("a.step", "x");
+    let folder = setup.path("cad");
+    fs::create_dir(&folder).unwrap();
+    let dest = folder.join("NUL");
+    for overwrite in [false, true] {
+        let error = setup.export_fails(&id, text(&dest), overwrite, "io");
+        assert!(error.message().contains("is not a file"), "{error}");
+        assert!(
+            error.hint().unwrap().contains("Give the path of a file"),
+            "{error}"
+        );
+    }
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    setup.check();
+}
+
 #[test]
 fn nothing_is_exported_into_the_store() {
     let setup = Setup::new();
