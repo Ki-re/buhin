@@ -4,11 +4,13 @@
 mod support;
 
 use std::fs;
+use std::io::Cursor;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use buhin_core::Buhin;
 use buhin_core::op::CallMeta;
+use buhin_core::package::{Package, write_package};
 use buhin_web::pages::sharing;
 use buhin_web::temp::TempFile;
 use serde_json::{Value, json};
@@ -57,6 +59,14 @@ fn send(site: &Site, action: &str, changes: &[(&str, &str)], file: &[u8], status
         .assert_page(status, action)
 }
 
+/// A page that shows text like [`HOSTILE`].
+fn hostile(url: &str) -> Page<'_> {
+    Page {
+        hostile: true,
+        ..Page::new(url, "")
+    }
+}
+
 fn update(site: &Site, part: &str, patch: Value) {
     let revision = site.stored(part)["revision"].clone();
     let input = json!({"part_id": part, "expected_revision": revision, "patch": patch});
@@ -87,12 +97,12 @@ fn blobs(site: &Site) -> usize {
     files(&site.home().blobs())
 }
 
-/// Adds a file to a part through its page.
+/// Adds a file to a part through its page. Its content is its name.
 #[track_caller]
 fn attach(site: &Site, part: &str, filename: &str, notes: &str) {
     let form = site.page(&format!("/parts/{part}")).form("#file-form");
     let form = form.with(&[("notes", notes)]);
-    let added = site.submit_file(&form, filename, b"content");
+    let added = site.submit_file(&form, filename, filename.as_bytes());
     added.assert_leads_to(&format!("/parts/{part}?notice=saved"));
 }
 
@@ -188,6 +198,33 @@ fn the_page_has_both_forms() {
 }
 
 #[test]
+fn the_text_of_the_page_is_never_markup() {
+    let site = Site::new();
+    site.add_part(json!({}));
+    let slug = site.add_project(HOSTILE);
+    let page = site.get("/sharing");
+    let page = page.assert_page_with(200, hostile("/sharing"));
+    let option = format!("{HOSTILE} ({slug})");
+    assert_eq!(page.texts("#export-project option"), ["None", &option]);
+
+    // `HOSTILE` in each value of the query.
+    let text = "%3Cb%20title%3D%22x%22%3E%26%27";
+    let url = format!("/sharing/export?parts={text}&project={text}&include_stock={text}");
+    let page = site.get(&url).assert_page_with(422, hostile(&url));
+    let controls = ["export-parts", "export-project", "export-include_stock"];
+    assert_eq!(page.invalid(), controls);
+
+    let values = ["on_conflict", "allow_duplicates", "stock"].map(|name| (name, HOSTILE));
+    for action in [IMPORT, CHECK] {
+        let form = form(&site, action, &values);
+        let page = site.submit_file(&form, "x.buhin", b"x");
+        let page = page.assert_page_with(422, hostile(action));
+        assert_eq!(page.invalid().len(), 3);
+    }
+    site.assert_consistent();
+}
+
+#[test]
 fn without_parts_there_is_nothing_to_export() {
     let site = Site::new();
     let assert_empty = || {
@@ -268,7 +305,7 @@ fn assert_export_error(site: &Site, query: &str, control: &str, text: &str) {
 #[test]
 fn an_export_that_is_not_possible_explains_itself() {
     let site = Site::new();
-    site.add_part(json!({}));
+    let part = site.add_part(json!({}));
     site.add_project("Desk lamp");
     for (query, control, text) in EXPORT_ERRORS {
         assert_export_error(&site, query, control, text);
@@ -287,7 +324,14 @@ fn an_export_that_is_not_possible_explains_itself() {
         assert_eq!(form.get(name), value);
     }
     // An id is no option of the select, although the operation takes one.
-    let project = site.output("project_get", &json!({"project": "desk-lamp"}));
+    let slug = site.add_project("Clock");
+    let lines = json!({"project": slug, "lines": [{"part_id": part, "quantity": 1}]});
+    site.output("bom_set_lines", &lines);
+    downloaded(
+        &site,
+        &format!("/sharing/export?parts=project&project={slug}"),
+    );
+    let project = site.output("project_get", &json!({"project": slug}));
     let id = project["project"]["id"].as_str().unwrap();
     let gone = "this choice is no longer available. Choose again.";
     let query = format!("parts=project&project={id}");
@@ -345,7 +389,9 @@ fn sender() -> (Site, String, String) {
 #[test]
 fn an_import_brings_the_parts_in_once() {
     let (from, resistor, wire) = sender();
-    let file = package(&from, json!({"all": true, "include_stock": true}));
+    // Neither the order of the names nor that of the ids.
+    let parts_of_file = json!({"part_ids": [wire, resistor], "include_stock": true});
+    let file = package(&from, parts_of_file);
     let site = Site::new();
     let page = send(&site, IMPORT, &[], &file, 200);
     assert_eq!(page.texts("title"), ["Import finished · Buhin"]);
@@ -357,14 +403,12 @@ fn an_import_brings_the_parts_in_once() {
     assert_eq!(page.texts(".alert-success"), [counts]);
     assert_eq!(page.texts("h2"), ["Created"]);
     assert_eq!(page.texts("thead th"), ["Part", "Reason"]);
-    let mut rows = cells(&page, "Created");
-    rows.sort();
-    assert_eq!(rows, [["10k resistor", ""], ["Wire", ""]]);
-    let mut links = hrefs(&page, "th a");
-    links.sort();
-    let mut expected = [&resistor, &wire].map(|part| format!("/parts/{part}"));
-    expected.sort();
-    assert_eq!(links, expected);
+    assert_eq!(
+        cells(&page, "Created"),
+        [["Wire", ""], ["10k resistor", ""]]
+    );
+    let links = [&wire, &resistor].map(|part| format!("/parts/{part}"));
+    assert_eq!(hrefs(&page, "th a"), links);
     assert_eq!(page.attribute("main > .actions a", "href"), "/parts");
     assert_eq!(page.texts("main > .actions a"), ["Show parts"]);
 
@@ -382,10 +426,10 @@ fn an_import_brings_the_parts_in_once() {
         let page = send(&site, IMPORT, changes, &file, 200);
         let counts = "Import finished: 0 parts created, 0 replaced, 2 skipped, 0 in conflict.";
         assert_eq!(page.texts(".alert-success"), [counts]);
-        for row in cells(&page, "Skipped") {
-            assert_eq!(row[1], "You already have this part.");
-        }
-        assert_eq!(hrefs(&page, "th a").len(), 2);
+        let have = "You already have this part.";
+        let rows = [["Wire", have], ["10k resistor", have]];
+        assert_eq!(cells(&page, "Skipped"), rows);
+        assert_eq!(hrefs(&page, "th a"), links);
         assert_eq!((parts(&site), site.movements()), (2, 0));
     }
     from.assert_consistent();
@@ -411,18 +455,23 @@ fn the_stock_of_a_file_is_added_on_request() {
 
 #[test]
 fn a_stored_part_is_replaced_only_on_request() {
-    let (from, resistor, _) = sender();
+    let (from, resistor, wire) = sender();
     let site = Site::new();
     send(&site, IMPORT, &[], &everything(&from), 200);
     update(&from, &resistor, json!({"description": "Thick film."}));
-    let file = package(&from, json!({"part_ids": [resistor]}));
+    update(&from, &wire, json!({"description": "Red."}));
+    let file = package(&from, json!({"part_ids": [wire, resistor]}));
     send(&site, IMPORT, &[("on_conflict", "skip")], &file, 200);
     assert_eq!(site.stored(&resistor)["description"], Value::Null);
     let page = send(&site, IMPORT, &[("on_conflict", "replace")], &file, 200);
-    let counts = "Import finished: 0 parts created, 1 replaced, 0 skipped, 0 in conflict.";
+    let counts = "Import finished: 0 parts created, 2 replaced, 0 skipped, 0 in conflict.";
     assert_eq!(page.texts(".alert-success"), [counts]);
-    assert_eq!(cells(&page, "Replaced"), [["10k resistor", ""]]);
-    assert_eq!(hrefs(&page, "th a"), [format!("/parts/{resistor}")]);
+    assert_eq!(
+        cells(&page, "Replaced"),
+        [["Wire", ""], ["10k resistor", ""]]
+    );
+    let links = [&wire, &resistor].map(|part| format!("/parts/{part}"));
+    assert_eq!(hrefs(&page, "th a"), links);
     assert_eq!(site.stored(&resistor)["description"], "Thick film.");
     site.assert_consistent();
 }
@@ -449,55 +498,57 @@ fn a_conflict_names_the_stored_parts() {
     let metres = part(&site, "Metres", metres);
 
     update(&from, &shared, json!({"mpn": "S2"}));
-    part(&from, "Second", maker("S1"));
+    let second = part(&from, "Second", maker("S1"));
     update(&from, &several, json!({"mpn": "M2"}));
-    part(&from, HOSTILE, json!({}));
-    part(&from, "Pieces", maker("U1"));
+    let looks_alike = part(&from, HOSTILE, json!({}));
+    let pieces = part(&from, "Pieces", maker("U1"));
+    // Neither the order of the names nor that of the ids.
+    let of_file = [&several, &pieces, &shared, &looks_alike, &archived, &second];
+    let file = package(&from, json!({"part_ids": of_file}));
     let before = (parts(&site), site.stored(&several), site.stored(&metres));
 
     let form = form(&site, IMPORT, &[("on_conflict", "replace")]);
-    let page = site.submit_file(&form, "x.buhin", &everything(&from));
-    let hostile = Page {
-        hostile: true,
-        ..Page::new(IMPORT, "")
-    };
-    let page = page.assert_page_with(200, hostile);
+    let page = site.submit_file(&form, "x.buhin", &file);
+    let page = page.assert_page_with(200, hostile(IMPORT));
     let counts = "Warning: import finished: 0 parts created, 0 replaced, 0 skipped, 6 in \
                   conflict.";
     assert_eq!(page.texts(".alert-warning"), [counts]);
     assert_eq!(page.texts("h2"), ["Conflicts"]);
-    let rows = cells(&page, "Conflicts");
     let shares = "Another part of the file matches the same part of yours: “Shared”.";
     let looks = format!(
         "It looks like “{HOSTILE}”. If all such parts of the file are different components, \
          import it again with “Import parts that may be duplicates”."
     );
     let expected = [
-        ("Shared", shares),
-        ("Second", shares),
-        (
-            "Archived",
-            "“Archived” is archived. Restore it, then import again.",
-        ),
-        (
+        [
+            "Several",
+            "It matches different parts of yours: “Several”, “Other”. Correct their \
+             manufacturer or MPN, then import again.",
+        ],
+        [
             "Pieces",
             "“Metres” has another stock unit, which cannot be changed.",
-        ),
-        (HOSTILE, &looks),
+        ],
+        ["Shared", shares],
+        [HOSTILE, &looks],
+        [
+            "Archived",
+            "“Archived” is archived. Restore it, then import again.",
+        ],
+        ["Second", shares],
     ];
-    for (name, reason) in expected {
-        let row = [name.to_owned(), reason.to_owned()];
-        assert!(rows.contains(&row.to_vec()), "{row:?}: {rows:?}");
-    }
-    let row = rows.iter().find(|row| row[0] == "Several").unwrap();
-    assert!(row[1].starts_with("It matches different parts of yours: “"));
-    assert!(row[1].contains("“Several”") && row[1].contains("“Other”"));
-    assert!(row[1].ends_with(". Correct their manufacturer or MPN, then import again."));
-    let links = hrefs(&page, "td a");
-    assert_eq!(links.len(), 7, "one, but two of “Several”: {links:?}");
-    for part in [&shared, &several, &other, &archived, &metres, &similar] {
-        assert!(links.contains(&format!("/parts/{part}")), "{links:?}");
-    }
+    assert_eq!(cells(&page, "Conflicts"), expected);
+    let to = |parts: &[&String]| -> Vec<_> {
+        let parts = parts.iter();
+        parts.map(|part| format!("/parts/{part}")).collect()
+    };
+    let matched = [
+        &several, &other, &metres, &shared, &similar, &archived, &shared,
+    ];
+    assert_eq!(hrefs(&page, "td a"), to(&matched));
+    // Without a link: the part that matches several, and the one that is only similar.
+    let names = [&metres, &shared, &archived, &shared];
+    assert_eq!(hrefs(&page, "th a"), to(&names));
     let after = (parts(&site), site.stored(&several), site.stored(&metres));
     assert_eq!(after, before);
 
@@ -506,6 +557,53 @@ fn a_conflict_names_the_stored_parts() {
     let page = send(&site, IMPORT, &duplicates, &everything(&from), 200);
     assert_eq!(cells(&page, "Created"), [[HOSTILE, ""]]);
     assert_eq!(parts(&site), before.0 + 1);
+    site.assert_consistent();
+}
+
+#[test]
+fn a_part_with_too_many_offers_or_files_is_a_conflict() {
+    let from = Site::new();
+    let site = Site::new();
+    let offers = from.add_part(json!({"name": "Offers"}));
+    let files = from.add_part(json!({"name": "Files"}));
+    send(&site, IMPORT, &[], &everything(&from), 200);
+    // Each store is within the limits of 100 offers and 200 files, but not both together.
+    for (site, store) in [(&from, "a"), (&site, "b")] {
+        for number in 0..60 {
+            site.add_offer(&offers, json!({"sku": format!("{store}{number}")}));
+        }
+        let buhin = Buhin::open(site.home()).unwrap();
+        let content = TempFile::new(site.home()).unwrap();
+        fs::write(content.path(), store).unwrap();
+        for number in 0..101 {
+            let input = json!({"part_id": files, "path": content.path(),
+                "filename": format!("{store}{number}.txt")});
+            let meta = CallMeta::default();
+            buhin.call("attachment_add", input, &meta).unwrap();
+        }
+    }
+    let state = || [&offers, &files].map(|part| site.stored(part));
+    let before = state();
+    let file = package(&from, json!({"part_ids": [offers, files]}));
+    let page = send(&site, IMPORT, &[("on_conflict", "replace")], &file, 200);
+    let counts = "Warning: import finished: 0 parts created, 0 replaced, 0 skipped, 2 in \
+                  conflict.";
+    assert_eq!(page.texts(".alert-warning"), [counts]);
+    let rows = [
+        [
+            "Offers",
+            "“Offers” would have too many offers. Remove some, then import again.",
+        ],
+        [
+            "Files",
+            "“Files” would have too many files. Remove some, then import again.",
+        ],
+    ];
+    assert_eq!(cells(&page, "Conflicts"), rows);
+    let links = [&offers, &files].map(|part| format!("/parts/{part}"));
+    assert_eq!(hrefs(&page, "th a"), links);
+    assert_eq!(hrefs(&page, "td a"), links);
+    assert_eq!(state(), before);
     site.assert_consistent();
 }
 
@@ -526,8 +624,9 @@ fn a_warning_of_an_import_is_shown() {
 // The check.
 
 #[test]
-fn a_check_shows_the_file_and_changes_nothing() {
-    let (from, resistor, _) = sender();
+fn a_check_shows_the_file() {
+    let (from, resistor, wire) = sender();
+    from.add_offer(&resistor, json!({"sku": "C2"}));
     let created = json!({"part_ids": [resistor], "name": "Lamp", "author": "Example Lab",
         "include_stock": true});
     let file = package(&from, created);
@@ -562,7 +661,7 @@ fn a_check_shows_the_file_and_changes_nothing() {
         "resistor",
         "0805",
         "Yageo RC0805",
-        "1",
+        "2",
         "1",
         "250 pcs",
     ];
@@ -572,22 +671,89 @@ fn a_check_shows_the_file_and_changes_nothing() {
     assert_eq!((parts(&site), site.movements(), blobs(&site)), (0, 0, 0));
 
     // Without stock and author, and with what to look at before sharing.
-    from.add_part(json!({"name": "LED", "category": "led", "notes": "Keep dry."}));
-    let page = send(&site, CHECK, &[], &everything(&from), 200);
+    let led = from.add_part(json!({"name": "LED", "category": "led", "notes": "Keep dry."}));
+    // Neither the order of the names nor that of the ids.
+    let file = package(&from, json!({"part_ids": [wire, led, resistor]}));
+    let page = send(&site, CHECK, &[], &file, 200);
     let title = "Warning: check these points.";
     assert_eq!(page.texts(".alert-title"), [title]);
     let warnings = page.texts(".alert-warning li");
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].starts_with("1 of the parts have notes"));
     assert_eq!(page.texts("dt"), ["Name", "Created"]);
-    let rows = cells(&page, "Parts in the file");
-    let led = ["LED", "led", "", "", "0", "0", ""].map(str::to_owned);
-    assert!(rows.contains(&led.to_vec()), "{rows:?}");
-    assert_eq!(rows.len(), 3);
-    assert!(rows.iter().all(|row| row[6].is_empty()), "{rows:?}");
+    let rows = [
+        ["Wire", "other", "", "", "0", "0", ""],
+        ["LED", "led", "", "", "0", "0", ""],
+        [
+            "10k resistor",
+            "resistor",
+            "0805",
+            "Yageo RC0805",
+            "2",
+            "1",
+            "",
+        ],
+    ];
+    assert_eq!(cells(&page, "Parts in the file"), rows);
     assert_eq!((parts(&site), blobs(&site)), (0, 0));
     from.assert_consistent();
     site.assert_consistent();
+}
+
+/// Whatever the form says about an import.
+#[test]
+fn a_check_changes_nothing() {
+    let (from, resistor, _) = sender();
+    let site = Site::new();
+    let first = package(
+        &from,
+        json!({"part_ids": [resistor], "include_stock": true}),
+    );
+    send(&site, IMPORT, &[("stock", "apply")], &first, 200);
+    update(&from, &resistor, json!({"description": "Thick film."}));
+    from.add_offer(&resistor, json!({"sku": "C2"}));
+    attach(&from, &resistor, "new.txt", "");
+    from.add_part(json!({"name": "LED", "category": "led", "initial_stock": 5}));
+    let file = package(&from, json!({"all": true, "include_stock": true}));
+
+    let state = || {
+        let log = site.output("stock_log", &json!({}));
+        (site.stored(&resistor), log, parts(&site), blobs(&site))
+    };
+    let before = state();
+    let page = send(&site, CHECK, &CHANGED, &file, 200);
+    assert_eq!(page.texts("h1"), ["Contents of the file"]);
+    assert_eq!(state(), before);
+
+    // The import of the same form does change all of it.
+    let page = send(&site, IMPORT, &CHANGED, &file, 200);
+    let counts = "Import finished: 2 parts created, 1 replaced, 0 skipped, 0 in conflict.";
+    assert_eq!(page.texts(".alert-success"), [counts]);
+    let after = state();
+    assert_ne!(after.0["revision"], before.0["revision"]);
+    assert_ne!(after.1, before.1);
+    assert_eq!((after.2, after.3), (3, 2));
+    site.assert_consistent();
+}
+
+#[test]
+fn a_file_without_parts_says_so() {
+    let (from, ..) = sender();
+    let mut manifest = Package::open(Cursor::new(everything(&from)))
+        .unwrap()
+        .manifest;
+    manifest.parts.clear();
+    let mut file = Cursor::new(Vec::new());
+    write_package(&manifest, |_| Ok(&b""[..]), &mut file).unwrap();
+    let page = send(&Site::new(), CHECK, &[], file.get_ref(), 200);
+    assert_eq!(page.texts("h1"), ["Contents of the file"]);
+    assert_eq!(page.texts(".alert-success"), ["The file is valid."]);
+    let empty = page.texts(".empty-state p");
+    assert_eq!(
+        empty,
+        ["The file contains no parts.", "Choose another file."]
+    );
+    assert_eq!(page.texts("table").len(), 0);
 }
 
 #[test]
@@ -611,11 +777,7 @@ fn the_text_of_a_file_is_never_markup() {
     for (action, status) in [(CHECK, 200), (IMPORT, 200), (IMPORT, 200)] {
         let form = form(&site, action, &[("stock", "apply")]);
         let page = site.submit_file(&form, HOSTILE.replace('"', "").as_str(), &file);
-        let hostile = Page {
-            hostile: true,
-            ..Page::new(action, "")
-        };
-        let page = page.assert_page_with(status, hostile);
+        let page = page.assert_page_with(status, hostile(action));
         assert_eq!(page.texts("tbody th"), [HOSTILE]);
         // A listing is not shown before the part is.
         assert!(!page.text().contains("https://example.com"));
