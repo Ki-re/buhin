@@ -306,6 +306,45 @@ fn out_does_not_write_into_the_store() {
     assert_clean(test.home());
 }
 
+#[cfg(windows)]
+#[test]
+fn out_does_not_open_a_share_or_a_device() {
+    let test = TestHome::new();
+    let home = test.home().root();
+    for path in [
+        r"\\host.invalid\share\x.json",
+        r"\\?\UNC\host.invalid\share\x.json",
+        "NUL",
+    ] {
+        for arguments in [
+            vec!["store_info", "--out", path],
+            vec!["store_info", "--out", path, "--force"],
+            create("a", &["name=A", "--out", path]),
+            create("a", &["name=A", "--out", path, "--force"]),
+        ] {
+            let error = run(home, &arguments).error(2, "invalid_input");
+            assert_eq!(error["details"]["field"], "out", "{path}");
+        }
+    }
+    assert_eq!(part_count(home), 0);
+    assert_clean(test.home());
+}
+
+#[cfg(windows)]
+#[test]
+fn out_accepts_the_long_form_of_a_drive_with_slashes() {
+    let test = TestHome::new();
+    // Not a store, only a directory for the file.
+    let files = TestHome::new();
+    let folder = files.home().root().canonicalize().unwrap();
+    let file = folder.join("x.json");
+    let sent = file.to_str().unwrap().replace('\\', "/");
+    assert!(sent.starts_with("//?/"));
+    let written = run(test.home().root(), &["store_info", "--out", &sent]);
+    assert_eq!((written.exit, written.stdout.as_str()), (0, ""));
+    assert!(file.is_file());
+}
+
 #[test]
 fn a_write_without_a_place_for_its_result_has_no_effect() {
     let test = TestHome::new();

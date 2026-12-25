@@ -51,7 +51,7 @@ pub(super) fn open_source(
     path: &str,
     check_size: impl FnOnce(&str, u64) -> Result<()>,
 ) -> Result<File> {
-    let source = absolute(field, Path::new(path))?;
+    let source = absolute(home, field, Path::new(path))?;
     let unreadable = |error: io::Error| failed("read", source, &error).with_hint(CHECK_SOURCE);
     // Before it is opened, because opening or reading a pipe waits for its writer.
     let metadata = fs::metadata(source).map_err(unreadable)?;
@@ -113,7 +113,7 @@ fn write_file(
     overwrite: bool,
     write: impl FnOnce(&mut File) -> Result<()>,
 ) -> Result<PathBuf> {
-    let mut target = absolute(caller.field, path)?.to_owned();
+    let mut target = absolute(home, caller.field, path)?.to_owned();
     let last = path.as_os_str().as_encoded_bytes().last();
     if target.is_dir() {
         let Some(filename) = filename else {
@@ -340,14 +340,36 @@ fn not_a_file(caller: &Caller, target: &Path) -> Error {
         .with_hint(format!("Choose another `{}`.", caller.name))
 }
 
-fn absolute<'a>(field: &str, path: &'a Path) -> Result<&'a Path> {
-    if path.is_absolute() {
-        return Ok(path);
+/// Accepts an absolute path on a drive, without a call to the file system: Windows offers the
+/// sign-in of the user to the machine of a share as soon as it is asked about a path there.
+///
+/// The path is judged and used as it was sent. One that starts with a drive stays on that drive
+/// however Windows reads the rest: `..` cannot leave the root of a drive, and the long form is
+/// taken literally. So the path and every ancestor of it are there. Nothing else is accepted.
+fn absolute<'a>(home: &Home, field: &str, path: &'a Path) -> Result<&'a Path> {
+    if !path.is_absolute() {
+        return Err(
+            Error::invalid_input(field, format!("`{field}` must be an absolute path"))
+                .with_hint("Send the full path of the file, starting at the root of the disk."),
+        );
     }
-    Err(
-        Error::invalid_input(field, format!("`{field}` must be an absolute path"))
-            .with_hint("Send the full path of the file, starting at the root of the disk."),
-    )
+    // Other systems have no prefix.
+    let is_elsewhere = matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    );
+    // The user may keep the store on a share, and the web view its temporary files in the store.
+    if is_elsewhere && path.parent() != Some(&home.tmp()) {
+        return Err(Error::invalid_input(
+            field,
+            format!("`{field}` must be on a local disk; a share or a device is not opened"),
+        )
+        .with_hint(
+            r"Send a path that starts with a drive, such as `C:\dir\file`. For a share, copy the file to a local disk or map the share to a drive letter first.",
+        ));
+    }
+    Ok(path)
 }
 
 fn file_exists(caller: &Caller, target: &Path) -> Error {
@@ -706,6 +728,131 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn only_a_path_on_a_drive_is_accepted() {
+        const RELATIVE: &str = "`path` must be an absolute path";
+        const ELSEWHERE: &str = "`path` must be on a local disk; a share or a device is not opened";
+        let home = Home::resolve(Some(PathBuf::from(r"C:\home"))).unwrap();
+        // Only text: nothing here reaches the file system.
+        for (paths, refusal) in [
+            (
+                &[
+                    r"C:\x",
+                    "C:/x",
+                    r"c:\x",
+                    r"\\?\C:\x",
+                    r"\\?\c:\x",
+                    // A device, but of this computer.
+                    r"C:\x\NUL",
+                ][..],
+                None,
+            ),
+            (
+                &[
+                    r"\\host.invalid\share\x",
+                    "//host.invalid/share/x",
+                    r"\/host.invalid\share\x",
+                    r"\\host.invalid\share",
+                    r"\\?\UNC\host.invalid\share\x",
+                    r"\\?\unc\host.invalid\share\x",
+                    "//?/UNC/host.invalid/share/x",
+                    r"\\?\UNC/host.invalid/share/x",
+                    r"\\.\UNC\host.invalid\share\x",
+                    r"\\?\GLOBALROOT\Device\Mup\host.invalid\share\x",
+                    r"\\.\pipe\x",
+                    r"\\.\C:\x",
+                    r"\\.\NUL",
+                    r"\\?\Volume{0}\x",
+                    r"\\?\C:/x",
+                    // Shares by their text, although Windows reads some of them as a drive.
+                    "//?/C:/x",
+                    "//?/c:/x",
+                    "//?/UNC/../C:/x",
+                    "//?/C:/../UNC/host.invalid/share/x",
+                    "//?/UNC/host.invalid/share/../../../Q:/missing/x",
+                    // Windows leaves out the name of these shares.
+                    r"\\host.invalid\.",
+                    r"\\host.invalid\..",
+                    r"\\host.invalid\...",
+                    r"\\host.invalid\ ",
+                    r"\\host.invalid\. ",
+                    "//host.invalid/.",
+                    "//host.invalid/..",
+                    "//host.invalid/...",
+                    "//host.invalid/ ",
+                    "//host.invalid/./..",
+                ],
+                Some(ELSEWHERE),
+            ),
+            (
+                &[
+                    r"\\host.invalid",
+                    r"\\host.invalid\",
+                    r"\\host.invalid\\share\x",
+                    r"\\\host.invalid\share\x",
+                    r"\??\UNC\host.invalid\share\x",
+                    "C:x",
+                    r"\x",
+                ],
+                Some(RELATIVE),
+            ),
+        ] {
+            for path in paths {
+                let error = absolute(&home, "path", Path::new(path)).err();
+                assert_eq!(error.as_ref().map(Error::message), refusal, "{path}");
+                let code = error.as_ref().map(Error::code);
+                assert_eq!(code, refusal.map(|_| ErrorCode::InvalidInput), "{path}");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_accepted_path_is_returned_unchanged() {
+        let home = Home::resolve(Some(PathBuf::from(r"C:\home"))).unwrap();
+        // The writer refuses such names, so it has to see them.
+        for path in [r"C:\x.", r"C:\x ", "C:/a/../x ", r"\\?\C:\x.", r"\\?\C:\x "] {
+            let used = absolute(&home, "path", Path::new(path)).unwrap();
+            assert_eq!(used.as_os_str(), path);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_temporary_files_of_a_home_on_a_share_are_accepted() {
+        let home = Home::resolve(Some(PathBuf::from(r"\\host.invalid\share\home"))).unwrap();
+        assert!(absolute(&home, "path", &home.tmp().join("upload-1")).is_ok());
+        for path in [
+            home.root().join("x"),
+            home.tmp().join("a").join("x"),
+            PathBuf::from(r"\\host.invalid\share\x"),
+        ] {
+            assert!(absolute(&home, "path", &path).is_err(), "{path:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_share_is_refused_with_a_hint() {
+        let home = Home::resolve(Some(PathBuf::from(r"C:\home"))).unwrap();
+        for field in ["path", "dest", "out"] {
+            let path = Path::new(r"\\host.invalid\share\x");
+            let error = absolute(&home, field, path).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::InvalidInput);
+            assert_eq!(error.details()["field"], field);
+            assert_eq!(
+                error.message(),
+                format!("`{field}` must be on a local disk; a share or a device is not opened")
+            );
+            assert_eq!(
+                error.hint().unwrap(),
+                "Send a path that starts with a drive, such as `C:\\dir\\file`. For a share, copy \
+                 the file to a local disk or map the share to a drive letter first."
+            );
+        }
+    }
+
     #[test]
     fn a_directory_is_not_a_regular_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -721,10 +868,10 @@ mod tests {
         let metadata = fs::metadata(file.path()).unwrap();
         for (path, expected) in [
             (r"\\?\C:\a.step", true),
-            (r"\\?\UNC\server\share\a.step", true),
-            (r"\\?\UNC\localhost\pipe\name", false),
-            (r"\\?\UNC\localhost\PIPE\name", false),
-            (r"\\?\UNC\localhost\IPC$\name", false),
+            (r"\\?\UNC\host.invalid\share\a.step", true),
+            (r"\\?\UNC\host.invalid\pipe\name", false),
+            (r"\\?\UNC\host.invalid\PIPE\name", false),
+            (r"\\?\UNC\host.invalid\IPC$\name", false),
             (r"\\?\pipe\name", false),
             (r"\\.\pipe\name", false),
         ] {
