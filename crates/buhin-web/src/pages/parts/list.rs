@@ -12,7 +12,7 @@ use maud::Html;
 
 use super::{Fields, Page, all_parts, column, empty_inventory, first_choice, plain};
 use crate::format::{amounts, counted, parse_param, quantity};
-use crate::page::{self, Failure, PageRequest, Values};
+use crate::page::{Failure, PageRequest, Paging, Values, href};
 use crate::problem::{Answer, ControlPlace, FormPlace, Problem, answer};
 use crate::ui::badge::{Badge, badge};
 use crate::ui::button::{Variant, link_button};
@@ -24,12 +24,8 @@ use crate::ui::filter_form::{FilterForm, filter_form};
 use crate::ui::form::Prefix;
 use crate::ui::link::link;
 use crate::ui::list::list;
-use crate::ui::pagination::{Pagination, pagination};
 use crate::ui::table::{Column, ColumnKind, table};
 use crate::ui::{join, recorded_text};
-
-/// The rows of one page.
-pub(super) const PAGE: u32 = 50;
 
 const PATH: &str = "/parts";
 
@@ -71,15 +67,11 @@ pub(super) fn show(request: &PageRequest) -> Result<Response, Failure> {
         offset: 0,
     })?;
     let suppliers = &suppliers.output;
-    let page: u64 = match values.get("page").parse() {
-        Ok(0) | Err(_) => 1,
-        Ok(page) => page,
-    };
+    let paging = Paging::of(values);
     let found = filter(values, catalog)
         .map_err(Failure::Invalid)
         .and_then(|input| {
-            let offset = (page - 1).saturating_mul(PAGE.into());
-            let offset = u32::try_from(offset).unwrap_or(u32::MAX);
+            let offset = paging.offset();
             let input = PartSearchInput { offset, ..input };
             Ok(request.run::<PartSearch>(input)?.output)
         });
@@ -102,7 +94,7 @@ pub(super) fn show(request: &PageRequest) -> Result<Response, Failure> {
         Ok(found) => Ok(Page {
             list_count: Some(&counted(found.total.unsigned_abs(), "part", "parts")),
             content: vec![list(
-                &[&[form(None)], &rows(values, page, &found)[..]].concat(),
+                &[&[form(None)], &rows(request, paging, &found)?[..]].concat(),
             )],
             ..shown
         }
@@ -324,25 +316,23 @@ fn is_filtered(values: &Values) -> bool {
 }
 
 /// The table and the way to the other pages, or what takes their place.
-fn rows(values: &Values, page: u64, found: &PartSearchOutput) -> Vec<Html> {
-    let to_page = |page: u64| {
-        let page = page.to_string();
-        let filter = CONTROLS
-            .iter()
-            .map(|control| (control.name, values.get(control.name)));
-        let query: Vec<_> = filter.chain([("page", page.as_str())]).collect();
-        page::href(PATH, &query)
-    };
-    let total = found.total.unsigned_abs();
+fn rows(
+    request: &PageRequest,
+    paging: Paging,
+    found: &PartSearchOutput,
+) -> Result<Vec<Html>, Failure> {
+    let values = request.query();
+    let names = CONTROLS.iter().map(|control| control.name);
+    let filters: Vec<_> = names.map(|name| (name, values.get(name))).collect();
     if found.items.is_empty() {
-        return vec![match total {
-            0 if !is_filtered(values) => empty_inventory(),
+        return Ok(vec![match found.total {
+            0 if !is_filtered(values) => empty_inventory(to_archived(request)?),
             0 => no_match(values.optional("query")),
             _ => empty_state(&[
                 join(&[&"This page is after the last one."]),
-                link(&to_page(1), join(&[&"Show the first page"])),
+                link(&href(PATH, &filters), join(&[&"Show the first page"])),
             ]),
-        }];
+        }]);
     }
     let optional = |header, kind| Column {
         optional: true,
@@ -358,19 +348,22 @@ fn rows(values: &Values, page: u64, found: &PartSearchOutput) -> Vec<Html> {
         optional("Best price", ColumnKind::Number),
     ];
     let rows: Vec<_> = found.items.iter().map(row).collect();
-    let before = (page - 1).saturating_mul(PAGE.into());
-    let last = before + found.items.len() as u64;
-    let (previous, next) = (to_page(page - 1), to_page(page.saturating_add(1)));
-    vec![
+    Ok(vec![
         table("Parts", &columns, &rows),
-        pagination(&Pagination {
-            first: before + 1,
-            last,
-            total,
-            previous: (page > 1).then_some(&previous),
-            next: (last < total).then_some(&next),
-        }),
-    ]
+        paging.links(PATH, &filters, found.total),
+    ])
+}
+
+/// The way to the archived parts of a list that has no other. `None` when there are none.
+fn to_archived(request: &PageRequest) -> Result<Option<Html>, Failure> {
+    let input = PartSearchInput {
+        include_archived: true,
+        limit: 1,
+        ..all_parts()
+    };
+    let archived = request.run::<PartSearch>(input)?.output.total > 0;
+    let href = href(PATH, &[("archived", "true")]);
+    Ok(archived.then(|| join(&[&link(&href, join(&[&"Show archived parts"])), &"."])))
 }
 
 fn no_match(query: Option<&str>) -> Html {

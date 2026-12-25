@@ -38,8 +38,32 @@ fn a_list_without_rows_says_why() {
         empty("/parts?page=9"),
         ["This page is after the last one.Show the first page"]
     );
+    let first = site.page("/parts?category=resistor&page=9");
+    let first = first.attribute(".empty-state a", "href");
+    assert_eq!(first, "/parts?category=resistor");
     // As far as a number can go.
     site.page(&format!("/parts?page={}", u64::MAX));
+    site.assert_consistent();
+}
+
+#[test]
+fn a_list_of_archived_parts_alone_leads_to_them() {
+    let site = Site::new();
+    let archived = "a[href='/parts?archived=true']";
+    assert_eq!(site.page("/parts").texts(archived), [""; 0]);
+    let part = site.add_part(json!({}));
+    site.output("part_archive", &json!({"part_id": part}));
+    let page = site.page("/parts");
+    assert_eq!(
+        page.texts(".empty-state"),
+        ["The inventory is empty.Add a part or import a .buhin file.Show archived parts."]
+    );
+    assert_eq!(page.texts(archived), ["Show archived parts"]);
+    let page = site.page(&page.attribute(archived, "href"));
+    assert_eq!(names(&page), ["10k"]);
+    // A filter that finds nothing says so, and the ways out are those of any filter.
+    let page = site.page("/parts?in_stock=true");
+    assert_eq!(page.texts(archived), [""; 0]);
     site.assert_consistent();
 }
 
@@ -126,6 +150,14 @@ fn every_filter_works_and_stays_in_its_control() {
     ] {
         let option = format!("#filter-in_stock option[value='{value}']");
         assert_eq!(page.texts(&option), [text]);
+    }
+    for (name, text) in [
+        ("category", "Any category"),
+        ("supplier", "Any supplier"),
+        ("param", "Any parameter"),
+    ] {
+        let first = format!("#filter-{name} option:first-child[value='']");
+        assert_eq!(page.texts(&first), [text]);
     }
     for (query, found, active) in [
         ("query=match", &["match"][..], 0),

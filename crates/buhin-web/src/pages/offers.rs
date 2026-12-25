@@ -9,8 +9,11 @@ use buhin_core::ops::offers::{
     SupplierList, SupplierListInput,
 };
 use buhin_core::{Error, validate};
+use maud::Html;
 
-use super::parts::{Fields, Page, Question, confirm, explain, href, load, parents, refusal};
+use super::parts::{
+    ARCHIVED, Fields, Page, Question, confirm, explain, href, load, parents, refusal,
+};
 use crate::app::App;
 use crate::format::{
     entries, money, parse_date, parse_money, parse_quantity, quantity, supplier_text,
@@ -23,6 +26,7 @@ use crate::ui::code::code;
 use crate::ui::controls::Control;
 use crate::ui::description_list::description_list;
 use crate::ui::form::{Form, Prefix, Submit, form};
+use crate::ui::link::external_link;
 use crate::ui::sentence::sentence;
 use crate::ui::time::date;
 use crate::ui::{join, recorded_text};
@@ -115,6 +119,13 @@ fn show_edit(request: &PageRequest) -> Result<Response, Failure> {
     }
 }
 
+/// The link to the listing, or its URL as text when that is not valid.
+fn listing(offer: &Offer) -> Option<Html> {
+    let url = offer.url.as_deref()?;
+    let link = external_link(url, recorded_text::line(&offer.supplier));
+    Some(link.unwrap_or_else(|| recorded_text::line(url)))
+}
+
 /// The offer of an archived part.
 fn view(part: &Part, offer: &Offer) -> Response {
     let in_units = |number| quantity(number, &part.stock_unit);
@@ -128,7 +139,7 @@ fn view(part: &Part, offer: &Offer) -> Response {
     let values = [
         Some(recorded_text::line(&offer.supplier)),
         offer.sku.as_deref().map(code),
-        offer.url.as_deref().map(recorded_text::line),
+        listing(offer),
         Some(join(&[&offer.currency.as_str()])),
         Some(join(&[&in_units(offer.pack_qty)])),
         Some(join(&[&in_units(offer.moq)])),
@@ -139,11 +150,10 @@ fn view(part: &Part, offer: &Offer) -> Response {
     let items = CONTROLS.iter().zip(values);
     let items = items.filter_map(|(control, value)| Some((join(&[&control.label]), value?)));
     let items: Vec<_> = items.collect();
-    let title = join(&[&"This part is archived. Restore it to change it."]);
     Page {
         title: "Offer",
         parents: parents(part),
-        alert: Some(alert(Alert::Info, title, &[])),
+        alert: Some(alert(Alert::Info, join(&[&ARCHIVED]), &[])),
         content: vec![description_list(&items)],
         ..Page::EMPTY
     }
@@ -407,4 +417,30 @@ fn remove(request: &PageRequest, _: &Values) -> Result<Response, Failure> {
         RemoveOutcome::Retired => Notice::Retired,
     };
     Ok(redirect(format!("/parts/{part_id}"), notice)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::ui::testing::{elements, text};
+
+    #[test]
+    fn a_listing_url_that_is_not_valid_is_text() {
+        for (url, expected, links) in [
+            ("https://example.com/1", "Example Parts on example.com", 1),
+            ("javascript:alert(1)", "javascript:alert(1)", 0),
+        ] {
+            let offer = json!({
+                "id": "0193f1c1-0000-7000-8000-000000000001", "supplier": "Example Parts",
+                "url": url, "currency": "USD", "pack_qty": 1, "moq": 1, "prices": [],
+                "notes": "", "retired": false,
+            });
+            let listing = listing(&serde_json::from_value(offer).unwrap()).unwrap();
+            let shown = sentence(listing);
+            assert_eq!(text(&shown, "p"), expected);
+            assert_eq!(elements(&shown, "a"), links);
+        }
+    }
 }

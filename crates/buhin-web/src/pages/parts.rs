@@ -19,7 +19,7 @@ use buhin_core::{Error, validate};
 use maud::Html;
 
 use crate::app::App;
-use crate::page::{Failure, Notice, PageRequest, Values, get, html, post, redirect};
+use crate::page::{Failure, Notice, PageRequest, Paging, Values, get, html, post, redirect};
 use crate::problem::{Answer, ControlPlace, FormPlace, Problem, Record, answer};
 use crate::ui::breadcrumbs::breadcrumbs;
 use crate::ui::code::code;
@@ -33,6 +33,9 @@ use crate::ui::shell::{Frame, NavEntry, Shell, shell};
 use crate::ui::table::{Column, ColumnKind};
 use crate::ui::{join, recorded_text};
 use crate::upload::upload;
+
+/// The alert of an archived part.
+pub(super) const ARCHIVED: &str = "This part is archived. Restore it to change it.";
 
 /// The error at a control that got a value it does not offer.
 pub(super) const NOT_AN_OPTION: &str = "this value is not one of the options. Choose one of them.";
@@ -89,19 +92,21 @@ pub(super) fn all_parts() -> PartSearchInput {
         mpn: None,
         url: None,
         include_archived: false,
-        limit: list::PAGE,
+        limit: Paging::ROWS,
         offset: 0,
     }
 }
 
-/// Takes the place of a list when there is no part at all.
-pub(super) fn empty_inventory() -> Html {
+/// Takes the place of a list when there is no part that is not archived. `archived` is the way to
+/// the others.
+pub(super) fn empty_inventory(archived: Option<Html>) -> Html {
     let add = link("/parts/new", join(&[&"Add a part"]));
     let import = link("/sharing", join(&[&"import a .buhin file"]));
-    empty_state(&[
+    let sentences = [
         join(&[&"The inventory is empty."]),
         join(&[&add, &" or ", &import, &"."]),
-    ])
+    ];
+    empty_state(&sentences.into_iter().chain(archived).collect::<Vec<_>>())
 }
 
 /// A column that is neither optional nor sortable.

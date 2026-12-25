@@ -58,7 +58,7 @@ fn show(request: &PageRequest) -> Result<Response, Failure> {
     });
     let mut blocks = vec![header, search()];
     match count(None)? {
-        0 => blocks.push(empty_inventory()),
+        0 => blocks.push(empty_inventory(None)),
         parts => {
             let projects = request.run::<ProjectList>(ProjectListInput {
                 status: ProjectStatusFilter::Active,
