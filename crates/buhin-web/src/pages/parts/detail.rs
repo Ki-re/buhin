@@ -13,7 +13,7 @@ use crate::problem::{Answer, FormPlace, Problem, answer};
 use crate::ui::alert::{Alert, alert};
 use crate::ui::attachment_list::attachment_list;
 use crate::ui::badge::{Badge, badge};
-use crate::ui::button::{Variant, link_button, link_button_small};
+use crate::ui::button::{Variant, download_button, link_button, link_button_small};
 use crate::ui::code::{code, code_block};
 use crate::ui::description_list::description_list;
 use crate::ui::empty_state::empty_state;
@@ -181,9 +181,14 @@ fn header_actions(
     status: StatusCode,
 ) -> Result<Vec<Html>, Failure> {
     let href = href(part);
+    let package = download_button("Download .buhin file", &format!("{href}/package"));
     if !part.archived {
         let to = |text, end| link_button(text, &format!("{href}/{end}"), Variant::Secondary);
-        return Ok(vec![to("Edit part", "edit"), to("Archive part", "archive")]);
+        return Ok(vec![
+            to("Edit part", "edit"),
+            package,
+            to("Archive part", "archive"),
+        ]);
     }
     let restore = format!("{href}/restore");
     // The form that failed keeps its key.
@@ -192,12 +197,13 @@ fn header_actions(
         true => request.submitted_key().to_owned(),
         false => request.new_key()?,
     };
-    Ok(vec![button_form(&ButtonForm {
+    let restore = button_form(&ButtonForm {
         action: &restore,
         csrf: request.csrf(),
         idempotency_key: &key,
         text: "Restore part",
-    })])
+    });
+    Ok(vec![package, restore])
 }
 
 /// The panels that say what the part is. One without content is left out.

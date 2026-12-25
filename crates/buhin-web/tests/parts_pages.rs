@@ -140,8 +140,17 @@ fn the_page_shows_everything_that_is_known() {
     let when = page.texts("tbody tr:first-child th").concat();
     assert!(when.starts_with(day), "{when}");
     assert_eq!(page.texts(".button-primary"), ["Record change"]);
-    for (end, text) in [("edit", "Edit part"), ("archive", "Archive part")] {
-        let link = format!(".page-header a[href='{url}/{end}']");
+    let actions = [
+        ("Edit part", format!("{url}/edit")),
+        ("Download .buhin file", format!("{url}/package")),
+        ("Archive part", format!("{url}/archive")),
+    ];
+    assert_eq!(
+        page.texts(".page-header a"),
+        actions.clone().map(|(text, _)| text)
+    );
+    for (text, href) in actions {
+        let link = format!(".page-header a[href='{href}']");
         assert_eq!(page.texts(&link), [text]);
     }
     for to_form in [
@@ -340,8 +349,9 @@ fn an_archived_part_can_only_be_restored() {
     let attachment = attachment.as_str().unwrap();
     // Every link: none of them leads to a form.
     assert_eq!(
-        page.texts("main div a, main section a")[..5],
+        page.texts("main div a, main section a")[..6],
         [
+            "Download .buhin file",
             &slug,
             "a.txt",
             "View Example Parts, C1",

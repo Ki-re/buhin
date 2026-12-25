@@ -119,6 +119,21 @@ pub(super) fn column(header: &str, kind: ColumnKind) -> Column<'_> {
     }
 }
 
+/// The cell "Manufacturer and MPN". What the part does not have is left out.
+pub(super) fn maker(manufacturer: Option<&str>, mpn: Option<&str>) -> Html {
+    let space = if manufacturer.is_some() && mpn.is_some() {
+        " "
+    } else {
+        ""
+    };
+    let nothing = || join(&[]);
+    join(&[
+        &manufacturer.map_or_else(nothing, recorded_text::line),
+        &space,
+        &mpn.map_or_else(nothing, code),
+    ])
+}
+
 /// The cell "Project" of a stock movement.
 pub(super) fn project_link(slug: Option<&str>) -> Html {
     slug.map_or_else(
@@ -475,7 +490,7 @@ fn set_archived(
     Ok(redirect(href(&part), notice)?)
 }
 
-/// The size limit of an attachment in the words of the pages.
-fn size_limit() -> String {
+/// The size limit of an uploaded file in the words of the pages.
+pub(super) fn size_limit() -> String {
     format!("{} MiB", validate::MAX_FILE_BYTES / (1024 * 1024))
 }
