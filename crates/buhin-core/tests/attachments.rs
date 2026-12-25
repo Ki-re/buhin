@@ -709,6 +709,28 @@ fn a_file_name_that_windows_changes_creates_nothing() {
 
 #[cfg(windows)]
 #[test]
+fn a_directory_with_a_space_at_the_end_does_not_exist() {
+    let setup = Setup::new();
+    let id = setup.attach("a.step", "x");
+    let folder = setup.path("cad");
+    fs::create_dir(&folder).unwrap();
+    let spaced = format!("{} ", text(&folder));
+    for dest in [spaced.clone(), format!("{spaced}\\b.step")] {
+        let error = setup.export_fails(&id, &dest, false, "io");
+        assert!(
+            error
+                .message()
+                .contains(&format!("no directory `{spaced}`"))
+        );
+        assert!(error.hint().unwrap().contains("Create the directory"));
+    }
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    assert_eq!(setup.names(), ["a.step", "cad"]);
+    setup.check();
+}
+
+#[cfg(windows)]
+#[test]
 fn the_path_written_has_the_separators_of_the_platform() {
     let setup = Setup::new();
     let id = setup.attach("a.step", "x");

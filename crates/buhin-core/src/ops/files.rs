@@ -143,7 +143,9 @@ fn write_file(
     let unwritable = |error: io::Error| failed("write", &target, &error).with_hint(CHECK_DEST);
 
     let parent = target.parent().unwrap_or(&target);
-    if !parent.is_dir() {
+    // With a separator at the end, because Windows finds a directory whose name is given with a
+    // space at the end, but nothing in it.
+    if !parent.join("").is_dir() {
         return Err(no_directory(parent));
     }
     let root = home.root().canonicalize().map_err(unwritable)?;
