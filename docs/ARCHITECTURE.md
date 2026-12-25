@@ -38,7 +38,10 @@ Tests never use the default home. They create a temporary one (`testkit::TestHom
 
 ### Opening a store (safe for N processes on an empty home)
 
-1. `create_dir_all` for the home, `blobs/`, `tmp/`.
+1. `create_dir_all` for the home, `blobs/`, `tmp/`. On Unix a home that has to be
+   created, and any missing parent, gets mode `0700`, which protects everything in
+   it. A home that exists keeps its mode, and what is created in it gets the
+   default mode, so a home can be shared on purpose.
 2. Open the connection. Set `busy_timeout = 10000` **first**.
 3. If the database already has tables and its `application_id` is not Buhin's,
    fail with `store` (`details.reason = "not_a_buhin_store"`) before changing

@@ -5,6 +5,8 @@ mod common;
 
 use std::fs;
 
+#[cfg(unix)]
+use buhin_core::home::Home;
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use buhin_core::{BlobStore, Buhin, Error};
 use rusqlite::Connection;
@@ -34,6 +36,41 @@ fn opening_creates_the_store_once() {
         assert!(path.is_dir());
     }
     assert_eq!(on_hand(&home.open(), &part), 3);
+    assert_store_consistent(home.home());
+}
+
+#[cfg(unix)]
+fn mode(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_home_is_private() {
+    // The directory of the test is private already, so the home is made below it.
+    let dir = TestHome::new();
+    let parent = dir.home().root().join("missing");
+    let home = Home::resolve(Some(parent.join("home"))).unwrap();
+    Buhin::open(&home).unwrap();
+    assert_eq!((mode(&parent), mode(home.root())), (0o700, 0o700));
+    assert_store_consistent(&home);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_existing_home_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = TestHome::new();
+    let root = home.home().root();
+    fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
+    let default = root.join("default");
+    fs::create_dir(&default).unwrap();
+    home.open();
+    assert_eq!(mode(root), 0o755);
+    // A home that is shared on purpose stays usable by the others.
+    assert_eq!(mode(&home.home().blobs()), mode(&default));
     assert_store_consistent(home.home());
 }
 
