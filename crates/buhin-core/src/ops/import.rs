@@ -276,7 +276,8 @@ pub(super) fn plan(
         .collect())
 }
 
-/// The stored part; reads it from the store only the first time.
+/// The stored part without its `extra`; reads it from the store only the first time. A stranger
+/// decides how many are kept, and a parsed `extra` takes many times the memory of its text.
 fn stored_part<'a>(
     tx: &Tx<'_>,
     id: PartId,
@@ -284,7 +285,10 @@ fn stored_part<'a>(
 ) -> Result<&'a Part> {
     Ok(match loaded.entry(id) {
         Entry::Occupied(entry) => entry.into_mut(),
-        Entry::Vacant(entry) => entry.insert(load_part(tx, id)?),
+        Entry::Vacant(entry) => entry.insert(Part {
+            extra: serde_json::Map::new(),
+            ..load_part(tx, id)?
+        }),
     })
 }
 
@@ -680,6 +684,28 @@ mod tests {
             ];
             assert_eq!(reasons, expected.concat());
             assert_eq!(planned[0].local.len(), ids.len());
+        });
+        assert_store_consistent(home.home());
+    }
+
+    #[test]
+    fn a_plan_keeps_a_stored_part_without_its_extra() {
+        let home = TestHome::new();
+        let buhin = home.open();
+        let part = json!({"name": "lamp", "category": "other", "extra": {"a": [{"b": 1}]}});
+        let meta = CallMeta {
+            idempotency_key: Some("k".to_owned()),
+            ..CallMeta::default()
+        };
+        let output = buhin.call("part_create", part, &meta).unwrap();
+        let id = serde_json::from_value(output["part"]["id"].clone()).unwrap();
+        with_tx(&buhin, |tx| {
+            let mut loaded = HashMap::new();
+            stored_part(tx, id, &mut loaded).unwrap();
+            let mut expected = load_part(tx, id).unwrap();
+            assert!(!expected.extra.is_empty());
+            expected.extra.clear();
+            assert_eq!(loaded, HashMap::from([(id, expected)]));
         });
         assert_store_consistent(home.home());
     }
