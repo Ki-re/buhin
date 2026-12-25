@@ -38,7 +38,10 @@ Tests never use the default home. They create a temporary one (`testkit::TestHom
 
 ### Opening a store (safe for N processes on an empty home)
 
-1. `create_dir_all` for the home, `blobs/`, `tmp/`.
+1. `create_dir_all` for the home, `blobs/`, `tmp/`. On Unix a home that has to be
+   created, and any missing parent, gets mode `0700`, which protects everything in
+   it. A home that exists keeps its mode, and what is created in it gets the
+   default mode, so a home can be shared on purpose.
 2. Open the connection. Set `busy_timeout = 10000` **first**.
 3. If the database already has tables and its `application_id` is not Buhin's,
    fail with `store` (`details.reason = "not_a_buhin_store"`) before changing
@@ -90,9 +93,11 @@ not FAT or exFAT): on any other, `put` fails with `io` and a hint to move the st
 An existing blob is never replaced or deleted: version 1 never deletes a blob
 file (`attachment_remove` removes the row only). A blob is always written before
 the row that refers to it; a failed transaction may leave an orphan blob, never a
-dangling row. Temp files are swept only when older than 24 hours. `store_check`
-reports as violations the attachment rows whose blob is missing or has the wrong
-size or hash; orphan blobs are expected, and it only counts them.
+dangling row. The sweep of temp files removes only regular files in `tmp/` that
+are older than 24 hours and named by a UUID, as `put` names them, and only when
+`tmp/` is a real directory and not a link. `store_check` reports as violations the
+attachment rows whose blob is missing or has the wrong size or hash; orphan blobs
+are expected, and it only counts them.
 
 ## 3. Schema (version 1)
 
@@ -322,7 +327,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | `Home` | `home.rs` | Resolves `BUHIN_HOME` to an absolute directory; knows every path in the store |
 | Store | `store/mod.rs` | Open protocol, migrations, read and write transactions (section 2) |
 | Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2). `retry_transient(access)`, public: repeats a file access that Windows denies for a moment |
-| Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock`. `net_use(tx, project, part)` — what a project has used of a part minus what it returned |
+| Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock`, and a balance that cannot be represented to `invalid_input` for `quantity`. `net_use(tx, project, part)` — what a project has used of a part minus what it returned. `project_allocations(tx, project)` — the parts of which a project holds stock. `check_offer(tx, offer, part)` — the offer exists and belongs to the part |
 | Project lookup | `store/projects.rs` | `resolve_project(tx, id or slug)` — every operation that accepts a project uses it |
 | Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). `hits_sql(query) → Option<(sql, parameters)>`, public: the term queries of free text over a table named `parts_fts`, giving `(seq, score)`; `None` for a query without terms, which filters nothing. Terms are split at white space or NUL. It has one subquery per term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. Terms that differ only in letter case are one term; in a term under three characters this holds for ASCII letters only, which is what `LIKE` folds. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq`. Without a term the order is `name_key`, then `seq` |
 | Parameters | `params.rs` | `resolve` and `resolve_all`: a given key and value to the canonical key, text, number and unit (SPEC R3). `resolve_values`: the same for the import, with the unknown keys in place of the warnings about them. `resolve_filter(field, key, ParamFilter) → (key, ParamMatch)`: the same for a filter `{eq, min, max}`; it holds no SQL. A `ParamMatch::Text` is compared by `name_key`, a `Number` as a range with both ends included |
@@ -587,7 +592,7 @@ Every interface returns the same error object:
 | `busy` | Store locked for too long; retryable | 5 |
 | `unavailable` | A registry cannot be reached, gives no usable answer or limits requests; `details.reason` is `network`, `response`, `timeout`, `rate` or `busy`; `details.retry_after_s` when known; retryable, except with the reason `response` | 5 |
 | `unauthorized` | A registry needs a token, or refuses this one; `details.reason` is `token`, `scope` or `owner` | 1 |
-| `package_invalid` | Malformed or oversized `.buhin`; `details.pointer`, and for an exceeded limit of the reader `details.limit` and `details.max` | 1 |
+| `package_invalid` | Malformed or oversized `.buhin`; `details.pointer`; when the manifest is too large or has too many parts, also `details.limit` and `details.max` | 1 |
 | `io` | A path given by the caller, or a file of the store, could not be read or written | 1 |
 | `store` | The store cannot be used; `details.reason` is `not_a_buhin_store`, `too_new`, `upgraded` or `corrupt` | 1 |
 | `internal` | A bug; never expected | 1 |

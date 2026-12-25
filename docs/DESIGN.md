@@ -1058,7 +1058,7 @@ rows is not rendered; the empty state takes its place.
   | Offers; alternative offers | Supplier | The listing (section 3.6) when the URL is valid: `Example Parts on example.com` |
   | Suppliers | Name of the supplier | None: a supplier has no page |
   | Outcomes of an import (section 5.3) | Name of the part | The part page when the part is in the store |
-  | Parts in a checked file (section 5.3) | Name of the part | None: the check does not look into the store |
+  | Parts in a checked file (section 5.3) | Name of the part | None: the page shows what the file holds, not what the store has |
 
   In the column "Project" the project's slug links to its page.
 - A row has at most two actions, both links. A row never holds a form or a button:
@@ -1573,9 +1573,12 @@ the record itself:
   files yet." "No stock movements yet."
 - **Archived:** info alert "This part is archived. Restore it to change it." The
   only write on the page is "Restore part" (section 3.7, form with one button), in
-  the place of "Archive part". "Edit part", "Change stock" with its panel, "Add
-  offer", "Add file" and "Remove file" are not rendered; both downloads remain.
+  the place of "Archive part", after "Download .buhin file". "Edit part", "Change
+  stock" with its panel, "Add offer", "Add file" and "Remove file" are not rendered;
+  both downloads remain.
 - **"Archive part" and "Remove file"** are links to confirmation pages (section 5.4).
+- **"Download .buhin file"** exports this part alone, without its stock and location. The
+  file and the package have the name of the part.
 - **Narrow:** one column in source order: stock, specifications, dimensions,
   notes, then change stock, files, offers, movements. The link-button "Change
   stock" in the header of the stock panel jumps to the form
@@ -1869,15 +1872,33 @@ the record itself:
 
 - **Primary:** "Import file". "Check file" posts the same form to another address
   (`formaction`) and shows what the file contains without importing it. The file
-  has to be chosen again afterwards, and the hint of the file field says so.
+  has to be chosen again afterwards, and the hint of the file field says so: "At most
+  256 MiB. After “Check file”, choose the file again to import it."
 - The export panel states: "The file contains names, notes, extra data and listing
-  links as they are stored. Read them before you share it."
-- **Result page** of both buttons: section 5.3.
-- Exporting is a GET form, because it changes nothing.
-- **Empty state:** without parts the export panel says "There are no parts to
-  export yet." **Narrow:** import first, then export.
+  links as they are stored. Read them before you share it." The warnings of
+  `package_export` are not shown, because the answer is the file.
+- **Result page** of the two buttons of the import: section 5.3.
+- Exporting is a GET form, because it changes nothing. The file and the package have the
+  name of the project, or "Buhin parts" for all parts.
+- **An export that is not possible** is answered with this page and "Error: nothing was
+  exported.", with the values in the export form. What is wrong is an error at its control,
+  or, without a control, in the summary:
+
+  | Cause | Error |
+  |---|---|
+  | `parts=project` without a project | At "Project": "Error: choose the project." |
+  | "All parts" together with a project, which is never ignored | At "Project": "Error: “All parts” does not use a project. Choose “None”, or choose “The parts of a project”." |
+  | A project without parts, or with archived ones only | At "Project": "Error: this project has no parts to export. Choose another one." |
+  | "All parts" of an inventory without parts | In the summary: "There are no parts to export yet." |
+  | A limit of the package format | In the summary: the message of the error |
+
+- **Empty state:** without a part that is not archived, "There are no parts to export yet."
+  takes the place of the sentence and the form of the export panel. After an export that was
+  not possible the form is always there, because the errors link to its controls.
+  **Narrow:** import first, then export.
 - **Operations:** `package_import`, `package_inspect`, `package_export`,
-  `project_list`.
+  `project_list` (select), `project_get` (the name of the project) and `part_search` (for its
+  `total`).
 
 ### 4.10 Login and error pages
 
@@ -2075,13 +2096,27 @@ to one operation: when "Change stock" is sent again with an option of another op
   - **Outcomes:** a panel for each outcome that has parts, in this order: Created,
     Replaced, Skipped, Conflicts. Its table has the outcome as its caption and the
     columns Part | Reason. The reason of a conflict links to each stored part that
-    the incoming part matched.
+    the incoming part matched. Created and replaced parts have no reason. “X” and “Y” are the
+    names of the stored parts:
+
+    | Reason | Text |
+    |---|---|
+    | `exists` | "You already have this part." |
+    | `similar` | "It looks like “X”, “Y”. If all such parts of the file are different components, import it again with “Import parts that may be duplicates”." |
+    | `several_targets` | "It matches different parts of yours: “X”, “Y”. Correct their manufacturer or MPN, then import again." |
+    | `shared_target` | "Another part of the file matches the same part of yours: “X”." |
+    | `archived` | "“X” is archived. Restore it, then import again." |
+    | `stock_unit` | "“X” has another stock unit, which cannot be changed." |
+    | `offer_limit` | "“X” would have too many offers. Remove some, then import again." |
+    | `attachment_limit` | "“X” would have too many files. Remove some, then import again." |
+
   - **Contents of the file:** the sentence "Nothing was imported. Whether you already
     have a part is checked during the import."; a description list with Name, Author
     and Created of the package; and a table with the caption "Parts in the file", in
     the order of the file, with the columns Part | Category | Package | Manufacturer
-    and MPN | Offers | Files | Stock. Offers and Files are counts. Stock is empty when
-    the file has none. Without parts, the empty state "The file contains no parts.
+    and MPN | Offers | Files | Stock. The category is text without a badge. Offers and Files
+    are counts. Stock is empty when the file has none. A description list leaves out an empty
+    author. Without parts, the empty state "The file contains no parts.
     Choose another file." takes the place of the table.
 
 - **Failure:** nothing was changed, and the page says so.

@@ -1023,16 +1023,9 @@ fn errors_about_blobs_have_neither_hash_nor_foreign_text() {
             edited(&|bytes| use_bzip2(bytes, &name)),
             "must be stored or deflated",
         ),
-        // The compressed data, then the signature of the local header.
+        // The compressed data.
         (
             edited(&|bytes| patch(bytes, &name, 30 + 70, 38, &[0xff, 0xff])),
-            "cannot be read",
-        ),
-        (
-            edited(&|bytes| {
-                let at = bytes.windows(70).position(|w| w == name.as_bytes());
-                bytes[at.unwrap() - 30] = 0;
-            }),
             "cannot be read",
         ),
         (with_content(b"solid lamQ"), "has a different hash"),
@@ -1047,6 +1040,72 @@ fn errors_about_blobs_have_neither_hash_nor_foreign_text() {
             format!("the file of this attachment {message}")
         );
         assert!(!json!(error).to_string().contains(&sha256_hex(MODEL)));
+    }
+}
+
+/// A package with an unused entry, in which `copy` leads to the local header of `original`.
+fn with_shallow_copy(manifest: &[u8], original: &str, copy: &str) -> Vec<u8> {
+    let bytes = package_with_extra(manifest);
+    let mut archive = ZipWriter::new_append(Cursor::new(bytes)).unwrap();
+    archive.shallow_copy_file(original, copy).unwrap();
+    archive.finish().unwrap().into_inner()
+}
+
+/// The sample blobs and, as the last entry, one that nothing refers to.
+fn package_with_extra(manifest: &[u8]) -> Vec<u8> {
+    zip_entries([
+        ("manifest.json", manifest),
+        (&blob_name(MODEL), MODEL),
+        (&blob_name(SHEET), SHEET),
+        ("extra.bin", b"x"),
+    ])
+}
+
+#[track_caller]
+fn assert_shares_bytes(bytes: Vec<u8>) {
+    let error = open(bytes).unwrap_err();
+    assert_invalid(&error, "");
+    assert_eq!(
+        error.message(),
+        "the entries of the archive must not share bytes with each other or with its directory"
+    );
+    for detail in ["limit", "max"] {
+        assert!(error.details().get(detail).is_none(), "{error}");
+    }
+}
+
+#[test]
+fn entries_that_share_bytes_are_refused() {
+    let manifest = sample().to_string();
+    open(package_with_extra(manifest.as_bytes())).unwrap();
+    for original in [&*blob_name(MODEL), "extra.bin", "manifest.json"] {
+        assert_shares_bytes(with_shallow_copy(manifest.as_bytes(), original, "copy"));
+    }
+    // Before the manifest is read.
+    assert_shares_bytes(with_shallow_copy(b"no JSON", "extra.bin", "copy"));
+}
+
+#[test]
+fn an_entry_that_reaches_into_the_directory_is_refused() {
+    let mut bytes = package_with_extra(sample().to_string().as_bytes());
+    patch(&mut bytes, "extra.bin", 18, 20, &100_u32.to_le_bytes());
+    assert_shares_bytes(bytes);
+}
+
+#[test]
+fn an_unreadable_entry_is_refused() {
+    let valid = package_with_extra(sample().to_string().as_bytes());
+    for name in [&*blob_name(MODEL), "extra.bin"] {
+        let mut bytes = valid.clone();
+        let at = bytes
+            .windows(name.len())
+            .position(|w| w == name.as_bytes())
+            .unwrap();
+        // The signature of the local header.
+        bytes[at - 30] = 0;
+        let error = open(bytes).unwrap_err();
+        assert_invalid(&error, "");
+        assert_eq!(error.message(), "an entry of the archive cannot be read");
     }
 }
 

@@ -78,8 +78,8 @@ Each requirement is verified by an automated test unless marked (manual).
   `notes`. Hole positions are measured from the lower-left corner of the
   length × width outline seen from above, with length along X.
 - R5. Parts can be searched by free text, category, tags, parameter ranges, stock
-  state, supplier, SKU, MPN and listing URL. Free text is split into terms on
-  whitespace; a part matches when **any** term matches as a substring of its
+  state, supplier, SKU, MPN and listing URL. Free text is split into terms at
+  white space or NUL; a part matches when **any** term matches as a substring of its
   searchable text; results are ordered by the number of matched terms, then by
   relevance. Terms of one or two characters (`5V`, `M3`, `1k`) match too; they
   ignore letter case for ASCII letters only.
@@ -192,8 +192,12 @@ Each requirement is verified by an automated test unless marked (manual).
   and also when it is retired. Lines are ordered by part name in any letter case,
   then by part id. A BOM is always readable with `builds` = 1: an amount that is
   out of range is left out with a warning.
-- R24. BOM export formats: JSON, CSV, Markdown, returned as text. CSV cells that
-  start with `=`, `+`, `-`, `@`, tab or carriage return are prefixed with `'`;
+- R24. BOM export formats: JSON, CSV, Markdown, returned as text. In a CSV cell a
+  `'` is put directly before each `=`, `+`, `-` or `@` that is the first character
+  of the cell or the first after a `;`, tab, carriage return or line feed; spaces
+  and `"` in between do not count. A cell that starts with a tab or a carriage
+  return is prefixed with `'` too. This changes harmless text as well: `a; -5%` is
+  exported as `a; '-5%`, and in notes a list line that starts with `-` gets a `'`.
   Markdown cells escape `|`, `\` and `<`, and line breaks become a space.
 - R25. `bom_allocate` moves stock to the project for the whole BOM in one
   transaction: per line `max(0, quantity × builds − allocated)` as `use`
@@ -358,7 +362,7 @@ one that is not retired and has at least one price break.
    `unit_price = pack_price / pack_qty`, derived.
    An offer whose amounts for a line (step 5) are out of range counts as an offer
    without a price for that line: it is not selected; it is listed as an
-   alternative without amounts, and the line gets a warning that names its
+   alternative without amounts, unless the line names it (step 4), and the line gets a warning that names its
    supplier and, when it has one, its SKU. It still counts in step 1.
 4. Selected offer. A pinned offer that is retired is ignored with a warning. Any
    other pinned offer is the line's offer, whatever it costs: without a price, or

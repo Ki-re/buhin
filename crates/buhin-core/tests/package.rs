@@ -27,8 +27,9 @@ const LAST_ID: &str = "ffffffff-0000-7000-8000-000000000020";
 
 /// A store.
 struct Side {
-    home: TestHome,
+    // Before `home`: an open database cannot be deleted on Windows.
     buhin: Buhin,
+    home: TestHome,
 }
 
 impl Side {

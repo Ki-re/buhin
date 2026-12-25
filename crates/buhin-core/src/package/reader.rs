@@ -53,7 +53,8 @@ struct Blob {
 const UNREADABLE_BLOB: &str = "the file of this attachment cannot be read";
 
 impl<R: Read + Seek> Package<R> {
-    /// Opens a package and validates everything but the contents of its blobs.
+    /// Opens a package and validates everything but the contents of its blobs and the values of
+    /// its parameters, which the importer resolves.
     pub fn open(source: R) -> Result<Self> {
         let limits = ReadLimits {
             max_manifest_bytes: MAX_MANIFEST_BYTES,
@@ -71,6 +72,16 @@ impl<R: Read + Seek> Package<R> {
             .map_err(|_| invalid("the file is not a readable ZIP archive"))?;
         if archive.has_duplicate_names() {
             return Err(invalid("two entries of the archive have the same name"));
+        }
+        // Many entries over the same bytes would make a small file cost hours to read.
+        let shared = archive
+            .has_overlapping_entries()
+            .map_err(|_| invalid("an entry of the archive cannot be read"))?;
+        if shared {
+            return Err(invalid(
+                "the entries of the archive must not share bytes with each other or with its \
+                 directory",
+            ));
         }
 
         let index = find_entry(&archive, MANIFEST_ENTRY, "`manifest.json`", "")?;

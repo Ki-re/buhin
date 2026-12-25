@@ -343,7 +343,8 @@ pub(crate) fn invoke<O: Op>(
     }
     let prepared = match O::prepare(buhin.env(), &input) {
         Ok(prepared) => prepared,
-        // The same call may have committed meanwhile and its caller removed the file.
+        // The same call may have committed meanwhile and its caller removed the file. An error of
+        // this lookup replaces that of `prepare`.
         Err(error) => {
             return match &request {
                 Some(request) => recorded::<O>(buhin, request, meta)?.ok_or(error),

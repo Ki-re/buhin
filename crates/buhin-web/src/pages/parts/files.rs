@@ -1,7 +1,5 @@
 //! The files of a part: "Add file", the download and the page that removes one (DESIGN sections 4.3 and 5.4).
 
-use std::path::Path;
-
 use axum::response::Response;
 use buhin_core::Error;
 use buhin_core::model::{Attachment, AttachmentKind, Part};
@@ -16,7 +14,7 @@ use crate::download::download_file;
 use crate::format::kind_label;
 use crate::page::{Failure, Notice, PageRequest, Values, redirect};
 use crate::problem::{ControlPlace, Problem};
-use crate::temp::TempFile;
+use crate::temp::{TempFile, path_text};
 use crate::ui::button::{Variant, button};
 use crate::ui::controls::{Choice, Control};
 use crate::ui::form::{self, Form, Prefix, Submit};
@@ -94,7 +92,7 @@ pub(super) fn add(
     };
     let added = request.run::<AttachmentAdd>(AttachmentAddInput {
         part_id,
-        path: text_of(upload.path())?.to_owned(),
+        path: path_text(upload.path())?.to_owned(),
         kind,
         filename: Some(upload.filename().to_owned()),
         media_type: None,
@@ -156,15 +154,8 @@ pub(super) fn download(request: &PageRequest) -> Result<Response, Failure> {
     let temp = TempFile::new(request.home())?;
     request.run::<AttachmentExport>(AttachmentExportInput {
         attachment_id: file.id,
-        dest: text_of(temp.path())?.to_owned(),
+        dest: path_text(temp.path())?.to_owned(),
         overwrite: false,
     })?;
     Ok(download_file(temp, &file.filename, &file.media_type)?)
-}
-
-/// The path of a temporary file, as an operation takes it.
-fn text_of(path: &Path) -> Result<&str, Error> {
-    path.to_str().ok_or_else(|| {
-        Error::io("the path of the store has characters that cannot be written as text")
-    })
 }

@@ -12,15 +12,16 @@ use buhin_core::testkit::{TestHome, assert_store_consistent};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use common::{add_part, call, fails, keyed, number, rejects, sql};
+use common::{add_part, call, fails, keyed, link_directory, number, rejects, sql};
 
 const ROWS: &str = "SELECT count(*) FROM attachments";
 const UNKNOWN_ID: &str = "0193f1c0-0000-7000-8000-000000000001";
 
 /// A store with one part, and a directory for the files of the caller.
 struct Setup {
-    home: TestHome,
+    // Before `home`: an open database cannot be deleted on Windows.
     buhin: Buhin,
+    home: TestHome,
     part: String,
     dir: TempDir,
 }
@@ -593,19 +594,6 @@ fn nothing_is_exported_into_the_store() {
     }
     assert!(!home.root().join("missing").exists());
     setup.check();
-}
-
-/// A second path to a directory.
-fn link_directory(link: &Path, directory: &Path) {
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(directory, link).unwrap();
-    // Unlike a symbolic link, a junction needs no rights.
-    #[cfg(windows)]
-    {
-        let mut command = std::process::Command::new("cmd");
-        let made = command.args(["/C", "mklink", "/J"]).args([link, directory]);
-        assert!(made.output().unwrap().status.success());
-    }
 }
 
 #[test]

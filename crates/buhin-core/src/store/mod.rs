@@ -3,6 +3,8 @@
 use std::collections::hash_map::RandomState;
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
+use std::io;
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -44,10 +46,12 @@ pub(crate) struct Store {
 impl Store {
     /// Opens the store in `home` and creates it when there is none.
     pub(crate) fn open(home: &Home) -> Result<Self> {
-        for dir in [home.root(), &home.blobs(), &home.tmp()] {
-            fs::create_dir_all(dir).map_err(|error| {
-                Error::io(format!("cannot create `{}`: {error}", dir.display()))
-            })?;
+        let not_created = |dir: &Path, error: io::Error| {
+            Error::io(format!("cannot create `{}`: {error}", dir.display()))
+        };
+        create_home(home.root()).map_err(|error| not_created(home.root(), error))?;
+        for dir in [home.blobs(), home.tmp()] {
+            fs::create_dir_all(&dir).map_err(|error| not_created(&dir, error))?;
         }
         let database = home.database();
         let conn = Connection::open(&database)
@@ -71,6 +75,16 @@ impl Store {
             Ok(transaction)
         })
     }
+}
+
+/// Creates the directory unless it exists. On Unix a new one is closed to other users, which
+/// protects everything in it.
+fn create_home(root: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(root)
 }
 
 /// Everything between connecting and the first transaction. Safe to repeat.

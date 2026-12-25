@@ -1033,7 +1033,12 @@ fn a_short_bom_moves_nothing_or_what_is_there() {
     );
     assert_eq!(error.details()["shortages"], shortages);
     // The first advice is not to record stock that may not exist.
-    assert!(error.hint().unwrap().starts_with("Send `partial: true`"));
+    let hint = error.hint().unwrap();
+    assert!(hint.starts_with("Send `partial: true`"), "{hint}");
+    assert!(
+        hint.ends_with("with `stock_add` and the reason `purchase`."),
+        "{hint}"
+    );
     assert_eq!(number(&home, MOVEMENTS), movements);
 
     let output = allocate(&buhin, json!({"partial": true}));
