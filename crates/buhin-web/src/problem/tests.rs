@@ -253,9 +253,23 @@ fn a_choice_that_is_gone_is_named_beside_every_other_failure() {
     assert_eq!(several.status, 422);
     let hrefs: Vec<_> = links(&several).into_iter().map(|(href, _)| href).collect();
     assert_eq!(hrefs, ["#part-name", "#part-project", "#part-change-use"]);
+    // The select shows its first option, so an error about the value would puzzle.
+    let other = Error::invalid_input("project", "it is not a slug");
+    let other = problem(PART_PAGE, other, &form);
+    assert_eq!(links(&other), std::slice::from_ref(&gone));
     // The operation found it too: one error is enough.
     let missing = Error::not_found("project", "lamp");
     assert_eq!(links(&problem(PART_PAGE, missing, &form)), [gone]);
+}
+
+#[test]
+fn a_choice_that_is_gone_saves_no_form_from_a_broken_store() {
+    let form = FormPlace {
+        gone: &["project"],
+        ..FORM
+    };
+    let broken = Error::store(StoreReason::Corrupt, "x");
+    assert_eq!(page_status_of(answer_at(PART_PAGE, broken, &form)), 500);
 }
 
 #[test]
@@ -291,35 +305,39 @@ fn a_unique_key_links_to_the_record_that_has_it() {
         Error::conflict(ConflictReason::UniqueKey, "it is taken").with_detail("existing", existing)
     };
     let offer = format!("{PART_PAGE}/offers/o1");
-    for (existing, href, name) in [
+    let listing = "this part already has an offer for this listing";
+    for (existing, href, name, says) in [
         (
             taken(json!({ "id": PART, "name": "Resistor" })),
             PART_PAGE,
             "Resistor",
+            "it is taken",
         ),
         (
             taken(json!({ "id": "p", "slug": "lamp", "name": "Desk lamp" })),
             "/projects/lamp",
             "Desk lamp",
+            "it is taken",
         ),
         (
             taken(json!({ "id": "o1", "supplier": "Example Parts", "sku": "C1" })),
             &offer,
             "Example Parts, C1",
+            listing,
         ),
         (
-            taken(json!({ "id": "o1", "supplier": "Example Parts" })),
+            taken(
+                json!({ "id": "o1", "supplier": "Example Parts", "url": "https://example.com/1" }),
+            ),
             &offer,
-            "Example Parts",
+            "Example Parts, example.com/1",
+            listing,
         ),
     ] {
         let problem = problem(PART_PAGE, existing, &FORM);
         assert_eq!(problem.status, 409);
         assert_eq!(links(&problem), [link_to(href, name)]);
-        assert_eq!(
-            text(&problem.alert, "li"),
-            format!("it is taken. Open {name}.")
-        );
+        assert_eq!(text(&problem.alert, "li"), format!("{says}. Open {name}."));
     }
     let hostile = problem(
         "/x",

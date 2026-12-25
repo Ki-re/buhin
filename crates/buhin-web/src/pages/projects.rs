@@ -223,11 +223,15 @@ pub(super) fn column(header: &str, kind: ColumnKind) -> Column<'_> {
 const STATUS: ControlPlace<'_> = ControlPlace::new(Prefix::Filter, "status", "Status");
 
 fn show_list(request: &PageRequest) -> Page {
-    let status = request.query().get("status");
+    // The select offers the default as the empty value.
+    let status = match request.query().get("status") {
+        "active" => "",
+        status => status,
+    };
     let paging = Paging::of(request.query());
-    let filter = match request.query().optional("status") {
-        None => Some(ProjectStatusFilter::default()),
-        Some(name) => ProjectStatusFilter::from_name(name),
+    let filter = match status.trim() {
+        "" => Some(ProjectStatusFilter::default()),
+        _ => ProjectStatusFilter::from_name(status),
     };
     let (found, problem) = match filter {
         Some(status) => {

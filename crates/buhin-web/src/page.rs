@@ -8,9 +8,9 @@ use std::fmt::Display;
 use std::str::FromStr;
 use std::time::Duration;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::rejection::RawPathParamsRejection;
-use axum::extract::{Form, FromRequest, RawForm, RawPathParams, Request, State};
+use axum::extract::{Form, FromRequest, RawPathParams, Request, State};
 use axum::http::header::{CONTENT_TYPE, LOCATION};
 use axum::http::{HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
@@ -21,7 +21,7 @@ use buhin_core::{Buhin, Error, Result, validate};
 use maud::Html;
 use tokio::time::timeout;
 
-use crate::app::{App, random_hex, same_secret};
+use crate::app::{App, blocking, random_hex, same_secret};
 use crate::problem::{self, At};
 use crate::ui::alert::{Alert, alert};
 use crate::ui::join;
@@ -95,7 +95,7 @@ pub(crate) struct Incoming {
     app: App,
     method: Method,
     uri: Uri,
-    params: Vec<(String, String)>,
+    params: Values,
 }
 
 impl Incoming {
@@ -112,7 +112,8 @@ impl Incoming {
             params: params
                 .iter()
                 .map(|(name, value)| (name.to_owned(), value.to_owned()))
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         })
     }
 
@@ -168,11 +169,7 @@ impl PageRequest {
 
     /// A part of the address, such as `id` in `/parts/{id}`.
     pub fn param(&self, name: &str) -> &str {
-        self.incoming
-            .params
-            .iter()
-            .find(|(one, _)| one == name)
-            .map_or("", |(_, value)| value)
+        self.incoming.params.get(name)
     }
 
     /// An id in the address. One that is malformed names a record of this kind that does not
@@ -283,7 +280,7 @@ pub(crate) async fn in_time<T>(received: impl Future<Output = T>) -> Result<T, S
 pub(crate) async fn read_form(request: Request) -> Result<Values, StatusCode> {
     let (parts, body) = request.into_parts();
     let raw = Request::from_parts(parts.clone(), body);
-    let RawForm(raw) = in_time(RawForm::from_request(raw, &()))
+    let raw = in_time(Bytes::from_request(raw, &()))
         .await?
         .map_err(|rejection| rejection.status())?;
     // Counted before they are parsed, which makes two texts of each.
@@ -305,12 +302,11 @@ pub(crate) async fn respond(
 ) -> Response {
     let uri = incoming.uri.clone();
     let write = incoming.at().write;
-    let result = tokio::task::spawn_blocking(move || {
+    let result = blocking(move || {
         let request = PageRequest::open(incoming, key)?;
         work(&request)
     })
-    .await
-    .unwrap_or_else(|_| Err(Error::internal("the request stopped because of a bug").into()));
+    .await;
     let at = At {
         path: uri.path(),
         write,
@@ -504,6 +500,26 @@ mod tests {
         for query in [vec![], vec![("notice".to_owned(), "x".to_owned())]] {
             assert!(notice_alert(&query.into()).is_none());
         }
+    }
+
+    #[test]
+    fn the_notices_are_those_of_the_design() {
+        // A copy of the table in DESIGN section 5.3.
+        let retired =
+            "The offer is kept as retired, because stock movements or BOM lines refer to it.";
+        let unchanged = "The count matches the stock. Nothing was recorded.";
+        let table = [
+            ("saved", "Saved."),
+            ("archived", "Archived."),
+            ("restored", "Restored."),
+            ("removed", "Removed."),
+            ("retired", retired),
+            ("stock-recorded", "Stock change recorded."),
+            ("stock-unchanged", unchanged),
+            ("allocated", "The parts were taken from stock."),
+        ];
+        let notices = Notice::ALL.map(|notice| (notice.code(), notice.text()));
+        assert_eq!(notices, table);
     }
 
     #[test]

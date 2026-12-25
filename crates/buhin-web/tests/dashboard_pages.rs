@@ -20,6 +20,18 @@ fn an_empty_store_has_one_sentence() {
 }
 
 #[test]
+fn archived_parts_alone_are_an_empty_inventory() {
+    let site = Site::new();
+    let part = site.add_part(json!({}));
+    site.output("part_archive", &json!({"part_id": part}));
+    let page = site.page("/");
+    let empty = "The inventory is empty.Add a part or import a .buhin file.";
+    assert_eq!(page.texts(".empty-state"), [empty]);
+    assert_eq!(page.texts(".stats, .panel, table"), [""; 0]);
+    site.assert_consistent();
+}
+
+#[test]
 fn a_panel_without_rows_says_so() {
     let site = Site::new();
     site.add_part(json!({}));
@@ -86,8 +98,22 @@ fn it_shows_the_newest_movements_with_their_unit_and_actor() {
         assert!(row.starts_with("Wire") && row.contains("Used"), "{row}");
         assert!(row.contains("lamp"), "{row}");
     }
+    assert_eq!(
+        page.texts("thead th"),
+        [
+            "Part", "Change", "Reason", "When", "Project", "By", "Project", "Updated"
+        ]
+    );
+    let updated = page.texts(".panel:nth-of-type(2) tbody td");
+    let stored = site.output("project_get", &json!({"project": slug}))["project"].take();
+    let day = &stored["updated_at"].as_str().unwrap()[..10];
+    assert_eq!(updated, [day]);
     let log = site.output("stock_log", &json!({"limit": 1}));
-    let actor = log["items"][0]["actor"].as_str().unwrap();
+    let newest = &log["items"][0];
+    let day = &newest["created_at"].as_str().unwrap()[..10];
+    let when = &page.texts(".panel:first-of-type tbody tr:first-child td")[2];
+    assert!(when.starts_with(day), "{when}");
+    let actor = newest["actor"].as_str().unwrap();
     assert!(changes[0].ends_with(actor), "{}", changes[0]);
     site.assert_consistent();
 }

@@ -18,10 +18,9 @@ use axum::routing::MethodRouter;
 use buhin_core::home::Home;
 use buhin_core::{Error, normalize};
 use http_body_util::BodyExt;
-use tokio::task::spawn_blocking;
 
-use crate::app::{App, MAX_BODY};
-use crate::page::{Failure, Incoming, MAX_FIELDS, PageRequest, Values, has_csrf, in_time, respond};
+use crate::app::{App, MAX_BODY, blocking, same_secret};
+use crate::page::{Failure, Incoming, MAX_FIELDS, PageRequest, Values, in_time, respond};
 use crate::problem;
 use crate::temp::TempFile;
 
@@ -56,6 +55,12 @@ enum Stop {
     Failed(Failure),
 }
 
+impl From<Error> for Stop {
+    fn from(error: Error) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
 impl From<StatusCode> for Stop {
     fn from(status: StatusCode) -> Self {
         Self::Refused(status)
@@ -67,6 +72,9 @@ impl From<MultipartError> for Stop {
         Self::Refused(error.status())
     }
 }
+
+/// The names and the texts of a form as they arrived.
+type Texts = Vec<(String, Vec<u8>)>;
 
 /// The route of a form with a file of at most `max_bytes`. It works like
 /// [`post`](crate::page::post), without an idempotency key. A form without a file is an error at
@@ -99,14 +107,21 @@ where
                 Ok(body) => body,
                 Err(_) => return problem::refused(StatusCode::UNSUPPORTED_MEDIA_TYPE),
             };
-            let mut values = Values::default();
+            let mut texts = Texts::new();
             let received =
-                match receive(incoming.app(), body, &arrived, max_bytes, &mut values).await {
+                match receive(incoming.app(), body, &arrived, max_bytes, &mut texts).await {
                     Ok(upload) => Ok(upload),
                     Err(Stop::Failed(failure)) => Err(failure),
                     Err(Stop::Refused(status)) => return problem::refused(status),
                 };
             respond(incoming, None, move |request| {
+                // This takes long for a large form, and all requests share the thread of the
+                // runtime.
+                let texts = texts.into_iter();
+                let values: Vec<_> = texts
+                    .map(|(name, text)| (name, String::from_utf8_lossy(&text).into_owned()))
+                    .collect();
+                let values = Values::from(values);
                 received
                     .and_then(|upload| submit(request, &values, &upload))
                     .or_else(|failure| again(request, &values, &failure))
@@ -146,13 +161,13 @@ async fn next_field<'a>(
     .await?
 }
 
-/// Reads the whole form. What arrived before an error is in `values`.
+/// Reads the whole form. What arrived before an error is in `texts`.
 async fn receive(
     app: &App,
     mut body: Multipart,
     arrived: &AtomicUsize,
     max_bytes: u64,
-    values: &mut Values,
+    texts: &mut Texts,
 ) -> Result<Upload, Stop> {
     let mut upload = None;
     let mut text_left = MAX_BODY;
@@ -167,12 +182,12 @@ async fn receive(
         match field.file_name() {
             None => {
                 let text = read_text(field, &mut text_left).await?;
-                values.push(name, &text);
+                texts.push((name, text));
             }
             // The browser sends this when no file was chosen.
             Some("") => {}
             Some(_) if upload.is_some() => return Err(Stop::Refused(StatusCode::BAD_REQUEST)),
-            Some(_) if !has_csrf(values, app.csrf()) => return Err(Stop::Failed(Failure::Csrf)),
+            Some(_) if !has_csrf(texts, app) => return Err(Stop::Failed(Failure::Csrf)),
             Some(filename) => {
                 let filename = normalize::safe_filename(filename);
                 let temp = save(app.home(), field, max_bytes).await?;
@@ -180,13 +195,20 @@ async fn receive(
             }
         }
     }
-    if !has_csrf(values, app.csrf()) {
+    if !has_csrf(texts, app) {
         return Err(Stop::Failed(Failure::Csrf));
     }
     upload.ok_or_else(|| {
         let missing = Error::invalid_input("path", "choose a file.");
         Stop::Failed(Failure::Invalid(vec![missing]))
     })
+}
+
+/// Whether the form is one of this server.
+fn has_csrf(texts: &Texts, app: &App) -> bool {
+    let csrf = texts.iter().find(|(name, _)| name == "csrf");
+    let csrf = csrf.and_then(|(_, text)| str::from_utf8(text).ok());
+    same_secret(csrf.unwrap_or_default(), app.csrf())
 }
 
 /// Counts the names and texts of a form against their limit.
@@ -197,13 +219,13 @@ fn spend(left: &mut usize, bytes: usize) -> Result<(), Stop> {
     Ok(())
 }
 
-async fn read_text(mut field: Field<'_>, left: &mut usize) -> Result<String, Stop> {
+async fn read_text(mut field: Field<'_>, left: &mut usize) -> Result<Vec<u8>, Stop> {
     let mut text = Vec::new();
     while let Some(chunk) = in_time(field.chunk()).await?? {
         spend(left, chunk.len())?;
         text.extend_from_slice(&chunk);
     }
-    Ok(String::from_utf8_lossy(&text).into_owned())
+    Ok(text)
 }
 
 /// Writes a file as it arrives. Dropping the future, because the client went away, removes it.
@@ -213,7 +235,7 @@ async fn save(home: &Home, mut field: Field<'_>, max_bytes: u64) -> Result<TempF
         let temp = TempFile::new(&home)?;
         let mut new = OpenOptions::new();
         let file = new.write(true).create_new(true).open(temp.path());
-        Ok(OpenFile {
+        Ok::<_, Error>(OpenFile {
             file: file.map_err(cannot_write)?,
             temp,
         })
@@ -229,7 +251,7 @@ async fn save(home: &Home, mut field: Field<'_>, max_bytes: u64) -> Result<TempF
         }
         open = blocking(move || {
             open.file.write_all(&chunk).map_err(cannot_write)?;
-            Ok(open)
+            Ok::<_, Error>(open)
         })
         .await?;
     }
@@ -247,15 +269,6 @@ struct OpenFile {
 async fn discard(mut field: Field<'_>) -> Result<(), Stop> {
     while let Ok(Some(_)) = in_time(field.chunk()).await? {}
     Ok(())
-}
-
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, Error> + Send + 'static,
-) -> Result<T, Stop> {
-    spawn_blocking(work)
-        .await
-        .unwrap_or_else(|_| Err(Error::internal("the upload stopped because of a bug")))
-        .map_err(|error| Stop::Failed(error.into()))
 }
 
 fn cannot_write(error: std::io::Error) -> Error {

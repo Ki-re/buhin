@@ -4,16 +4,12 @@
 
 mod support;
 
-use std::sync::mpsc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use axum::http::Method;
-use buhin_core::op::{CallMeta, Idempotency, Op, OpKind, Paths, Tx};
-use buhin_core::ops::bom::{BomGetInput, BomRemoveLinesOutput};
-use buhin_core::{Buhin, Error, Result};
 use serde_json::{Value, json};
-use support::http::{Answer, Site, answer, set};
+use support::busy::while_busy;
+use support::http::{Answer, answer, set};
 use support::projects::{HOSTILE, Lamp, Sheet, Web, cells, hrefs, texts};
 
 const KEY: &str = "idempotency_key";
@@ -37,6 +33,8 @@ fn an_empty_list_says_how_to_start() {
         "No projects yet.Add a project to plan its parts."
     );
     assert_eq!(hrefs(&page, ".empty-state a"), ["/new-project"]);
+    let by_name = web.open("/projects?status=active", 200);
+    assert_eq!(by_name.text(), page.text());
     let page = web.open("/projects?status=archived", 200);
     assert_eq!(
         texts(&page, ".empty-state").concat(),
@@ -65,6 +63,13 @@ fn the_list_shows_the_projects_with_a_status() {
     assert_eq!(active, [["Lamp", "Active", "EUR"]]);
     assert!(page.text().contains("1 project<"), "{}", page.text());
     assert_eq!(hrefs(&page, "tbody a"), ["/projects/lamp"]);
+    let header = ["Name", "Status", "Currency", "Updated"];
+    assert_eq!(texts(&page, "thead th"), header);
+    let options = texts(&page, "#filter-status option");
+    assert_eq!(options, ["Active", "Archived", "All"]);
+    // The default by its name is no filter.
+    let by_name = web.open("/projects?status=active", 200);
+    assert_eq!(by_name.text(), page.text());
     let (_, archived) = rows("/projects?status=archived");
     assert_eq!(archived, [["Radio", "Archived", ""]]);
     let (page, all) = rows("/projects?status=all");
@@ -608,61 +613,6 @@ fn a_form_with_an_old_token_can_be_sent_again() {
     assert_eq!(lamp.stored("old")["status"], "active");
 }
 
-/// Holds the only write transaction of a store.
-struct Hold;
-
-thread_local! {
-    static HELD: std::cell::RefCell<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-impl Op for Hold {
-    const NAME: &'static str = "test_hold";
-    const DESCRIPTION: &'static str = "Holds the write lock until the test has its answers.";
-    const KIND: OpKind = OpKind::Write {
-        idempotency: Idempotency::Optional,
-    };
-    const PATHS: Paths = Paths::None;
-    type Input = BomGetInput;
-    type Output = BomRemoveLinesOutput;
-    type Prepared = ();
-
-    fn run(_: &Tx<'_>, _: &BomGetInput, (): ()) -> Result<BomRemoveLinesOutput> {
-        let (held, done) = HELD.take().unwrap();
-        held.send(()).unwrap();
-        let _ = done.recv();
-        Err(Error::invalid_input("project", "nothing to save"))
-    }
-}
-
-/// Runs something while another process writes to the store.
-fn while_busy<T>(site: &Site, act: impl FnOnce() -> T) -> T {
-    let (held, is_held) = mpsc::channel();
-    let (done, is_done) = mpsc::channel();
-    let home = site.home().clone();
-    let holder = thread::spawn(move || {
-        HELD.set(Some((held, is_done)));
-        let input = BomGetInput {
-            project: "lamp".into(),
-            builds: 1,
-            currency: None,
-        };
-        let meta = CallMeta {
-            actor: "test".into(),
-            idempotency_key: None,
-        };
-        Buhin::open(&home)
-            .unwrap()
-            .run::<Hold>(input, &meta)
-            .unwrap_err()
-    });
-    is_held.recv_timeout(Duration::from_secs(20)).unwrap();
-    let result = act();
-    drop(done);
-    holder.join().unwrap();
-    result
-}
-
 /// Takes as long as a write waits for another one: 30 seconds.
 #[test]
 fn a_form_can_be_sent_again_when_the_store_is_busy() {
@@ -862,7 +812,15 @@ fn stored_text_is_never_markup() {
         let status = if page.contains("=x") { 422 } else { 200 };
         web.open(page, status);
     }
-    web.open("/projects/lamp/edit", 200);
+    let edit = Sheet::of(&web.open("/projects/lamp/edit", 200), "/projects/lamp");
+    web.update(
+        "lamp",
+        json!({ "description": format!("{HOSTILE}2"), "currency": "EUR" }),
+    );
+    let page_again = web.send(&edit.with(&[("description", "Mine")]), 409);
+    let stored = texts(&page_again, "#project-description-stored").concat();
+    assert_eq!(stored, format!("Now stored: {HOSTILE}2"));
+    web.update("lamp", json!({ "currency": "USD" }));
 
     let entered = [("name", HOSTILE), ("slug", HOSTILE), ("currency", HOSTILE)];
     let form = Sheet::of(&web.open("/new-project", 200), "/projects");
