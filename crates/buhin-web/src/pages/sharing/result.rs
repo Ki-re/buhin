@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use buhin_core::id::PartId;
 use buhin_core::ops::package::{
-    ImportReason, InspectedPart, LocalPart, PackageImportOutput, PackageInspectOutput,
+    ImportAction, ImportReason, InspectedPart, LocalPart, PackageImportOutput, PackageInspectOutput,
 };
 use maud::Html;
 
@@ -102,6 +102,18 @@ fn part_cell(id: Option<PartId>, name: &str) -> Html {
     }
 }
 
+/// Comma-separated quoted links to matching stored parts.
+fn linked_names(stored: &[LocalPart]) -> Html {
+    let mut names = Vec::new();
+    for part in stored {
+        let comma = if names.is_empty() { "" } else { ", " };
+        let name = part_cell(Some(part.part_id), &part.name);
+        names.push(join(&[&comma, &"“", &name, &"”"]));
+    }
+    let names: Vec<_> = names.iter().map(|name| name as _).collect();
+    join(&names)
+}
+
 /// Why a part was left out and what to do. `stored` are the parts that it matches.
 fn reason(reason: ImportReason, stored: &[LocalPart]) -> Html {
     let (before, after) = match reason {
@@ -117,10 +129,14 @@ fn reason(reason: ImportReason, stored: &[LocalPart]) -> Html {
         ),
         ImportReason::SharedTarget => (
             "Another part of the file matches the same part of yours: ",
-            ".",
+            ". Edit that part or fix the duplicate in the file, then import again.",
         ),
         ImportReason::Archived => ("", " is archived. Restore it, then import again."),
-        ImportReason::StockUnit => ("", " has another stock unit, which cannot be changed."),
+        ImportReason::StockUnit => (
+            "",
+            " has another stock unit, which cannot be changed. Keep the existing part, or add a \
+             separate part with the other stock unit.",
+        ),
         ImportReason::OfferLimit => (
             "",
             " would have too many offers. Remove some, then import again.",
@@ -130,14 +146,7 @@ fn reason(reason: ImportReason, stored: &[LocalPart]) -> Html {
             " would have too many files. Remove some, then import again.",
         ),
     };
-    let mut names = Vec::new();
-    for part in stored {
-        let comma = if names.is_empty() { "" } else { ", " };
-        let name = part_cell(Some(part.part_id), &part.name);
-        names.push(join(&[&comma, &"“", &name, &"”"]));
-    }
-    let names: Vec<_> = names.iter().map(|name| name as _).collect();
-    join(&[&before, &join(&names), &after])
+    join(&[&before, &linked_names(stored), &after])
 }
 
 // The check.
@@ -166,13 +175,35 @@ fn contents(output: &PackageInspectOutput) -> Vec<Html> {
     .into_iter()
     .filter_map(|(term, value)| Some((join(&[&term]), value?)))
     .collect();
-    let says = "Nothing was imported. Whether you already have a part is checked during the \
-                import.";
+    let says = "Nothing was imported. The table shows what importing with these options would do.";
     vec![
         sentence(join(&[&says])),
         description_list(&about),
         parts(&output.parts),
     ]
+}
+
+fn action_label(action: ImportAction) -> &'static str {
+    match action {
+        ImportAction::Create => "Create",
+        ImportAction::Replace => "Replace",
+        ImportAction::Skip => "Skip",
+        ImportAction::Conflict => "Conflict",
+    }
+}
+
+fn inspect_reason(part: &InspectedPart) -> Html {
+    match part.action {
+        ImportAction::Create => join(&[]),
+        ImportAction::Replace if part.local.is_empty() => join(&[]),
+        ImportAction::Replace => join(&[&"Replaces ", &linked_names(&part.local), &"."]),
+        ImportAction::Skip if part.local.is_empty() => join(&[&"You already have this part."]),
+        ImportAction::Skip => join(&[&"You already have ", &linked_names(&part.local), &"."]),
+        ImportAction::Conflict => match part.reason {
+            Some(why) => reason(why, &part.local),
+            None => join(&[]),
+        },
+    }
 }
 
 fn parts(parts: &[InspectedPart]) -> Html {
@@ -184,6 +215,8 @@ fn parts(parts: &[InspectedPart]) -> Html {
     }
     let columns = [
         column("Part", ColumnKind::Text),
+        column("Action", ColumnKind::Text),
+        column("Reason", ColumnKind::Text),
         column("Category", ColumnKind::Text),
         column("Package", ColumnKind::Text),
         column("Manufacturer and MPN", ColumnKind::Text),
@@ -198,6 +231,8 @@ fn parts(parts: &[InspectedPart]) -> Html {
             let stock = part.stock.map(|stock| quantity(stock, &part.stock_unit));
             vec![
                 recorded_text::line(&part.name),
+                join(&[&action_label(part.action)]),
+                inspect_reason(part),
                 recorded_text::line(&part.category),
                 package.unwrap_or_else(|| join(&[])),
                 maker(part.manufacturer.as_deref(), part.mpn.as_deref()),
@@ -245,7 +280,8 @@ mod tests {
             ),
             (
                 ImportReason::SharedTarget,
-                "Another part of the file matches the same part of yours: “X”.",
+                "Another part of the file matches the same part of yours: “X”. Edit that part or \
+                 fix the duplicate in the file, then import again.",
             ),
             (
                 ImportReason::Archived,
@@ -253,7 +289,8 @@ mod tests {
             ),
             (
                 ImportReason::StockUnit,
-                "“X” has another stock unit, which cannot be changed.",
+                "“X” has another stock unit, which cannot be changed. Keep the existing part, or \
+                 add a separate part with the other stock unit.",
             ),
             (
                 ImportReason::OfferLimit,
@@ -339,5 +376,55 @@ mod tests {
             "The file contains no parts.Choose another file."
         );
         assert_eq!(elements(&page, "dt"), 2);
+    }
+
+    #[test]
+    fn check_renders_action_local_part_and_reason() {
+        let local = stored(1, "Local resistor");
+        let make = |action, local: Vec<LocalPart>, reason| InspectedPart {
+            id: stored(2, "").part_id,
+            name: "File resistor".to_owned(),
+            category: "resistor".to_owned(),
+            package: None,
+            manufacturer: None,
+            mpn: None,
+            stock_unit: "pcs".to_owned(),
+            offers: 0,
+            attachments: Vec::new(),
+            stock: None,
+            action,
+            local,
+            reason,
+        };
+        let rows = [
+            make(ImportAction::Create, Vec::new(), None),
+            make(ImportAction::Replace, vec![local.clone()], None),
+            make(
+                ImportAction::Skip,
+                vec![local.clone()],
+                Some(ImportReason::Exists),
+            ),
+            make(ImportAction::Skip, Vec::new(), Some(ImportReason::Exists)),
+            make(
+                ImportAction::Conflict,
+                vec![local.clone()],
+                Some(ImportReason::StockUnit),
+            ),
+        ];
+        let table = parts(&rows);
+        assert_eq!(elements(&table, "tbody th a"), 0);
+        assert_eq!(elements(&table, "tbody td a"), 3);
+        let expected = [
+            "",
+            "Replaces “Local resistor”.",
+            "You already have “Local resistor”.",
+            "You already have this part.",
+            "“Local resistor” has another stock unit, which cannot be changed. Keep the existing \
+             part, or add a separate part with the other stock unit.",
+        ];
+        for (index, want) in expected.iter().enumerate() {
+            let cell = format!("tbody tr:nth-child({}) td:nth-of-type(2)", index + 1);
+            assert_eq!(text(&table, &cell), *want, "row {index}");
+        }
     }
 }

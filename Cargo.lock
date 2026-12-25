@@ -131,9 +131,10 @@ dependencies = [
 
 [[package]]
 name = "buhin-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "buhin-core",
+ "buhin-web",
  "clap",
  "serde",
  "serde_json",
@@ -141,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "buhin-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "rusqlite",
@@ -159,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "buhin-web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "buhin-core",

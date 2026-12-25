@@ -68,7 +68,12 @@ impl ProjectSelect {
 
     /// The choices, "None" first.
     pub(super) fn options(&self) -> Vec<Choice<'_>> {
-        options(&self.projects)
+        self.options_with("None")
+    }
+
+    /// The choices, with `first` as the empty option.
+    pub(super) fn options_with(&self, first: &'static str) -> Vec<Choice<'_>> {
+        options_with(&self.projects, first)
     }
 
     /// The end of the hint, when not all projects are listed.
@@ -84,10 +89,15 @@ impl ProjectSelect {
 
 /// The choices of a select that may stay empty, from the values and texts of its records.
 pub(super) fn options(records: &[(String, String)]) -> Vec<Choice<'_>> {
+    options_with(records, "None")
+}
+
+/// The choices of a select that may stay empty, with `first` as the empty option.
+fn options_with<'a>(records: &'a [(String, String)], first: &'static str) -> Vec<Choice<'a>> {
     let records = records.iter().map(|(value, text)| Choice {
         value,
         text,
         recorded: true,
     });
-    [first_choice("None")].into_iter().chain(records).collect()
+    [first_choice(first)].into_iter().chain(records).collect()
 }

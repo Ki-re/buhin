@@ -78,6 +78,19 @@ pub enum Command {
     Batch,
     /// Serve the operations as MCP tools on stdin and stdout
     Mcp,
+    /// Serve the web view and HTTP API
+    #[cfg(feature = "web")]
+    Serve {
+        /// Address to listen on
+        #[arg(long, value_name = "ADDR", default_value_t = buhin_web::Config::DEFAULT_BIND)]
+        bind: std::net::SocketAddr,
+        /// Address browsers use, such as https://buhin.example.com (required for non-loopback bind)
+        #[arg(long, value_name = "ORIGIN")]
+        public_origin: Option<String>,
+        /// Access token [default: BUHIN_TOKEN]
+        #[arg(long, value_name = "TOKEN")]
+        token: Option<String>,
+    },
     /// Print how an agent should use Buhin
     Guide,
     #[command(external_subcommand)]
@@ -157,4 +170,81 @@ pub fn parse<T: FromArgMatches>(
         format!("Run `{command} --help` for the accepted arguments.")
     };
     Err(Error::invalid_input("arguments", message).with_hint(hint))
+}
+
+/// The `--token` flag, else `BUHIN_TOKEN`. An empty environment variable counts as not given; an
+/// explicit flag is kept verbatim so `buhin-web` rejects an empty `--token`.
+#[cfg(feature = "web")]
+pub fn resolve_token(
+    explicit: Option<String>,
+    variable: Option<OsString>,
+) -> Result<Option<String>> {
+    if let Some(token) = explicit {
+        return Ok(Some(token));
+    }
+    match variable {
+        None => Ok(None),
+        Some(value) if value.is_empty() => Ok(None),
+        Some(value) => value.into_string().map(Some).map_err(|_| {
+            Error::invalid_input(
+                "token",
+                "BUHIN_TOKEN must be printable ASCII characters without spaces",
+            )
+            .with_hint("Generate a random one, for example with `openssl rand -hex 32`.")
+        }),
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "web")]
+mod tests {
+    use buhin_core::ErrorCode;
+
+    use super::*;
+
+    #[test]
+    fn serve_defaults_to_loopback_without_origin_or_token() {
+        let argv = [OsString::from("buhin"), OsString::from("serve")];
+        let parsed = parse::<Cli>(Cli::command(), argv).unwrap().unwrap();
+        match parsed.command {
+            Command::Serve {
+                bind,
+                public_origin,
+                token,
+            } => {
+                assert_eq!(bind, buhin_web::Config::DEFAULT_BIND);
+                assert_eq!(bind.to_string(), "127.0.0.1:7341");
+                assert_eq!(public_origin, None);
+                assert_eq!(token, None);
+            }
+            other => panic!("expected serve, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn explicit_token_wins_over_env_and_empty_env_is_ignored() {
+        let flag = Some("flag-token".to_owned());
+        let env = Some(OsString::from("env-token"));
+        assert_eq!(resolve_token(flag.clone(), env.clone()).unwrap(), flag);
+        assert_eq!(
+            resolve_token(None, env).unwrap(),
+            Some("env-token".to_owned())
+        );
+        assert_eq!(resolve_token(None, Some(OsString::new())).unwrap(), None);
+        assert_eq!(resolve_token(None, None).unwrap(), None);
+        assert_eq!(
+            resolve_token(Some(String::new()), None).unwrap(),
+            Some(String::new())
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let non_utf8 = OsString::from_vec(vec![0xff]);
+            let error = resolve_token(None, Some(non_utf8)).unwrap_err();
+            assert_eq!(error.code(), ErrorCode::InvalidInput);
+            assert_eq!(error.details()["field"], "token");
+        }
+        let _ = ErrorCode::InvalidInput;
+    }
 }

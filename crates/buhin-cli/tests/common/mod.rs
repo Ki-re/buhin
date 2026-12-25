@@ -21,6 +21,7 @@ pub fn buhin(home: &Path) -> Command {
     command
         .env("BUHIN_HOME", home)
         .env_remove("BUHIN_ACTOR")
+        .env_remove("BUHIN_TOKEN")
         .stdin(Stdio::null());
     command
 }
