@@ -1247,6 +1247,29 @@ fn an_export_follows_the_rules_for_paths() {
     side.check();
 }
 
+#[cfg(windows)]
+#[test]
+fn a_package_on_a_share_is_not_opened() {
+    let side = Side::new();
+    add_part(&side.buhin, "a", 1);
+    let dump = side.dump();
+    for path in [
+        r"\\host.invalid\share\a.buhin",
+        r"\\?\UNC\host.invalid\share\a.buhin",
+        r"\\.\pipe\lsass",
+    ] {
+        for op in ["package_inspect", "package_import"] {
+            rejects(&side.buhin, op, json!({"path": path}), "path");
+        }
+        for overwrite in [false, true] {
+            let input = json!({"all": true, "dest": path, "overwrite": overwrite});
+            rejects(&side.buhin, "package_export", input, "dest");
+        }
+    }
+    assert_eq!(side.dump(), dump);
+    side.check();
+}
+
 #[test]
 fn an_export_over_a_limit_leaves_no_file() {
     let dir = TempDir::new().unwrap();

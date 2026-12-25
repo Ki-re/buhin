@@ -315,11 +315,6 @@ fn a_source_has_to_be_a_file() {
         setup.dir.path().to_owned(),
         #[cfg(unix)]
         PathBuf::from("/dev/null"),
-        // Every Windows has this pipe. Reading it would wait forever.
-        #[cfg(windows)]
-        PathBuf::from(r"\\.\pipe\lsass"),
-        #[cfg(windows)]
-        PathBuf::from(r"\\localhost\pipe\lsass"),
     ] {
         let input = setup.input(&path, json!({}));
         let error = fails(&setup.buhin, "attachment_add", input, "io");
@@ -648,32 +643,38 @@ fn only_a_download_of_the_web_view_goes_through_the_store() {
 
 #[cfg(windows)]
 #[test]
-fn a_share_does_not_lead_into_the_store() {
+fn a_share_or_a_device_is_not_opened() {
     let setup = Setup::new();
     let id = setup.attach("a.step", "x");
-    let shared = |path: &Path| {
-        let path = path.canonicalize().unwrap();
-        let path = text(&path).strip_prefix(r"\\?\").unwrap().to_owned();
-        PathBuf::from(format!(r"\\localhost\{}", path.replacen(':', "$", 1)))
-    };
-    if fs::read_dir(shared(setup.dir.path())).is_err() {
-        eprintln!("skipped: the administrative share cannot be reached");
-        return;
-    }
-    let blob = setup.blobs()[0].clone();
-    let home = setup.home.home();
-    for dest in [home.root().to_owned(), home.tmp(), blob.clone()] {
+    for path in [
+        r"\\host.invalid\share\b.step",
+        r"\\?\UNC\host.invalid\share\b.step",
+        // Every Windows has this pipe. Reading it would wait forever.
+        r"\\.\pipe\lsass",
+    ] {
+        let input = setup.input(Path::new(path), json!({}));
+        rejects(&setup.buhin, "attachment_add", input, "path");
         for overwrite in [false, true] {
-            let dest = shared(&dest);
-            let input = json!({"attachment_id": id, "dest": dest, "overwrite": overwrite});
+            let input = json!({"attachment_id": id, "dest": path, "overwrite": overwrite});
             rejects(&setup.buhin, "attachment_export", input, "dest");
         }
     }
-    assert!(!home.root().join("a.step").exists());
-    assert_eq!(fs::read_dir(blob.parent().unwrap()).unwrap().count(), 1);
-    // Other directories can be reached through a share.
-    setup.export(&id, &shared(setup.dir.path()).join("b.step"));
-    assert_eq!(setup.names(), ["a.step", "b.step"]);
+    assert_eq!(number(&setup.home, ROWS), 1);
+    assert_eq!(setup.blobs().len(), 1);
+    assert_eq!(setup.names(), ["a.step"]);
+    setup.check();
+}
+
+#[cfg(windows)]
+#[test]
+fn the_long_form_of_a_drive_is_accepted() {
+    let setup = Setup::new();
+    let source = setup.file("a.step", "x").canonicalize().unwrap();
+    assert!(text(&source).starts_with(r"\\?\"));
+    let output = setup.add(&source, json!({}));
+    let id = output["attachment"]["id"].as_str().unwrap();
+    setup.export(id, &source.with_file_name("b.step"));
+    assert_eq!(fs::read(setup.path("b.step")).unwrap(), b"x");
     setup.check();
 }
 

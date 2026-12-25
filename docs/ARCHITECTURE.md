@@ -545,7 +545,12 @@ Idempotency rows are kept forever in version 1.
   `overwrite: true`. Output files are written to a temporary file beside the
   destination and renamed. The output returns the absolute path written, with the
   separators of the platform.
-  A source that is not a regular file (a directory, a pipe, a device) is `io`. The
+  On Windows a path must be on a drive (`C:\…` or `\\?\C:\…`). A share (`\\host\share\…`,
+  `\\?\UNC\…`), a device (`\\.\…`) and every other `\\?\…` form are `invalid_input` before
+  any call to the file system, because Windows offers the sign-in of the user to the
+  machine that such a path names. When the store itself is on a share, a file directly in
+  its `tmp/` is accepted, because the web view keeps its temporary files there.
+  Any other source that is not a regular file (a directory, a pipe, a device) is `io`. The
   files of the store's own database (`buhin.db`, `buhin.db-wal`, `buhin.db-shm`) are
   `invalid_input` as a source and are not opened, because on Unix closing them would
   drop SQLite's locks. The directory of a destination must exist (`io` otherwise),
@@ -564,11 +569,16 @@ Idempotency rows are kept forever in version 1.
     empty file, and content that arrives between this check and the rename, is replaced.
   - The checks of a source and of a destination use the path twice, so the caller must not
     move or relink the directories of a path during the call.
-  - A missing directory in the store that is given through a share or a second mount is
+  - A drive letter that the user mapped to a share, and a link or junction on a local disk
+    that leads to a share, are the user's own configuration and are followed. `BUHIN_HOME`
+    and `--home` are too, and are not checked.
+  - `//?/C:/…`, the long form of a drive with forward slashes, is refused as a share,
+    because its text is parsed as one. `C:/…` is accepted.
+  - A missing directory in the store that is given through a mapped drive or a second mount is
     `io`, because only a new file shows that such a path leads into the store. Nothing is
     written.
   - Windows recognises a file of the database as a source by its path only, not through a hard
-    link or a share. That is harmless: a lock belongs to the handle there, and the file is
+    link or a mapped drive. That is harmless: a lock belongs to the handle there, and the file is
     only read. A blob of the store may be a source, because it is only read.
 - Non-fatal findings go in a `warnings: [string]` output field.
 - Outputs omit `null` and empty collections, except the `items` of a list.
@@ -637,7 +647,8 @@ buhin guide               how an agent should use Buhin
   destination, and has the same guarantees (section 5, "Paths"): no path inside the
   store, `tmp/upload-…` included, nothing new left after an error, and an old file
   unchanged until the complete output replaces it. A relative path belongs to the
-  working directory, and an existing directory or a device is `io`. The store is opened
+  working directory. On Windows a share or a device, `NUL` included, is `invalid_input`;
+  elsewhere a device is `io`, as an existing directory is everywhere. The store is opened
   first; then the path is checked and a temporary file made beside it, the operation
   runs, and the file gets its name last. A process killed in between can leave
   `.buhin-*.tmp` there. On Windows a file that is read-only or that another program holds
@@ -705,7 +716,8 @@ Rules for both:
   Writes`; `destructiveHint` is false only for read-only tools and for
   operations named `*_create` or `*_add`, which only add (everything else can
   replace or remove something); `idempotentHint` is true; `openWorldHint` is
-  `NETWORK`. The list is one page; any `cursor` is `-32602`.
+  `NETWORK`: a tool that takes a path does not reach another machine either, because a
+  share or a device is refused (section 5, "Paths"). The list is one page; any `cursor` is `-32602`.
 - `tools/call`: an unknown tool, a missing `name` or `arguments` that is not an object is
   `-32602`; a missing `arguments` is `{}`. A success is one text content item
   holding the compact JSON result. Every operation error, input validation
