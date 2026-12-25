@@ -724,13 +724,16 @@ running requests 10 seconds and store work whose client is gone at most 10 more.
   | Rule 1 or 2 is broken: `invalid_input`, field `host`, `origin` or `sec-fetch-site` | 403 |
   | No such address below `/api/`: `not_found`, kind `address` | 404 |
   | Wrong method: `invalid_input`, field `method` | 405, with `Allow` |
-  | The body is larger than 8 MiB: `invalid_input` | 413 |
+  | The body is larger than 1 MiB: `invalid_input` | 413 |
   | Wrong content type: `invalid_input` | 415 |
 
   `package_invalid` is 500 here because no served operation reads a package, so it can
   only be a fault of the server; on a page the user supplied the file, and it is 422
   (DESIGN section 5.3).
 
+- 1 MiB is a limit of the transport, not of the operations: a valid `bom_set_lines` with 500
+  lines and long notes can be larger. Send such a call through the command line or MCP, or
+  split it.
 - Responses are `application/json; charset=utf-8`.
 - The header `Idempotency-Key` is the key of the call; a key in the input works too. The
   actor is `http`, or the value of `X-Buhin-Actor` when it is a valid actor; any other
@@ -767,6 +770,11 @@ Rules:
 5. Every response carries `X-Content-Type-Options: nosniff`,
    `Referrer-Policy: same-origin` and a `Content-Security-Policy` of
    `default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`.
+   It also carries `Cache-Control: no-store`, whatever its route says, because the inventory
+   is private and an old page is wrong. Only a file under `/static/` that is sent, or that has
+   not changed, has `no-cache` and its `ETag` instead. An answer that the HTTP library gives
+   before a request reaches these rules, 400 for a malformed one and 431 for headers that are
+   too large, has none of these headers and no content of the store.
 6. A non-loopback bind requires a token of at least 128 random bits, generated
    by `buhin serve` or read from `BUHIN_TOKEN`, compared in constant time. API
    clients send it as `Authorization: Bearer`; the web view gets an
