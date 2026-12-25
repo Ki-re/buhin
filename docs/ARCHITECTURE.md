@@ -1,8 +1,9 @@
 # Buhin — architecture
 
-Owned by the project lead. This file defines the **primitives**. Features are
-built on them; a feature that needs something this file does not provide files a
-primitive request (see [AGENTS.md](../AGENTS.md)) instead of working around it.
+Revision 2 (after design review). Owned by the project lead. This file defines
+the **primitives**. Features are built on them; a feature that needs something
+this file does not provide files a primitive request (see
+[AGENTS.md](../AGENTS.md)) instead of working around it.
 
 ## 1. Shape
 
@@ -10,7 +11,7 @@ primitive request (see [AGENTS.md](../AGENTS.md)) instead of working around it.
 crates/
   buhin-core/   domain, store, operation registry, .buhin format, BOM costing
   buhin-cli/    the `buhin` binary: generic CLI, `batch`, `mcp`, `serve`
-  buhin-web/    optional web view and HTTP API (cargo feature `web` of the CLI)
+  buhin-web/    optional web view and HTTP API (cargo feature `web` of the CLI, on by default)
   buhin-server/ registry / marketplace server (v0.3, not started)
 ```
 
@@ -30,85 +31,124 @@ contain no business rules and no SQL. The store is private to `buhin-core`.
 ```
 buhin.db            SQLite database, WAL mode
 blobs/ab/abcdef…    attachment contents, named by SHA-256 (two-character fan-out)
-tmp/                staging for blob writes (same volume as blobs/)
+tmp/                staging for blob writes and uploads (same volume as blobs/)
 ```
 
 Tests never use the default home. They create a temporary one (`testkit::TestHome`).
 
 ### Opening a store (safe for N processes on an empty home)
 
-1. `create_dir_all` for the home, `blobs/`, `tmp/`.
+1. `create_dir_all` for the home, `blobs/`, `tmp/`. On Unix a home that has to be
+   created, and any missing parent, gets mode `0700`, which protects everything in
+   it. A home that exists keeps its mode, and what is created in it gets the
+   default mode, so a home can be shared on purpose.
 2. Open the connection. Set `busy_timeout = 10000` **first**.
-3. `journal_mode = WAL` (retry on `SQLITE_BUSY`), `synchronous = NORMAL`,
-   `foreign_keys = ON`.
-4. Read `user_version`. If it is lower than the binary's schema version:
-   `BEGIN IMMEDIATE`, read `user_version` **again**, apply the missing migrations,
-   set `user_version`, `COMMIT`. If it is higher: fail with `store_too_new`.
+3. If the database already has tables and its `application_id` is not Buhin's,
+   fail with `store` (`details.reason = "not_a_buhin_store"`) before changing
+   anything.
+4. `journal_mode = WAL` (retry on `SQLITE_BUSY`), `synchronous = FULL`,
+   `foreign_keys = ON`, `recursive_triggers = ON`.
+5. Read `user_version`. If it is lower than the binary's schema version:
+   `BEGIN IMMEDIATE`, repeat step 3 and read `user_version` **again**, apply the
+   missing migrations (the first one sets `application_id`), set `user_version`,
+   `COMMIT`. If it is higher: fail with `store` (`details.reason = "too_new"`).
 
 ### Transactions
 
 - Reads run in a deferred transaction (one consistent snapshot per operation).
 - Writes run in `BEGIN IMMEDIATE`. Never upgrade a read transaction to a write.
-- `SQLITE_BUSY` at begin or commit is retried with jittered backoff for up to
-  30 s, then surfaces as `busy` (retryable).
-- Slow work (hashing files, writing blobs, reading archives) happens **before**
-  the write transaction, in the operation's `prepare` step. The write lock is
-  held only for SQL.
+- `SQLITE_BUSY` on `BEGIN IMMEDIATE` (and `SQLITE_PROTOCOL`, a lost race while
+  starting to use the WAL) is retried with jittered backoff for up to 30 s, the
+  waits inside SQLite included, then surfaces as `busy` (retryable). Once the
+  lock is held nothing else can return busy, so an operation's `run` executes
+  **at most once** per call.
+- Every transaction first compares `user_version` with the binary's schema
+  version; a mismatch fails with `store` (`details.reason = "upgraded"`). This
+  stops a long-lived process from writing to a store a newer binary migrated.
+- The transaction's timestamp (`Tx::now()`) is taken after the lock is held.
+- Slow work for a write (hashing files, writing blobs, reading archives) happens
+  **before** the write transaction, in the operation's `prepare` step. The write
+  lock is held only for SQL. A read operation may write its output file inside
+  `run`: a WAL read transaction blocks no writer.
+- `INSERT OR REPLACE` and `REPLACE` are never used: they delete rows.
 
 ### Blobs
 
-`put(reader) → (sha256, size)`: stream to a file in `tmp/` while hashing, fsync,
-then rename to `blobs/<aa>/<hash>`. If the destination already exists, that is
-success (same content). A blob is always written before the row that refers to
-it; a failed transaction may leave an orphan blob, never a dangling row.
-Orphans are reported by `store_check`.
+`put(reader) → (sha256, size)`:
+
+1. Stream to `tmp/<random uuid>` while hashing and counting; stop with
+   `invalid_input` (naming the path field) past the 256 MiB limit; `fsync` the
+   file.
+2. If `blobs/<aa>/<hash>` already exists, delete the temp file and continue with
+   step 4.
+3. Otherwise link the temp file into place and remove it. A link never replaces a
+   file: if it fails because the destination exists, that is step 2. On Windows,
+   retry the link a few times on "access denied" or "sharing violation".
+4. On Unix, `fsync` the fan-out directory (and `blobs/` when the fan-out
+   directory was just created).
+
+The home must be on a file system with hard links (NTFS, ext4, APFS and the like;
+not FAT or exFAT): on any other, `put` fails with `io` and a hint to move the store.
+
+An existing blob is never replaced or deleted: version 1 never deletes a blob
+file (`attachment_remove` removes the row only). A blob is always written before
+the row that refers to it; a failed transaction may leave an orphan blob, never a
+dangling row. The sweep of temp files removes only regular files in `tmp/` that
+are older than 24 hours and named by a UUID, as `put` names them, and only when
+`tmp/` is a real directory and not a link. `store_check` reports as violations the
+attachment rows whose blob is missing or has the wrong size or hash; orphan blobs
+are expected, and it only counts them.
 
 ## 3. Schema (version 1)
 
 The lead owns the schema. Features do not add tables, columns, indexes, triggers
 or migrations; a schema change is a primitive request.
 
-Conventions: ids are UUIDv7 text; timestamps are RFC 3339 UTC with milliseconds
-(`2026-12-24T10:00:00.000Z`); money is integer micro-units; `*_key` columns hold
-normalized values computed by `normalize.rs`.
+Conventions: ids are UUIDv7 text; `seq` is the insertion order; timestamps are
+RFC 3339 UTC with milliseconds (`2026-12-24T10:00:00.000Z`); money is integer
+micro-units; `*_key` columns hold normalized values computed by `normalize.rs`.
+A new column that can hold a long text goes to the end of its table, as in
+`parts`: SQLite reads a row from its start, so a short column behind a long text
+costs reading that text.
 
 ```sql
 PRAGMA application_id = 0x42554849;  -- 'BUHI'
 
-CREATE TABLE meta (
-  key   TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-) STRICT, WITHOUT ROWID;
-
 CREATE TABLE parts (
-  id           TEXT PRIMARY KEY,
+  seq          INTEGER PRIMARY KEY,
+  id           TEXT NOT NULL UNIQUE,
+  category     TEXT NOT NULL,
+  package_key  TEXT NOT NULL DEFAULT '',
   name         TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
   name_key     TEXT NOT NULL,
-  category     TEXT NOT NULL,
-  description  TEXT NOT NULL DEFAULT '',
   manufacturer TEXT,
   mpn          TEXT,
   mfr_key      TEXT NOT NULL DEFAULT '',
-  mpn_key      TEXT,
+  mpn_key      TEXT CHECK (mpn_key <> ''),
   package      TEXT,
   location     TEXT,
   stock_unit   TEXT NOT NULL DEFAULT 'pcs',
   on_hand      INTEGER NOT NULL DEFAULT 0 CHECK (on_hand >= 0),
-  tags         TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags)),
-  dimensions   TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(dimensions)),
-  extra        TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(extra)),
-  notes        TEXT NOT NULL DEFAULT '',
   revision     INTEGER NOT NULL DEFAULT 1,
   archived_at  TEXT,
   created_at   TEXT NOT NULL,
-  updated_at   TEXT NOT NULL
+  updated_at   TEXT NOT NULL,
+  tags         TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags)),
+  dimensions   TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(dimensions)),
+  description  TEXT NOT NULL DEFAULT '',
+  notes        TEXT NOT NULL DEFAULT '',
+  extra        TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(extra))
 ) STRICT;
-CREATE UNIQUE INDEX parts_mfr_mpn ON parts (mfr_key, mpn_key) WHERE mpn_key IS NOT NULL;
+CREATE UNIQUE INDEX parts_mfr_mpn ON parts (mpn_key, mfr_key)
+  WHERE mpn_key IS NOT NULL AND mfr_key <> '';
+CREATE INDEX parts_mpn_key ON parts (mpn_key) WHERE mpn_key IS NOT NULL;
 CREATE INDEX parts_name_key ON parts (name_key);
 CREATE INDEX parts_category ON parts (category);
+CREATE TRIGGER parts_no_delete BEFORE DELETE ON parts
+BEGIN SELECT RAISE(ABORT, 'parts are archived, not deleted'); END;
 
 CREATE TABLE part_params (
-  part_id TEXT NOT NULL REFERENCES parts (id) ON DELETE CASCADE,
+  part_id TEXT NOT NULL REFERENCES parts (id),
   key     TEXT NOT NULL,
   text    TEXT NOT NULL,   -- canonical display text, e.g. '4.7 kΩ'
   num     REAL,            -- SI value when the parameter is a quantity or number
@@ -121,36 +161,37 @@ CREATE TABLE suppliers (
   id         TEXT PRIMARY KEY,
   name       TEXT NOT NULL,
   name_key   TEXT NOT NULL UNIQUE,
-  url        TEXT,
-  notes      TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE offers (
   id          TEXT PRIMARY KEY,
-  part_id     TEXT NOT NULL REFERENCES parts (id) ON DELETE CASCADE,
+  part_id     TEXT NOT NULL REFERENCES parts (id),
   supplier_id TEXT NOT NULL REFERENCES suppliers (id),
   sku         TEXT,
-  sku_key     TEXT,
+  sku_key     TEXT CHECK (sku_key <> ''),
   url         TEXT,
   url_key     TEXT,
+  ident_key   TEXT NOT NULL,   -- normalize::offer_key: the offer's identity within its part and supplier
   currency    TEXT NOT NULL CHECK (length(currency) = 3),
   pack_qty    INTEGER NOT NULL DEFAULT 1 CHECK (pack_qty >= 1),
   moq         INTEGER NOT NULL DEFAULT 1 CHECK (moq >= 1),
   notes       TEXT NOT NULL DEFAULT '',
   checked_at  TEXT,
+  retired_at  TEXT,
   created_at  TEXT NOT NULL,
-  updated_at  TEXT NOT NULL
+  updated_at  TEXT NOT NULL,
+  UNIQUE (id, part_id)
 ) STRICT;
-CREATE UNIQUE INDEX offers_supplier_sku ON offers (supplier_id, sku_key) WHERE sku_key IS NOT NULL;
-CREATE INDEX offers_part ON offers (part_id);
+CREATE UNIQUE INDEX offers_identity ON offers (part_id, supplier_id, ident_key);
+CREATE INDEX offers_sku ON offers (sku_key, supplier_id) WHERE sku_key IS NOT NULL;
 CREATE INDEX offers_url_key ON offers (url_key) WHERE url_key IS NOT NULL;
 
 CREATE TABLE price_breaks (
   offer_id          TEXT NOT NULL REFERENCES offers (id) ON DELETE CASCADE,
   min_qty           INTEGER NOT NULL CHECK (min_qty >= 1),
-  unit_price_micros INTEGER NOT NULL CHECK (unit_price_micros >= 0),
+  pack_price_micros INTEGER NOT NULL CHECK (pack_price_micros >= 0),
   PRIMARY KEY (offer_id, min_qty)
 ) STRICT, WITHOUT ROWID;
 
@@ -165,28 +206,33 @@ CREATE TABLE projects (
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 ) STRICT;
+CREATE TRIGGER projects_no_delete BEFORE DELETE ON projects
+BEGIN SELECT RAISE(ABORT, 'projects are archived, not deleted'); END;
 
 CREATE TABLE bom_lines (
-  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects (id),
   part_id    TEXT NOT NULL REFERENCES parts (id),
   quantity   INTEGER NOT NULL CHECK (quantity >= 1),
   refs       TEXT NOT NULL DEFAULT '',
-  offer_id   TEXT REFERENCES offers (id) ON DELETE SET NULL,
+  offer_id   TEXT,
   notes      TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  PRIMARY KEY (project_id, part_id)
+  PRIMARY KEY (project_id, part_id),
+  FOREIGN KEY (offer_id, part_id) REFERENCES offers (id, part_id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX bom_lines_part ON bom_lines (part_id);
+CREATE INDEX bom_lines_offer ON bom_lines (offer_id) WHERE offer_id IS NOT NULL;
 
 CREATE TABLE stock_movements (
-  id               TEXT PRIMARY KEY,
+  seq              INTEGER PRIMARY KEY,
+  id               TEXT NOT NULL UNIQUE,
   part_id          TEXT NOT NULL REFERENCES parts (id),
   delta            INTEGER NOT NULL CHECK (delta <> 0),
   reason           TEXT NOT NULL
                    CHECK (reason IN ('purchase', 'return', 'import', 'use', 'broken', 'lost', 'adjust')),
   project_id       TEXT REFERENCES projects (id),
-  offer_id         TEXT REFERENCES offers (id) ON DELETE SET NULL,
+  offer_id         TEXT,
   unit_cost_micros INTEGER CHECK (unit_cost_micros IS NULL OR unit_cost_micros >= 0),
   currency         TEXT CHECK (currency IS NULL OR length(currency) = 3),
   balance_after    INTEGER NOT NULL CHECK (balance_after >= 0),
@@ -196,11 +242,14 @@ CREATE TABLE stock_movements (
   CHECK ((reason IN ('purchase', 'return', 'import') AND delta > 0)
       OR (reason IN ('use', 'broken', 'lost') AND delta < 0)
       OR reason = 'adjust'),
-  CHECK (reason NOT IN ('use', 'return') OR project_id IS NOT NULL)
+  CHECK (reason NOT IN ('use', 'return') OR project_id IS NOT NULL),
+  CHECK ((unit_cost_micros IS NULL) = (currency IS NULL)),
+  FOREIGN KEY (offer_id, part_id) REFERENCES offers (id, part_id)
 ) STRICT;
-CREATE INDEX stock_movements_part ON stock_movements (part_id, id);
+CREATE INDEX stock_movements_part ON stock_movements (part_id, seq);
 CREATE INDEX stock_movements_project ON stock_movements (project_id, part_id)
   WHERE project_id IS NOT NULL;
+CREATE INDEX stock_movements_offer ON stock_movements (offer_id) WHERE offer_id IS NOT NULL;
 
 -- The ledger is append-only and is the only thing that changes parts.on_hand.
 CREATE TRIGGER stock_movements_apply AFTER INSERT ON stock_movements
@@ -216,7 +265,7 @@ BEGIN SELECT RAISE(ABORT, 'stock_movements is append-only'); END;
 
 CREATE TABLE attachments (
   id         TEXT PRIMARY KEY,
-  part_id    TEXT NOT NULL REFERENCES parts (id) ON DELETE CASCADE,
+  part_id    TEXT NOT NULL REFERENCES parts (id),
   kind       TEXT NOT NULL
              CHECK (kind IN ('model3d', 'source', 'datasheet', 'image', 'footprint', 'symbol', 'other')),
   filename   TEXT NOT NULL,
@@ -238,15 +287,26 @@ CREATE TABLE idempotency (
   PRIMARY KEY (op, key)
 ) STRICT, WITHOUT ROWID;
 
-CREATE VIRTUAL TABLE parts_fts USING fts5 (part_id UNINDEXED, body, tokenize = 'trigram');
+-- rowid = parts.seq
+CREATE VIRTUAL TABLE parts_fts USING fts5 (body, tokenize = 'trigram');
 ```
 
 Notes:
-- `parts.on_hand` is written only by the `stock_movements_apply` trigger, and
-  stock changes do not bump `parts.revision` (revision guards descriptive edits).
-- The `(mfr_key, mpn_key)` index includes archived parts on purpose: re-creating
-  an archived part reports the archived one so it can be restored with its ledger.
-- Parts and projects referenced by the ledger cannot be deleted; they are archived.
+- `parts.on_hand` is written only by the `stock_movements_apply` trigger.
+- `revision` guards descriptive edits: `part_update`, `part_archive` and an
+  import that replaces the part bump `parts.revision` and set `updated_at`
+  (`project_update` does the same for a project). A call that changes nothing,
+  such as a patch with the stored values or archiving an archived part, succeeds
+  and writes nothing: both keep their values. Changes to a part's stock, offers
+  and attachments touch neither, and neither do changes to a project's BOM and
+  allocations.
+- Ledger order is `seq`, never `id` or `created_at`.
+- The composite foreign keys guarantee that an offer named by a BOM line or a
+  movement belongs to the same part, and they block the deletion of a referenced
+  offer; `offer_remove` then sets `retired_at` instead.
+- The only rows ever deleted are unreferenced offers, the price breaks of an
+  offer that is deleted or whose prices are replaced, BOM lines, attachment
+  rows, parameter rows, and `parts_fts` rows on reindex.
 
 ## 4. Core primitives
 
@@ -255,51 +315,143 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Primitive | File | Contract |
 |---|---|---|
 | `Error`, `ErrorCode`, `Result` | `error.rs` | Stable codes (section 6); `message`, `hint`, `details`, `retryable` |
-| Typed ids | `id.rs` | `PartId`, `OfferId`, `SupplierId`, `ProjectId`, `AttachmentId`, `MovementId`; UUIDv7; parse errors are `invalid_input` |
+| Typed ids | `id.rs` | `PartId`, `OfferId`, `SupplierId`, `ProjectId`, `AttachmentId`, `MovementId`; UUIDv7; the ids of one transaction (`Tx::new_id`) rise in the order they were made; a malformed id is `invalid_input` |
 | `Timestamp` | `time.rs` | RFC 3339 UTC, millisecond precision; supplied by the transaction, never read from the clock inside an operation |
-| `Money`, `Currency` | `money.rs` | `i64` micro-units; decimal string in JSON (numbers accepted on input); checked arithmetic |
-| `Quantity`, `UnitKind` | `units.rs` | Parse and format electronics notation to SI; total, never panics |
-| Catalog | `catalog.rs` | Static categories and parameter dictionary with aliases and unit kinds |
-| Normalization | `normalize.rs` | `name_key`, `mpn_key`, `sku_key`, `url_key`, `slug`, `safe_filename` — the only place keys are computed |
-| `Home` | `home.rs` | Resolves `BUHIN_HOME`; knows every path in the store |
-| Store | `store/mod.rs` | Open protocol, migrations, read/write transactions with retry (section 2) |
-| Blob store | `store/blobs.rs` | `put`, `open`, `exists`; atomic, idempotent |
-| Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock` |
-| Search index | `store/search.rs` | `reindex_part(tx, part_id)` — call after any change to a part's searchable content; query builder for `part_search` |
+| `Money`, `Currency` | `money.rs` | `i64` micro-units; decimal string in JSON; a JSON number is accepted through its shortest decimal text; more than six fractional digits or overflow is `invalid_input`; checked arithmetic; half-up rounding helper for derived values; every amount, given or computed, stays within the amount limit: arithmetic whose result exceeds it is an error, except in BOM costing, which leaves the amount out with a warning (SPEC section 7); so any amount that was written can be read back |
+| `Quantity` | `units.rs` | Parse and format electronics notation to SI. The SI value is built from one decimal conversion of mantissa digits and exponent (never by multiplying floats), so equal quantities are equal numbers; the canonical text re-parses to the same number; total, never panics |
+| Catalog, `UnitKind` | `catalog.rs` | SPEC Appendix A and B as static data: categories with identity parameter, stock units, parameter keys with kind and aliases |
+| Normalization | `normalize.rs` | The only place keys are computed (table below) |
+| Validation | `validate.rs` | Field limits (table below) and URL rules, used by operation input and by package import alike |
+| Model | `model.rs` | The shared shapes (below), `serde` + `JsonSchema`, used with the same field names by every operation and by the package manifest |
+| `Patch<T>`, `non_null` | `patch.rs` | `Patch<T>`: three-state field for updates (absent = keep, `null` = clear, value = set) with its JSON Schema. `non_null`: deserializer for an optional update field that cannot be cleared (absent = keep, value = set, `null` = error) |
+| `Home` | `home.rs` | Resolves `BUHIN_HOME` to an absolute directory; knows every path in the store |
+| Store | `store/mod.rs` | Open protocol, migrations, read and write transactions (section 2) |
+| Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2). `retry_transient(access)`, public: repeats a file access that Windows denies for a moment |
+| Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock`, and a balance that cannot be represented to `invalid_input` for `quantity`. `net_use(tx, project, part)` — what a project has used of a part minus what it returned. `project_allocations(tx, project)` — the parts of which a project holds stock. `check_offer(tx, offer, part)` — the offer exists and belongs to the part |
+| Project lookup | `store/projects.rs` | `resolve_project(tx, id or slug)` — every operation that accepts a project uses it |
+| Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). `hits_sql(query) → Option<(sql, parameters)>`, public: the term queries of free text over a table named `parts_fts`, giving `(seq, score)`; `None` for a query without terms, which filters nothing. Terms are split at white space or NUL. It has one subquery per term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. Terms that differ only in letter case are one term; in a term under three characters this holds for ASCII letters only, which is what `LIKE` folds. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq`. Without a term the order is `name_key`, then `seq` |
+| Parameters | `params.rs` | `resolve` and `resolve_all`: a given key and value to the canonical key, text, number and unit (SPEC R3). `resolve_values`: the same for the import, with the unknown keys in place of the warnings about them. `resolve_filter(field, key, ParamFilter) → (key, ParamMatch)`: the same for a filter `{eq, min, max}`; it holds no SQL. A `ParamMatch::Text` is compared by `name_key`, a `Number` as a range with both ends included |
+| Part loading | `store/parts.rs` | `load_part`, `load_summary`, duplicate lookup by hard and soft keys — one implementation, used by every group |
 | Idempotency | `store/idempotency.rs` | Applied by the registry to every mutating operation; operations never implement it themselves |
 | `Op`, `Tx`, `Env`, `Registry` | `op.rs` | Section 5 |
-| `Buhin` | `buhin.rs` | The public facade: `open`, `registry`, `call`, `run` |
-| `testkit` | `testkit.rs` (feature `testkit`) | `TestHome`, invariant assertions shared by all crates' tests |
+| `Buhin` | `buhin.rs` | The public facade: `open`, `registry`, `call`, `run`. `Send`, not `Sync`: one handle per thread |
+| Registry wire types | `registry/mod.rs` | What the client and the server of a registry send each other (SERVER section 5), the notice about texts of strangers, and the checks of a search request and of a page `limit` that both sides make. Always compiled. The cargo feature `registry` is declared for the client and has no code yet |
+| `testkit` | `testkit.rs` (feature `testkit`) | `TestHome`, `assert_store_consistent` (every violation `store_check` reports; orphan blobs are not violations) |
+
+Row writers that more than one group needs live in `store/` beside the loaders
+and exist once: inserting a part, updating its descriptive fields and writing
+its parameters (`store/parts.rs`),
+writing an offer with its price breaks, finding or creating its supplier by
+name (`store/offers.rs`),
+attaching a stored blob (`store/attachments.rs`). `part_create`, `part_update`,
+`offer_set`, `attachment_add` and `package_import` call the same functions; an
+operation never copies another group's SQL. Three of them are for `package_import`
+only: `offers::set_offer_as` and `attachments::insert` add a row under a preferred
+id, or under a new one when any row of the table has that id, and
+`attachments::replace` puts another file in the place of an attachment, which keeps
+its id and creation time (`set_offer` and `attach` call the first two with a new id).
 
 Feature code lives in `ops/<group>.rs` (one file per group in SPEC section 6:
 `catalog`, `parts`, `offers`, `stock`, `projects`, `bom`, `attachments`,
 `package`, `store`), plus the pure modules `package/` (format reader and writer,
-no database) and `bom/` (costing and rendering, no database). Shared row loading
-(for example "load a full part") lives in one place and is reused, not copied.
+no database) and `bom/` (costing and rendering, no database).
+
+### Model
+
+| Type | Fields |
+|---|---|
+| `Part` | `id`, `name`, `category`, `description`, `manufacturer`, `mpn`, `package`, `stock_unit`, `location`, `tags`, `dimensions`, `params`, `extra`, `notes`, `on_hand`, `revision`, `archived`, `created_at`, `updated_at`, `offers`, `attachments`, `allocations: [{project_id, slug, quantity}]` |
+| `PartSummary` | `id`, `name`, `category`, `manufacturer`, `mpn`, `package`, `stock_unit`, `on_hand`, `location`, `archived`, `tags`, `params` (key → text), `dimensions`, `best_prices: [{unit_price, currency, supplier}]` (one per currency, SPEC section 6), `attachments: [{id, kind, filename}]`. Reading one drops the fields it does not know, also inside `dimensions`, which is strict as input |
+| `Supplier` | `id`, `name` |
+| `ParamValue` | output: `{text, num, unit}`; input: a string, number or boolean |
+| `Dimensions` | `length_mm`, `width_mm`, `height_mm`, `diameter_mm`, `pin_pitch_mm`, `pin_count`, `row_spacing_mm`, `weight_g`, `mounting_holes: [{x_mm, y_mm, diameter_mm}]`, `notes` |
+| `Offer` | `id`, `supplier`, `sku`, `url`, `currency`, `pack_qty`, `moq`, `prices: [PriceBreak]`, `notes`, `checked_at`, `retired`. A part's offers are always listed by creation time, then id, with the retired ones last; that order is the tie-break of every price rule, none of which uses a retired offer |
+| `PriceBreak` | `min_qty`, `pack_price`; output also `unit_price` (derived); input takes either |
+| `Attachment` | `id`, `kind`, `filename`, `media_type`, `size`, `sha256`, `notes`, `created_at` |
+| `Movement` | `seq`, `id`, `part_id`, `quantity` (signed), `reason`, `project_id`, `offer_id`, `unit_cost`, `currency`, `balance_after`, `note`, `actor`, `created_at` |
+| `Project` | `id`, `slug`, `name`, `description`, `currency`, `status`, `revision`, `created_at`, `updated_at` |
+| `BomLine` | `part_id`, `quantity`, `refs`, `offer_id`, `notes` |
+
+### Normalization
+
+| Key | Rule |
+|---|---|
+| `name_key`, supplier `name_key`, `mfr_key` | Lowercase, whitespace runs collapsed to one space, trimmed. A placeholder gives `''` for `mfr_key` |
+| `mpn_key`, `sku_key` | Uppercase, all whitespace removed. Empty or a placeholder gives `NULL` |
+| `package_key` | Uppercase; whitespace, `-` and `_` removed (`SOT-23` = `SOT23`). `''` without a package. Stored in `parts`; only `insert_part` and `update_part` in `store/parts.rs` write it |
+| `term_key` (not stored) | A search term of three or more characters: as `name_key`. A shorter one: lowercase in ASCII letters only |
+| `offer_key` | `s:` + `sku_key` when the offer has a SKU; else `u:` + `url_key` when it has a URL; else `''`. Unique per part and supplier: it is what makes `offer_set` and import update a listing instead of adding it twice |
+| Placeholders | `-`, `?`, `n/a`, `na`, `none`, `unknown`, `generic`, in any letter case |
+| `url_key` | Host lowercased, a port kept; every leading `www.` or `m.` label is dropped while a dot remains in the host (`m.com` stays); then the path without trailing slashes; then the query parameters named `id`, `pid`, `item`, `itemid`, `item_id`, `product`, `productid`, `product_id`, `sku`, `p`, `v` or `variant`, matched in any letter case, written in lowercase and sorted by name; values keep their case. Scheme, all other parameters and the fragment are dropped |
+| `slug` | Lowercase ASCII letters and digits; every other run becomes `-`; trimmed of `-`; at most 64 characters; empty becomes `project` |
+| `safe_filename` | Keep the text after the last `/` or `\`. Remove control and format characters (Unicode Cc, Cf). Replace `< > : " \| ? *` with `_`. Trim leading and trailing spaces and dots. If the text before the first dot is `CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, or `COM` or `LPT` followed by a superscript `¹`, `²` or `³`, in any letter case, prefix `_`. Cut to 120 UTF-8 bytes, keeping the extension when it is at most 32 bytes including its dot, and apply the device-name check again after the cut. An empty result becomes `file` |
+
+### Limits
+
+Enforced by `validate.rs` for operation input and package import alike; a
+violation is `invalid_input` (or `package_invalid` on import) naming the field.
+
+| Field | Limit |
+|---|---|
+| `name`, `manufacturer`, `mpn`, `package`, `location`, `sku`, supplier name, `media_type`, `actor`, package `author` and `generator` | 200 characters (`name` at least 1 and not blank), single line: no control characters |
+| `description`, `notes`, `refs`, movement `note`, package `description` | 10 000 characters |
+| `mounting_holes` | 200 entries |
+| `tags` | 50 tags of at most 50 characters |
+| Parameters | 100 per part; key `[a-z][a-z0-9_]{0,63}`; text 200 characters |
+| `extra` | 64 KiB serialized, 32 levels of nesting |
+| URL | 2 000 characters, `http` or `https`, no user information; no white space, control characters or backslashes; a host; a numeric port if any |
+| Offers per part (retired ones count), price breaks per offer, attachments per part | 100, 50, 200 |
+| Any quantity | 1 to 1 000 000 000 (`stock_set`, `initial_stock` and a manifest's `stock.on_hand` from 0) |
+| Any amount | 0 to 1 000 000 000 currency units |
+| `idempotency_key` | 1 to 128 printable ASCII characters |
+| `sha256` | 64 lowercase hexadecimal characters |
+| `part_search` `query` | 500 characters and 20 distinct terms |
+| `project_list` `query` | 200 characters, single line; compared like a `name_key`, and blank means no filter |
+| `limit` of a list | 1 to 500 |
+| BOM lines set or removed in one call | 1 to 500 |
+| Attachment file | 256 MiB |
+
+`stock_set` also refuses a count whose difference to the stock is over the
+quantity limit, because one movement records it.
+
+### Approved dependencies
+
+`buhin-core`: `rusqlite` (`bundled`), `serde`, `serde_json` (`float_roundtrip`),
+`serde_path_to_error`, `schemars`, `thiserror`, `uuid` (`v7`), `sha2`, `time`, `zip`
+(`default-features = false`, `deflate`), and `tempfile` as an optional dependency of
+the `testkit` feature; dev: `tempfile`, `proptest`.
+`buhin-cli`: `clap`, `serde`, `serde_json`.
+`buhin-web`: `axum` (`default-features = false`), `tokio`, `maud`, `getrandom`,
+`serde_json`, `http-body-util` (`channel`); dev: `scraper`
+(`default-features = false`, `errors`), `cssparser`, `sha2`, `tower` (`util`),
+`tokio` (`test-util`).
+Anything else is a primitive request.
 
 ## 5. Operations
 
 ```rust
-pub enum OpKind {
-    Read,
-    Write { idempotency: Idempotency },   // Optional | Required
-}
+pub enum OpKind { Read, Write { idempotency: Idempotency } }   // Optional | Required
+pub enum Paths { None, Reads, Writes }
 
 pub trait Op: 'static {
-    const NAME: &'static str;             // snake_case, "<group>_<verb>", e.g. "part_create"
-    const DESCRIPTION: &'static str;      // written for an agent: what it does, when to use it
+    const NAME: &'static str;         // snake_case, "<group>_<verb>", e.g. "part_create"
+    const DESCRIPTION: &'static str;  // written for an agent: what it does, when to use it
     const KIND: OpKind;
+    const PATHS: Paths;               // no default: every operation states it
+    const NETWORK: bool = false;      // reaches another machine, or manages which ones are reached
     type Input: serde::de::DeserializeOwned + serde::Serialize + schemars::JsonSchema;
     type Output: serde::Serialize + serde::de::DeserializeOwned + schemars::JsonSchema;
+    type Prepared: Default;           // `()` for most operations
 
-    /// Slow, lock-free preparation: hash files, write blobs, read archives.
-    /// Must be idempotent. Runs before the transaction. Default: nothing.
-    fn prepare(_env: &Env, _input: &mut Self::Input) -> Result<()> { Ok(()) }
+    /// Slow, lock-free work: hash files, write blobs and read archives for a write, and the
+    /// network I/O of a read or a write. Must be idempotent. Runs before the transaction.
+    fn prepare(_env: &Env, _input: &Self::Input) -> Result<Self::Prepared> {
+        Ok(Self::Prepared::default())
+    }
 
-    /// The operation. Runs inside exactly one transaction (deferred for `Read`,
-    /// `BEGIN IMMEDIATE` for `Write`). May be re-run after `SQLITE_BUSY`, so it
-    /// must depend only on `input` and the database.
-    fn run(tx: &Tx<'_>, input: Self::Input) -> Result<Self::Output>;
+    /// The operation, inside exactly one transaction (deferred for `Read`,
+    /// `BEGIN IMMEDIATE` for `Write`). Runs at most once per call.
+    fn run(tx: &Tx<'_>, input: &Self::Input, prepared: Self::Prepared) -> Result<Self::Output>;
 }
 ```
 
@@ -309,41 +461,131 @@ pub trait Op: 'static {
 ```rust
 impl Buhin {
     pub fn open(home: &Home) -> Result<Buhin>;
-    pub fn registry() -> &'static Registry;      // name, description, kind, input and output JSON Schema
+    pub fn registry() -> &'static Registry;   // name, description, kind, paths, network, input and output JSON Schema
     pub fn call(&self, op: &str, input: serde_json::Value, meta: &CallMeta) -> Result<serde_json::Value>;
-    pub fn run<O: Op>(&self, input: O::Input, meta: &CallMeta) -> Result<O::Output>;
+    pub fn run<O: Op>(&self, input: O::Input, meta: &CallMeta) -> Result<Reply<O::Output>>;
 }
 pub struct CallMeta { pub actor: String, pub idempotency_key: Option<String> }
+pub struct Reply<T> { pub output: T, pub replayed: bool }
 ```
 
 What the registry does for every call, so operations do not:
 
 1. Look up the operation (`unknown_op`).
-2. For writes: take `idempotency_key` from the input object (the published input
-   schema of every write operation includes it) or from `CallMeta`. Missing where
-   required → `idempotency_key_required`.
-3. Deserialize the input (`invalid_input`, naming the field).
-4. `prepare`.
-5. Begin the transaction; for writes with a key, look up `(op, key)`: same request
-   hash → return the stored response; different hash → `idempotency_conflict`.
-   The request hash is SHA-256 of the canonical JSON of the deserialized input.
-6. `run`; for writes with a key, store the response; commit. Any error rolls
+2. An input that is not a JSON object is `invalid_input`. For writes: take
+   `idempotency_key` out of the input object, or from `CallMeta`. Given in both
+   places with different values → `invalid_input`. Missing where required →
+   `idempotency_key_required`.
+3. Deserialize the input with `serde_path_to_error` (`invalid_input`, with
+   `details.field` = the path of the offending field; for a missing field the
+   registry appends the field's name to the path of its parent).
+4. For writes with a key: compute the request hash — SHA-256 of the deserialized
+   input serialized back to JSON with object keys sorted recursively — and look
+   up `(op, key)`. Same hash → return the stored response with
+   `"replayed": true`. Different hash → `idempotency_conflict`.
+5. `prepare`. When it fails, a call with a key looks up `(op, key)` once more, as in
+   step 4, before the error is returned: the same call may have committed meanwhile.
+6. Begin the transaction. For writes with a key, look up `(op, key)` again: a
+   concurrent call with the same key may have committed in the meantime.
+7. `run`. For writes with a key, store the response. Commit. Any error rolls
    back everything, including the idempotency row, so a retry runs again.
 
-Schemas are generated with references inlined (flat `type: object`), because some
-MCP clients mishandle `$ref`.
+Idempotency rows are kept forever in version 1.
+
+### Rules for `Input` types
+
+- A named struct with `#[serde(deny_unknown_fields)]`; an operation without input
+  uses an empty struct. No `#[serde(flatten)]`, no enum at the root. Maps are
+  `BTreeMap`.
+- Schemas are generated with references inlined. A registry test asserts for
+  every operation: root `type` is `object`, no root `oneOf`/`anyOf`/`allOf`/`$ref`,
+  `additionalProperties` is `false`. The registry adds `idempotency_key` to the
+  published `properties` of every write (and to `required` where required).
+- Updates take a `patch` object whose clearable fields are `Patch<T>`: absent =
+  keep, `null` = clear, value = set. Every `Patch<T>` field carries
+  `#[serde(default, skip_serializing_if = "Patch::is_keep")]`; without it an
+  absent field is an error, never a clear. Optional fields that cannot be cleared are
+  `Option<T>` with
+  `#[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "non_null")]`
+  and `#[schemars(with = "T")]`, so an absent field is kept, `null` is
+  `invalid_input`, and the schema is the plain schema of `T`.
+  Object fields (`params`, `dimensions`, `extra`) merge per key, `null` removing
+  the key; arrays (`tags`) are replaced whole. `null` for a whole object field
+  clears it. The merge of `extra` is one level deep: a nested value is replaced
+  whole, and a `null` that `part_create` stored stays until its key is patched. In
+  `params`, keys are removed before others are set, so
+  `{"resistance": null, "ohms": "10k"}` sets the resistance. Limits apply to the
+  merged result. Once the input has been read (step 3), `part_update` checks, in
+  this order: the part exists, it is not archived, `expected_revision`, the
+  values, whether anything changes, unique keys; `project_update` checks the
+  values first and then follows the same order. `*_set` operations replace the
+  record they address; `*_update` operations patch. The registry test asserts
+  that no direct property of a `patch` object is `required` or has a `default`.
+
+### Rules for `Output` types
+
+- A named struct (root `type: object`), without `deny_unknown_fields`.
+- Every field with `skip_serializing_if` also has `#[serde(default)]`, so a
+  stored response can be read back on replay.
+- The registry adds an optional boolean `replayed` to the published output
+  properties of every write; `Buhin::call` sets it on a replay and `Buhin::run`
+  reports it in `Reply`.
 
 ### Conventions for inputs and outputs
 
 - Field names are `snake_case`. Ids end in `_id`. A project is accepted as id or slug.
 - Quantities of stock are positive integers named `quantity`; the operation's
   reason gives the sign.
-- Money: `{ "unit_price": "0.0021", "currency": "USD" }` — decimal strings.
-- Lists: `limit` (default 50, max 500) and `offset`; the output is `{ items, total }`.
-- Updates take a `patch` object: absent = keep, `null` = clear, value = set.
-  Maps (`params`) merge per key; arrays (`tags`) are replaced.
+- Money: `{ "pack_price": "1.20", "currency": "USD" }` — decimal strings.
+- Lists: `limit` (1 to 500; default 50, `part_search` 20) and `offset`; the output
+  is `{ items, total }`. A `limit` out of range is `invalid_input`, never clamped.
+- Paths (`PATHS != None`): a path input must be absolute; a relative path is
+  `invalid_input`. A destination that is an existing directory gets the stored
+  safe filename appended. An existing file is not replaced unless
+  `overwrite: true`. Output files are written to a temporary file beside the
+  destination and renamed. The output returns the absolute path written, with the
+  separators of the platform.
+  On Windows a path must be on a drive (`C:\…` or `\\?\C:\…`). A share (`\\host\share\…`,
+  `\\?\UNC\…`), a device (`\\.\…`) and every other `\\?\…` form are `invalid_input` before
+  any call to the file system, because Windows offers the sign-in of the user to the
+  machine that such a path names. When the store itself is on a share, a file directly in
+  its `tmp/` is accepted, because the web view keeps its temporary files there.
+  Any other source that is not a regular file (a directory, a pipe, a device) is `io`. The
+  files of the store's own database (`buhin.db`, `buhin.db-wal`, `buhin.db-shm`) are
+  `invalid_input` as a source and are not opened, because on Unix closing them would
+  drop SQLite's locks. The directory of a destination must exist (`io` otherwise),
+  also when the path ends in a separator, and must not be inside the store
+  (`invalid_input`), whichever path leads there. The rule of the store wins: a missing
+  directory whose nearest existing parent is in the store is `invalid_input`. The one
+  exception is a new file `tmp/upload-…`, which the web view makes for a download and
+  removes when it was sent. On Windows a file name that contains
+  a colon or ends with a dot or a space is `invalid_input`. A destination that exists
+  and is not a regular file (a directory, a device, or a link whose target exists and is
+  not a regular file) is `io`, with `overwrite` too; a link to a regular file or whose
+  target does not exist counts as an existing file and is replaced itself with `overwrite`.
+- Accepted limits of these rules:
+  - Without `overwrite` the name is first claimed with an empty file, because a link does
+    not work on every file system. A reader can see the file empty for a moment, and a
+    process killed at that point leaves it; `overwrite: true` repairs it. When other content
+    is found in the claim before the rename, it is kept and the call is `conflict`. Another
+    empty file, and content that arrives between this check and the rename, is replaced.
+  - The checks of a source and of a destination use the path twice, so the caller must not
+    move or relink the directories of a path during the call.
+  - A drive letter that the user mapped to a share, and a link or junction on a local disk
+    that leads to a share, are the user's own configuration and are followed. `BUHIN_HOME`
+    and `--home` are too, and are not checked.
+  - `//?/C:/…`, the long form of a drive written with `/`, is `invalid_input` as a path of an
+    operation, because its text is that of a share. `C:/…` and `\\?\C:\…` are accepted.
+  - The store checks its home, `blobs/`, each fan-out directory inside `blobs/`, and `tmp/`
+    across second mounts and shares. A missing directory in the store that is given through
+    a mapped drive or a second mount is still `io` (nothing is written), because only a new
+    file shows that such a path leads into the store, and a directory created manually
+    outside that layout and mounted under another name is not recognised.
+  - Windows recognises a file of the database as a source by its path only, not through a hard
+    link or a mapped drive. That is harmless: a lock belongs to the handle there, and the file is
+    only read. A blob of the store may be a source, because it is only read.
 - Non-fatal findings go in a `warnings: [string]` output field.
-- Outputs omit `null` and empty collections.
+- Outputs omit `null` and empty collections, except the `items` of a list.
 
 ## 6. Errors
 
@@ -353,85 +595,334 @@ Every interface returns the same error object:
 | Code | Meaning | CLI exit |
 |---|---|---|
 | `invalid_input` | Validation failed; `details.field` names the field | 2 |
-| `unknown_op` | No such operation | 2 |
+| `unknown_op` | No such operation in this interface | 2 |
 | `idempotency_key_required` | The operation requires a key | 2 |
 | `not_found` | `details.kind`, `details.id` | 3 |
-| `conflict` | Hard unique key; `details.existing` | 4 |
+| `conflict` | The request conflicts with current state; `details.reason` is `unique_key` (with `details.existing`), `archived`, `return_exceeds_use`, `file_exists` or `quota` (an account at a registry is full; `details.limit`, `details.max`) | 4 |
 | `possible_duplicate` | Soft key; `details.candidates` | 4 |
 | `revision_conflict` | `details.expected`, `details.actual` | 4 |
 | `idempotency_conflict` | Key reused with a different input | 4 |
-| `insufficient_stock` | `details.shortages` | 4 |
+| `insufficient_stock` | `details.shortages`: `part_id`, `requested`, `on_hand` and `shortage` of each short part; from `bom_allocate` also `name` and `stock_unit` | 4 |
 | `busy` | Store locked for too long; retryable | 5 |
-| `package_invalid` | Malformed or oversized `.buhin` | 1 |
-| `io` | A path given by the caller could not be read or written | 1 |
-| `store` | The store cannot be opened (too new, not a Buhin store, corrupt) | 1 |
+| `unavailable` | A registry cannot be reached, gives no usable answer or limits requests; `details.reason` is `network`, `response`, `timeout`, `rate` or `busy`; `details.retry_after_s` when known; retryable, except with the reason `response` | 5 |
+| `unauthorized` | A registry needs a token, or refuses this one; `details.reason` is `token`, `scope` or `owner` | 1 |
+| `package_invalid` | Malformed or oversized `.buhin`; `details.pointer`; when the manifest is too large or has too many parts, also `details.limit` and `details.max` | 1 |
+| `io` | A path given by the caller, or a file of the store, could not be read or written | 1 |
+| `store` | The store cannot be used; `details.reason` is `not_a_buhin_store`, `too_new`, `upgraded` or `corrupt` | 1 |
 | `internal` | A bug; never expected | 1 |
+
+A raw SQLite constraint failure that reaches a caller is a bug: operations check
+first and map to the codes above.
 
 ## 7. Transports
 
 ### CLI (`buhin-cli`)
 
 ```
-buhin <op> [key=value …] [--json <inline | @file | ->] [--idempotency-key K] [--pretty]
+buhin <op> [key=value …] [--json <text | ->] [--json-file <path>] [--idempotency-key K]
+           [--raw <field>] [--out <file> [--force]] [--pretty]
 buhin ops                 list operations
-buhin schema <op>         input and output JSON Schema
+buhin schema <op>         input and output JSON Schema: {"input": …, "output": …}
 buhin batch               JSON Lines on stdin → JSON Lines on stdout, one transaction per line
 buhin mcp                 MCP stdio server
-buhin serve               web view and HTTP API (feature `web`)
+buhin serve               web view and HTTP API (feature `web`; arrives with v0.2)
 buhin guide               how an agent should use Buhin
 ```
 
-Global: `--home <dir>` (or `BUHIN_HOME`), `--actor <name>` (or `BUHIN_ACTOR`).
-`key=value` pairs are merged into the input object; a value is parsed as JSON
-when it is valid JSON, otherwise taken as a string. The result is printed as JSON
-on stdout; an error as the error object on stderr with the exit code of section 6.
-There is no per-operation flag parsing: the registry is the only source of
-operations.
+- Global: `--home <dir>` (or `BUHIN_HOME`), `--actor <name>` (or `BUHIN_ACTOR`),
+  before or after the command; the later one wins. An empty actor counts as not
+  given.
+- `key=value` is split at the first `=` and merged over `--json`. The value is
+  taken verbatim when the operation's input schema accepts a string for that key
+  (so `mpn=7805` stays a string, and `mpn=null` is the text `null`); otherwise it
+  is parsed as JSON. The merge is by top-level field.
+- The result is printed as JSON on stdout; an error as the error object on stderr
+  with the exit code of section 6. JSON output is ASCII-only (non-ASCII escaped
+  as `\uXXXX`), so no shell re-encodes it. Bad arguments are an `invalid_input`
+  error object too. `ops` and `guide` print plain text.
+- `--raw <field>` prints that string field of the result as UTF-8 text instead of
+  JSON, with no newline added; the field has to be a required string of the output
+  schema. `--out <file>` writes the output to a file instead of stdout
+  (`buhin bom_export project=lamp format=csv --raw content --out bom.csv`) and
+  replaces an existing file only with `--force`. Both are checked before the call, so
+  a write does not commit with nowhere to put its result. When the output of a write
+  still cannot be written, the error says that the operation took effect.
+- `--out` goes through `buhin_core::write_out`, the writer that operations use for a
+  destination, and has the same guarantees (section 5, "Paths"): no path inside the
+  store, `tmp/upload-…` included, nothing new left after an error, and an old file
+  unchanged until the complete output replaces it. A relative path belongs to the
+  working directory. The command line makes the path absolute first, so on Windows
+  `--out //?/C:/…` arrives as `\\?\C:\…` and is accepted, unlike as a path of an
+  operation, and dots and spaces at the end of a non-verbatim name are dropped
+  (`--out out.json.` writes `out.json`, unlike a `dest` of an operation); the path that is
+  judged against the store is the path that is written, and no path is returned. On Windows
+  a share or a device, `NUL` included, is `invalid_input`;
+  elsewhere a device is `io`, as an existing directory is everywhere. The store is opened
+  first; then the path is checked and a temporary file made beside it, the operation
+  runs, and the file gets its name last. A process killed in between can leave
+  `.buhin-*.tmp` there. On Windows a file that is read-only or that another program holds
+  open is noticed only in that last step: the old content stays, and the error says that
+  the operation took effect. `--force` replaces a symbolic link to a regular file (or whose
+  target does not exist) itself and leaves its target unchanged; a link whose target exists
+  and is not a regular file (such as a directory or device) is refused (`io`).
+- The lines of `buhin batch`, `--json -` and `--json-file` are read into memory whole and
+  have no size limit: they are the caller's own input.
+- `buhin batch` answers line N of the input with line N of the output, malformed
+  and blank lines included. Request: `{"op", "input"?, "idempotency_key"?}`;
+  response: `{"ok": true, "result"}` or `{"ok": false, "error"}`. It opens the
+  store when it reads the first line that names a known operation, and exits with
+  0 unless stdin or stdout fails.
+- There is no per-operation flag parsing: the registry is the only source of
+  operations.
 
 ### MCP (`buhin-cli`, module `mcp`)
 
-A tools-only stdio server written directly on JSON-RPC (`initialize`,
-`notifications/initialized`, `ping`, `tools/list`, `tools/call`); no SDK and no
-async runtime. One tool per operation, same name, the registry's input schema,
-annotations from `OpKind` (`readOnlyHint`, `idempotentHint`). Errors are returned
-as tool results with `isError: true` and the error object as text. The
-`initialize` result carries the agent instructions (SPEC R33). The actor defaults
-to the client's `clientInfo.name`.
+A tools-only stdio server written directly on JSON-RPC; no SDK and no async
+runtime. It is *dual-era*, as the specification calls it
+(<https://modelcontextprotocol.io/specification>), because current clients use
+either form:
+
+- **Modern** (`2026-07-28`): no handshake. A request is modern when its
+  `params._meta` carries `io.modelcontextprotocol/protocolVersion`; it must also
+  carry `io.modelcontextprotocol/clientCapabilities` (else `-32602`). Methods:
+  `server/discover`, `tools/list`, `tools/call` and `subscriptions/listen`.
+  Every result has `resultType: "complete"` and the server identity in
+  `_meta["io.modelcontextprotocol/serverInfo"]`. The `server/discover` result
+  has `supportedVersions: ["2026-07-28"]`, `capabilities: { "tools": {} }` and
+  `instructions`; it and the `tools/list` result also have `ttlMs` and
+  `cacheScope: "public"`. Any other version is `-32022` with `data.supported:
+  ["2026-07-28"]` and `data.requested`. `subscriptions/listen` is answered with
+  the notification `notifications/subscriptions/acknowledged` (`notifications:
+  {}`, `_meta["io.modelcontextprotocol/subscriptionId"]` = the request's id)
+  and no result: the list of tools never changes. There is no `ping` and no
+  `initialize` in this form.
+- **Legacy** (`2025-11-25`, `2025-06-18`): `initialize` answers with the
+  requested revision when it is one of these two, else with `2025-11-25` (never
+  an error); then `notifications/initialized`, `ping`, `tools/list`,
+  `tools/call`, with none of the modern result fields. `2025-03-26` and older
+  are not served (they require JSON-RPC batches).
+- A request without the version key is legacy. Before `initialize` the only
+  such requests served are `initialize` and `ping`; any other is `-32602`
+  naming the missing `_meta` key, and so is `server/discover` without the key
+  at any time.
+
+Rules for both:
+
+- One JSON message per line, compact, UTF-8, flushed, and nothing else on
+  stdout, ever (diagnostics go to stderr). The server exits when stdin closes.
+  An input line longer than 8 MiB is answered with `-32600` and skipped.
+- A line that is not JSON, a blank one included, is `-32700`; JSON that is not a request object, or an
+  array, is `-32600`; both without an `id`, and the server keeps reading.
+  Notifications are never answered. An unknown method with an `id` is `-32601`.
+  `params` that is present but not an object is `-32602`. The `id` is echoed with
+  its JSON type.
+- The only state the process keeps is what `initialize` gave it: that the
+  legacy handshake happened, and the client's name. It takes no lock and
+  touches no file until the first `tools/call`: discovery answers from the
+  static registry in milliseconds, and a client may start the server twice or
+  share it between conversations.
+- One tool per operation, same name, `description` and the registry's input
+  schema. Annotations on every tool: `readOnlyHint` is `KIND == Read && PATHS !=
+  Writes`; `destructiveHint` is false only for read-only tools and for
+  operations named `*_create` or `*_add`, which only add (everything else can
+  replace or remove something); `idempotentHint` is true for every tool, with one
+  documented exception: a `package_import` without an idempotency key, repeated, can still
+  create or replace a part whose conflict the first call removed; repeated calls converge
+  (a call after that changes nothing), and with an idempotency key a repeated call returns
+  the first answer; `openWorldHint` is
+  `NETWORK`: a tool that takes a path does not reach another machine either, because a
+  share or a device is refused (section 5, "Paths"). The list is one page; any `cursor` is `-32602`.
+- `tools/call`: an unknown tool, a missing `name` or `arguments` that is not an object is
+  `-32602`; a missing `arguments` is `{}`. A success is one text content item
+  holding the compact JSON result. Every operation error, input validation
+  included, is a tool result with `isError: true` and the error object as text.
+  No `structuredContent` and no `outputSchema`.
+- The agent instructions (SPEC R37) open with the search-before-asking rule, fit
+  in 2 000 characters and say what matters in the first 500. Tool descriptions
+  stay under 2 000 characters.
+- The actor defaults to the client's name when the client gives one: from
+  `initialize` in the legacy form, from the request's
+  `_meta["io.modelcontextprotocol/clientInfo"]` in the modern form. A name that
+  breaks the `actor` limit is ignored. A modern request without a name does not
+  inherit the one given to `initialize`.
+
+The implementer checks every method name and field against the published
+specification, pins the revisions as constants with a link to it, and writes
+the protocol test for both forms.
 
 ### HTTP and web (`buhin-web`)
 
-`POST /api/v1/ops/<op>` with the input object as body, `GET /api/v1/ops`. The web
-view is server-rendered HTML that calls operations through `Buhin::run`. Attachment
-upload stages the file under `tmp/` and calls `attachment_add` with that path.
-Loopback bind by default; requests with a foreign `Host` or cross-site `Origin`
-are rejected; any other bind address requires a token.
+The web view is server-rendered HTML that calls operations through `Buhin::run`; the
+API is a loop over the registry through `Buhin::call`. Both open one handle per
+request inside `spawn_blocking`. The only script is htmx, one vendored static file
+that the binary serves from its own origin.
+
+`buhin_web::serve` takes a `Config`: the home, the address to bind (default
+`127.0.0.1:7341`), the public origin and the token. It blocks until Ctrl-C, then gives
+running requests 10 seconds and store work whose client is gone at most 10 more.
+
+- **Loopback** is `127.0.0.1` or `::1`. It has no public origin, and a token only when
+  one is given.
+- **Any other address** needs a public origin: the complete origin that browsers use,
+  such as `https://buhin.example.com`, because behind a TLS proxy the server cannot
+  know scheme and port. The proxy has to pass the `Host` header on. A token that is not
+  given is generated and printed. A given one has at least 32 printable ASCII
+  characters.
+
+**API**
+
+- `GET /api/v1/ops` answers `{ items, total }`. An item has `name`, `description`,
+  `kind` (`read` or `write`), `idempotency_key_required` and `input_schema`.
+- `POST /api/v1/ops/<op>` takes the input object as its body, `{}` when there is none.
+  Success is 200 with the output of the operation, exactly as `Buhin::call` returns it;
+  a replayed write has `replayed: true` in it.
+- Only operations with `PATHS == None && !NETWORK` are listed and served; the others
+  answer `unknown_op`.
+- An error is the error object of section 6 with this status:
+
+  | Error | Status |
+  |---|---|
+  | `invalid_input`, `idempotency_key_required` | 400 |
+  | `unknown_op`, `not_found` | 404 |
+  | `conflict`, `possible_duplicate`, `revision_conflict`, `idempotency_conflict`, `insufficient_stock` | 409 |
+  | `busy` | 503, with `Retry-After: 1` |
+  | `store`, `io`, `package_invalid`, `internal`, and for completeness `unavailable` and `unauthorized`, which no served operation returns | 500 |
+  | The token is missing or wrong: `invalid_input`, field `authorization` | 401, with `WWW-Authenticate: Bearer` |
+  | Rule 1 or 2 is broken: `invalid_input`, field `host`, `origin` or `sec-fetch-site` | 403 |
+  | No such address below `/api/`: `not_found`, kind `address` | 404 |
+  | Wrong method: `invalid_input`, field `method` | 405, with `Allow` |
+  | The body is larger than 1 MiB: `invalid_input` | 413 |
+  | Wrong content type: `invalid_input` | 415 |
+
+  `package_invalid` is 500 here because no served operation reads a package, so it can
+  only be a fault of the server; on a page the user supplied the file, and it is 422
+  (DESIGN section 5.3).
+
+- 1 MiB is a limit of the transport, not of the operations: a valid `bom_set_lines` with 500
+  lines and long notes can be larger. Such a call must go through the command line or MCP.
+- Responses are `application/json; charset=utf-8`.
+- The header `Idempotency-Key` is the key of the call; a key in the input works too. The
+  actor is `http`, or the value of `X-Buhin-Actor` when it is a valid actor; any other
+  value is ignored.
+
+**Pages**
+
+- A page is a route from `page::get`, `page::post` or `upload::upload`, calls through
+  `PageRequest::run`, and components. The actor is `web`. `run` refuses a write for a GET
+  request, and `post` and `upload` call the page only after the CSRF token was checked.
+- `post` requires the hidden `idempotency_key` and passes it to every write of the page.
+- `problem::answer` is the one place that turns a failure into a status, an error
+  summary and the errors at the controls (DESIGN sections 3.7 and 5.3).
+- A form has at most 1,000 fields and 8 MiB, that of the login 16 KiB, and arrives within
+  60 seconds. Otherwise it is refused with 413 or 408.
+- `page::href` builds an address with a query, such as the link to the next page of a list
+  with its filters. `page::Paging` reads the parameter `page` of a list, gives the `offset`
+  for the operation and renders those links.
+- `format` holds the display formats and reads form fields (DESIGN sections 6.1 and 6.2).
+- The files under `/static/` are part of the binary. They are sent with
+  `Cache-Control: no-cache` and an `ETag` of their content, so an upgrade shows at once.
+
+Rules:
+
+1. `Host` must be `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` on a
+   loopback bind, and the host of the public origin otherwise. The port may be left out
+   when it is the default one of the scheme. Any other request is 403.
+2. On every request other than GET and HEAD, `Origin`, when present, must equal the
+   server's own origin exactly (`null` is rejected), and `Sec-Fetch-Site`, when present, must
+   be `same-origin` or `none`. HTML forms also carry a per-process CSRF token. That of
+   the login form is another one, because everybody can read that page.
+3. `/api/v1/ops/*` accepts only `Content-Type: application/json`.
+4. GET never changes state. No CORS headers are sent.
+5. Every response carries `X-Content-Type-Options: nosniff`,
+   `Referrer-Policy: same-origin` and a `Content-Security-Policy` of
+   `default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`.
+   It also carries `Cache-Control: no-store`, whatever its route says, because the inventory
+   is private and an old page is wrong. Only a file under `/static/` that is sent, or that has
+   not changed, has `no-cache` and its `ETag` instead. An answer that the HTTP library gives
+   before a request reaches these rules, 400 for a malformed one and 431 for headers that are
+   too large, has none of these headers and no content of the store.
+6. A non-loopback bind requires a token of at least 128 random bits, generated
+   by `buhin serve` or read from `BUHIN_TOKEN`, compared in constant time. API
+   clients send it as `Authorization: Bearer`; the web view gets an
+   `HttpOnly; SameSite=Strict` cookie from a login form. The token is never
+   accepted in a URL and is required on every route except the login page (`GET` and
+   `POST /login`) and the files under `/static/`. The cookie holds a random value of the
+   process, not the token, and has `Secure` when the public origin is https; it ends with
+   the process. A page request without it is redirected to `/login` (DESIGN section 4.10
+   has the exception for htmx), an API request without the bearer token is 401. A wrong
+   token at the login is answered after one second.
+   Non-loopback serving is plain HTTP and belongs behind a TLS proxy.
+7. Uploads are streamed to `tmp/upload-<server id>` with a hard size cap, passed
+   to the path operation in-process, and removed when the call returns.
+   - The client's filename goes through `safe_filename`.
+   - Upload calls carry no idempotency key: `attachment_add` and `package_import` are
+     repeatable by content.
+   - The CSRF token comes before the file, or nothing is written.
+   - A client that sends nothing for 60 seconds is cut off with 408.
+   - A form over one of these limits is refused with 413: 1,000 parts; 8 MiB for the
+     names and texts of the form; the size of the largest file and 8 MiB for the whole
+     body; 64 KiB (`MAX_PART_HEAD`) that arrive while the server waits for the headers of
+     the next part, and what the last read brought with them, which is less than 1 MiB.
+   - These limits hold for every upload that rules 1, 2 and 6 let through, before its
+     CSRF token is checked.
+   - The size of the file does not count for the memory of a request, but its texts do.
+     With the copies that are made of them, 8 MiB of plain text take at most about
+     40 MiB. Text that is not UTF-8, or that has to be escaped when the form is shown
+     again, takes at most about 150 MiB for a moment, also without a CSRF token. These
+     figures count for each simultaneous request.
+   - On start, `tmp/upload-*` files older than 24 hours are removed; the files that a
+     download is made from have such names too. So are `tmp/.buhin-*` files, which an
+     export writes before it gives them their name.
+8. Downloads (attachments, packages and BOMs) carry `Content-Disposition:
+   attachment` with the safe filename and, instead of the policy of rule 5,
+   `Content-Security-Policy: sandbox; default-src 'none'`. The
+   content type is `application/octet-stream` except for PNG, JPEG, GIF and WebP,
+   which are shown through `<img>` only.
+9. Stored text is always escaped by the templates; no raw-HTML insertion of
+   stored data.
+
+The server sets no time limit for request headers, for the body of an API call and for a
+download that nobody reads, so a server that others can reach belongs behind a proxy that
+does.
 
 ## 8. Testing strategy
 
 | Level | Where | What |
 |---|---|---|
-| Unit | next to the code | Parsers, normalization, costing, format reader: table and property tests |
-| Operation | `buhin-core/tests/` | Each operation against a `TestHome`, including every error code it can return |
+| Unit | next to the code | Parsers, normalization, validation, costing, format reader: table and property tests |
+| Operation | `buhin-core/tests/` | Each operation against a `TestHome`, including every error code it can return; each test ends with `assert_store_consistent` |
+| Registry | `buhin-core/tests/registry.rs` | Schema shape of every operation; idempotency (reordered keys, omitted defaults, key in input or in `CallMeta` are one request) |
 | Threads | `buhin-core/tests/concurrency.rs` | Many `Buhin` handles on one home |
-| Processes | `buhin-cli/tests/` | Many `buhin batch` processes on one home, using the real binary |
-| Protocol | `buhin-cli/tests/mcp.rs` | JSON-RPC conversation against `buhin mcp` |
+| Processes | `buhin-cli/tests/` | The real binary: many `buhin batch` processes started together (each opens the store on its first call), and churn of one-shot `buhin <op>` processes |
+| Protocol | `buhin-cli/tests/mcp.rs` | JSON-RPC conversations against `buhin mcp`, both eras |
 
 Concurrency cases that must exist: cold start of an empty home by N processes;
 racing `stock_remove` to zero (no negative, no lost update); the same
-idempotency key sent in parallel (one effect); parallel `part_create` with the
-same MPN (exactly one wins, the rest get `conflict`); parallel `part_update` with
-the same `expected_revision` (exactly one wins); parallel `attachment_add` of the
-same file; parallel `package_import` of the same package; parallel
-`bom_allocate` of two projects that compete for the same stock. Every such test
-ends with `testkit::assert_store_consistent` (what `store_check` verifies).
+idempotency key sent in parallel (one effect, the rest replayed); a replay after
+the first call's source file was deleted; parallel `part_create` with the same
+manufacturer and MPN (exactly one wins); parallel `part_update` with the same
+`expected_revision` (exactly one wins); parallel `attachment_add` of the same
+file; parallel `package_import` of the same package; parallel `bom_allocate` of
+two projects that compete for the same stock; parallel `bom_allocate` of the
+same project with different keys (allocated ends at required, never more); the
+same key with different inputs in parallel (one effect, the rest
+`idempotency_conflict`); parallel `offer_set` for the same part, supplier and
+SKU (one offer); parallel `stock_set` (the ledger still sums to on hand);
+parallel `project_create` with the same slug; a process killed in the middle of
+a batch of writes (the store stays consistent and usable); a binary with an older
+schema version against a migrated store. Every such test ends with
+`testkit::assert_store_consistent`.
 
 ## 9. Decisions
 
 | Decision | Why |
 |---|---|
-| SQLite in WAL mode | Multi-process safety, transactions and constraints with no server |
+| SQLite in WAL mode, `synchronous = FULL` | Multi-process safety, transactions and constraints with no server; an acknowledged ledger entry must survive power loss |
 | Synchronous core | The store is synchronous; async belongs to the web crate only |
-| Hand-written MCP stdio loop | Tools are generated from the registry at runtime; the protocol surface needed is five methods. Revisit if resources, prompts or HTTP transport are needed |
+| Invariants in the database | Triggers, checks and foreign keys hold whatever code path writes |
+| Offers are retired, not deleted | The ledger and BOM pins keep their supplier |
+| Hand-written MCP stdio loop | Tools come from the registry at runtime and the protocol surface needed is small. Revisit if resources, prompts or HTTP transport are needed |
+| Read operations may write files in `run` | Simpler than a third phase; a WAL reader blocks nobody |
 | Server-rendered web view | One binary, no JS build step, types shared with the core |
 | No FX conversion | Rates are outside the store; totals per currency are exact |
 | Archive instead of delete | The ledger must stay attributable |
