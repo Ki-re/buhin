@@ -1950,7 +1950,7 @@ The page computes no other value: no cost, no sum, no shortage.
 | `bom_get` | The part's name and stock unit in each line; the same order of lines on every call; `pinned_offer_id`: the line's own pin exactly as stored, also when that offer is retired, and absent when the line is not pinned. It is separate from `offer_id`, the selected offer or the one that an unpriced line names |
 | `bom_set_lines` | Accepts as `offer_id` a retired offer when the line is already pinned to it, so that saving the line again keeps the pin |
 | `bom_allocate` | With `partial`: the part's name and stock unit in each reported shortage |
-| `package_inspect` | The package's name, author, creation time and `warnings`; for each part its name, category, package, manufacturer, MPN and stock unit, the number of its offers and of its attachments, and its stock when the file has it |
+| `package_inspect` | The package's name, author, creation time and `warnings`; for each part its name, category, package, manufacturer, MPN and stock unit, the number of its offers and of its attachments, its stock when the file has it, and what the import would do: its action, matching local parts and reason |
 | `package_import` | In each outcome, for each part: its name, its id when it is in the store, and the reason; for a conflict also the id and name of each stored part it matched |
 
 ### 4.12 Addresses of writes and downloads
@@ -2072,7 +2072,10 @@ to one operation: when "Change stock" is sent again with an option of another op
   "Import and export / Contents of the file". After a confirmation page they are those
   of the part or project: "Parts / 10k 0805 1% resistor / Saved with warnings".
   Reloading it is harmless. The browser asks whether to send the form again, the key
-  replays the result, and an import can be repeated. One exception: an edit with warnings
+  replays the result, and an import can be repeated (uploads carry no idempotency key
+  per section 5.2 and ARCHITECTURE section 7 rule 7, so reloading an import posts the
+  file again and reports already-imported parts as skipped under "Keep my version"
+  without changing the store). One exception: an edit with warnings
   finds no difference the second time, so the answer is the redirect with "Saved."
 
   | Write | Page header | Content | Link-button |
@@ -2104,17 +2107,21 @@ to one operation: when "Change stock" is sent again with an option of another op
     | `exists` | "You already have this part." |
     | `similar` | "It looks like “X”, “Y”. If all such parts of the file are different components, import it again with “Import parts that may be duplicates”." |
     | `several_targets` | "It matches different parts of yours: “X”, “Y”. Correct their manufacturer or MPN, then import again." |
-    | `shared_target` | "Another part of the file matches the same part of yours: “X”." |
+    | `shared_target` | "Another part of the file matches the same part of yours: “X”. Edit that part or fix the duplicate in the file, then import again." |
     | `archived` | "“X” is archived. Restore it, then import again." |
-    | `stock_unit` | "“X” has another stock unit, which cannot be changed." |
+    | `stock_unit` | "“X” has another stock unit, which cannot be changed. Keep the existing part, or add a separate part with the other stock unit." |
     | `offer_limit` | "“X” would have too many offers. Remove some, then import again." |
     | `attachment_limit` | "“X” would have too many files. Remove some, then import again." |
 
-  - **Contents of the file:** the sentence "Nothing was imported. Whether you already
-    have a part is checked during the import."; a description list with Name, Author
+  - **Contents of the file:** the sentence "Nothing was imported. The table shows
+    what importing with these options would do."; a description list with Name, Author
     and Created of the package; and a table with the caption "Parts in the file", in
-    the order of the file, with the columns Part | Category | Package | Manufacturer
-    and MPN | Offers | Files | Stock. The category is text without a badge. Offers and Files
+    the order of the file, with the columns Part | Action | Reason | Category | Package |
+    Manufacturer and MPN | Offers | Files | Stock. Action is Create, Replace, Skip or
+    Conflict. Reason is empty for Create, "Replaces “X”." for Replace, "You already have
+    “X”." for Skip (or "You already have this part." without a local part), and the
+    conflict reason from the table above for Conflict, linking each matching stored part
+    “X” to its page. The category is text without a badge. Offers and Files
     are counts. Stock is empty when the file has none. A description list leaves out an empty
     author. Without parts, the empty state "The file contains no parts.
     Choose another file." takes the place of the table.
