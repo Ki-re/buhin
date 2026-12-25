@@ -9,7 +9,7 @@ use buhin_core::{Error, ErrorCode, Result};
 use maud::Html;
 
 use super::line_form::{
-    Entered, NOT_SAVED, NOTES, Options, PART, QUANTITY, REFS, lines, part, save, with_gone_choice,
+    Entered, NOT_SAVED, NOTES, Options, PART, QUANTITY, REFS, lines, part, save,
 };
 use super::projects::{
     Page, address, again, crumbs, filter_problem, keep, load, of_active, plain_header, site_page,
@@ -90,13 +90,12 @@ pub(super) fn add_again(request: &PageRequest, values: &Values, failure: &Failur
         Some(id) => submitted_part(request, id)?.is_none(),
         None => false,
     };
-    let gone = is_gone.then(|| with_gone_choice(failure, PART.name));
     let form = FormPlace {
         not_done: NOT_SAVED,
         controls: &[PART, QUANTITY, REFS, NOTES],
+        gone: if is_gone { &[PART.name] } else { &[] },
         ..FormPlace::default()
     };
-    let failure = gone.as_ref().unwrap_or(failure);
     again(request, Some(&project), failure, form, |problem| {
         let problem = Some(problem);
         let entered = Entered { values, problem };

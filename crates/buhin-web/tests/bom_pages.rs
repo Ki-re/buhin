@@ -5,6 +5,7 @@
 mod support;
 
 use serde_json::{Value, json};
+use support::busy::while_busy;
 use support::http::{Answer, answer};
 use support::projects::{Lamp, Sheet, Web, cells, hrefs, texts};
 
@@ -647,6 +648,42 @@ fn an_archived_part_cannot_be_added() {
     assert!(alert.contains("archived"), "{alert}");
     assert_eq!(texts(&page, "h1"), ["Add BOM line"]);
     assert_eq!(Sheet::of(&page, LINES).get("part_id"), switch);
+
+    // It is an option of that form only.
+    lamp.part("Fuse", json!({}));
+    let page = lamp.open(ADD, 200);
+    assert_eq!(page.texts("select[name=part_id] option").len(), 2);
+    assert!(!page.text().contains(&switch));
+}
+
+/// Takes as long as a write waits for another one: 30 seconds.
+#[test]
+fn a_gone_choice_keeps_the_status_of_the_failure() {
+    let lamp = Lamp::new();
+    lamp.part("Switch", json!({}));
+    let url = lamp.line_page(&lamp.resistor);
+    let add = Sheet::of(&lamp.open(ADD, 200), LINES);
+    let add = add.with(&[("part_id", "x"), ("quantity", "1")]);
+    let edit = Sheet::of(&lamp.open(&url, 200), &url);
+    let edit = edit.with(&[("offer_id", &lamp.other_offer), ("quantity", "9")]);
+    assert_eq!(lamp.remove_offer(&lamp.other_offer), "removed");
+    let old = "Error: this form was open for too long and nothing was saved. Submit it again.";
+    let busy = "Error: the inventory is busy and nothing was saved. Submit the form again.";
+    let late = [("csrf", "x")];
+    for (page, title, label) in [
+        (lamp.send(&add.with(&late), 403), old, "Part"),
+        (lamp.send(&edit.with(&late), 403), old, "Offer"),
+        (
+            while_busy(&lamp.site, || lamp.send(&edit, 503)),
+            busy,
+            "Offer",
+        ),
+    ] {
+        assert_eq!(texts(&page, ".alert-title"), [title]);
+        assert_eq!(texts(&page, ERRORS), [format!("{label}: {GONE}")]);
+        assert_eq!(texts(&page, ".field-error"), [format!("Error: {GONE}")]);
+    }
+    assert_eq!(lamp.line("lamp", &lamp.resistor)["quantity"], 4);
 }
 
 // Changing a line.
@@ -671,6 +708,13 @@ fn the_form_of_a_line_names_its_part_first() {
     let part = format!("/parts/{}", lamp.led);
     assert_eq!(hrefs(&page, "form dl a"), [part]);
     assert_eq!(texts(&page, "h1"), ["Edit BOM line"]);
+    let labels = [
+        "Quantity for one build (required)",
+        "References",
+        "Offer",
+        "Notes",
+    ];
+    assert_eq!(texts(&page, "#line-form label"), labels);
     assert_eq!(
         texts(&page, ".breadcrumbs li"),
         ["Projects", "Desk lamp", "Edit BOM line"]
@@ -926,6 +970,9 @@ fn take_form(lamp: &Lamp) -> Sheet {
 #[test]
 fn the_parts_are_taken_from_stock() {
     let lamp = Lamp::new();
+    let button = format!("form[action='{TAKE}'] button");
+    let page = lamp.open(PROJECT, 200);
+    assert_eq!(texts(&page, &button), ["Take from stock"]);
     lamp.add_stock(&lamp.led, 10);
     lamp.add_stock(&lamp.wire, 10);
     let form = take_form(&lamp).with(&[("builds", "2")]);
@@ -980,7 +1027,13 @@ fn what_is_there_is_taken_now_and_the_rest_later() {
     assert_eq!(items, ["“LED”: 3 pcs short", "“Wire”: 3 m short"]);
     assert_eq!(hrefs(&page, ".breadcrumbs a"), ["/projects", PROJECT]);
     assert_eq!(hrefs(&page, "main .actions a"), [PROJECT]);
+    assert_eq!(texts(&page, "main .actions a"), ["Open project"]);
     assert_eq!(lamp.on_hand(&lamp.wire), 0);
+
+    // Loading the result again sends the form again, which repeats the answer only.
+    let movements = lamp.movements();
+    assert_eq!(lamp.send(&form, 200).text(), page.text());
+    assert_eq!(lamp.movements(), movements);
 
     lamp.add_stock(&lamp.led, 10);
     lamp.add_stock(&lamp.wire, 10);
@@ -991,6 +1044,23 @@ fn what_is_there_is_taken_now_and_the_rest_later() {
     );
     let left = [&lamp.resistor, &lamp.led, &lamp.wire].map(|part| lamp.on_hand(part));
     assert_eq!(left, [96, 7, 7]);
+}
+
+#[test]
+fn a_bom_with_an_archived_part_is_not_taken() {
+    let lamp = Lamp::new();
+    let form = take_form(&lamp).with(&[("builds", "2"), ("partial", "true")]);
+    lamp.archive_part(&lamp.wire);
+    let before = lamp.movements();
+    let page = lamp.send(&form, 409);
+    let alert = texts(&page, "[role=alert]").concat();
+    assert!(alert.contains("nothing was taken"), "{alert}");
+    assert!(alert.contains("archived"), "{alert}");
+    let again = Sheet::of(&page, TAKE);
+    for name in ["builds", "partial", "idempotency_key"] {
+        assert_eq!(again.get(name), form.get(name), "{name}");
+    }
+    assert_eq!(lamp.movements(), before);
 }
 
 #[test]
@@ -1024,6 +1094,32 @@ fn a_wrong_number_of_builds_is_refused_at_its_control() {
     }
     lamp.send(&form.with(&[("builds", "x")]), 422);
     assert_eq!(lamp.movements(), before);
+}
+
+#[test]
+fn a_racing_partial_take_has_one_effect_and_one_answer() {
+    let lamp = Lamp::new();
+    let form = take_form(&lamp).with(&[("partial", "true")]);
+    let before = lamp.movements();
+    let site = &lamp.site;
+    let answers = site.runtime.block_on(async {
+        let sent = [&form, &form]
+            .map(|form| tokio::spawn(answer(site.router.clone(), form.request(site))));
+        let mut answers = Vec::new();
+        for one in sent {
+            answers.push(one.await.unwrap());
+        }
+        answers
+    });
+    for page in &answers {
+        assert_eq!(page.status, 200);
+        lamp.check(TAKE, page);
+        assert_eq!(page.text(), answers[0].text());
+    }
+    // One for the resistor and one for the wire.
+    assert_eq!(lamp.movements(), before + 2);
+    let left = [&lamp.resistor, &lamp.led, &lamp.wire].map(|part| lamp.on_hand(part));
+    assert_eq!(left, [96, 0, 0]);
 }
 
 #[test]

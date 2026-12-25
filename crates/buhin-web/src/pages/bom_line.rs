@@ -11,7 +11,7 @@ use maud::Html;
 
 use super::bom::{Figures, part_link, selected_offer};
 use super::line_form::{
-    Entered, NOT_SAVED, NOTES, OFFER, Options, QUANTITY, REFS, line, part, save, with_gone_choice,
+    Entered, NOT_SAVED, NOTES, OFFER, Options, QUANTITY, REFS, line, part, save,
 };
 use super::projects::{
     ARCHIVED, Page, address, again, column, crumbs, is_archived, keep, load, of_active,
@@ -86,13 +86,12 @@ pub(super) fn edit_again(request: &PageRequest, values: &Values, failure: &Failu
     let is_gone = values
         .optional(OFFER.name)
         .is_some_and(|sent| options.recorded.iter().all(|(id, _)| id != sent));
-    let gone = is_gone.then(|| with_gone_choice(failure, OFFER.name));
     let form = FormPlace {
         not_done: NOT_SAVED,
         controls: &[QUANTITY, REFS, OFFER, NOTES],
+        gone: if is_gone { &[OFFER.name] } else { &[] },
         ..FormPlace::default()
     };
-    let failure = gone.as_ref().unwrap_or(failure);
     again(request, Some(&project), failure, form, |problem| {
         let problem = Some(problem);
         let entered = Entered { values, problem };

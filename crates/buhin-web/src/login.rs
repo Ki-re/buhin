@@ -88,10 +88,7 @@ pub(crate) fn page(app: &App, status: StatusCode, problem: Option<Problem>) -> R
         &".",
     ]);
     let summary = problem.map(|problem| match problem {
-        Problem::Csrf => {
-            let title = "this form was open for too long and nothing was saved. Submit it again.";
-            alert(Alert::Error, join(&[&title]), &[])
-        }
+        Problem::Csrf => alert(Alert::Error, join(&[&problem::OLD_FORM]), &[]),
         Problem::Token => {
             let href = format!("#{}", Prefix::Login.control_id("token"));
             let item = link(&href, join(&[&LABEL, &": ", &not_valid]));
@@ -142,7 +139,7 @@ pub(crate) fn page(app: &App, status: StatusCode, problem: Option<Problem>) -> R
 mod tests {
     use axum::body::Body;
     use axum::http::header::CONTENT_TYPE;
-    use buhin_core::home::Home;
+    use buhin_core::testkit::TestHome;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
@@ -151,8 +148,9 @@ mod tests {
 
     #[test]
     fn the_login_has_a_csrf_token_of_its_own() {
+        let home = TestHome::new();
         let config = Config {
-            home: Home::resolve(Some("unused".into())).unwrap(),
+            home: home.home().clone(),
             bind: Config::DEFAULT_BIND,
             public_origin: None,
             token: Some("0123456789abcdef0123456789abcdef".to_owned()),
