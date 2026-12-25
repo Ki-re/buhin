@@ -103,7 +103,7 @@ impl Op for AttachmentAdd {
             validate::name("media_type", media_type)?;
         }
         let source = Source {
-            reader: files::open_source(env.home(), "path", &input.path)?,
+            reader: files::open_source(env.home(), "path", &input.path, validate::file_size)?,
             path: &input.path,
         };
         env.blobs().put(source, "path").map_err(|error| {

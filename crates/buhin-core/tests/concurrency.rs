@@ -496,3 +496,50 @@ fn one_of_many_parts_with_the_same_listing_is_created() {
     }
     assert_store_consistent(home.home());
 }
+
+#[test]
+fn a_package_imported_by_many_is_imported_once() {
+    const PARTS: usize = 3;
+    let sender = TestHome::new();
+    let from = sender.open();
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("a.step");
+    fs::write(&source, "content").unwrap();
+    for index in 0..PARTS {
+        let part = add_part(&from, &format!("part {index}"), 5);
+        call(
+            &from,
+            "attachment_add",
+            json!({"part_id": part, "path": source}),
+        )
+        .unwrap();
+    }
+    let dest = dir.path().join("a.buhin");
+    let input = json!({"all": true, "dest": dest, "include_stock": true});
+    call(&from, "package_export", input).unwrap();
+
+    // Each round stores the file and the parts of a new store, so there are few.
+    for _ in 0..3 {
+        let home = TestHome::new();
+        let results = race(&home, THREADS, |buhin, _| {
+            let input = json!({"path": dest, "stock": "apply"});
+            call(buhin, "package_import", input).unwrap()
+        });
+        // The transactions run one after the other: the first creates all, the others skip all.
+        for (list, calls) in [("created", 1), ("skipped", THREADS - 1)] {
+            let lists = results.iter().filter_map(|output| output[list].as_array());
+            let lengths: Vec<_> = lists.map(Vec::len).collect();
+            assert_eq!(lengths, vec![PARTS; calls], "{list}");
+        }
+        assert!(
+            results
+                .iter()
+                .all(|output| output.get("conflicts").is_none())
+        );
+        assert_eq!(number(&home, "SELECT count(*) FROM parts"), 3);
+        assert_eq!(number(&home, "SELECT count(*) FROM attachments"), 3);
+        assert_eq!(number(&home, "SELECT sum(on_hand) FROM parts"), 15);
+        assert_store_consistent(home.home());
+    }
+    assert_store_consistent(sender.home());
+}

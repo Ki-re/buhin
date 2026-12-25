@@ -102,6 +102,9 @@ or migrations; a schema change is a primitive request.
 Conventions: ids are UUIDv7 text; `seq` is the insertion order; timestamps are
 RFC 3339 UTC with milliseconds (`2026-12-24T10:00:00.000Z`); money is integer
 micro-units; `*_key` columns hold normalized values computed by `normalize.rs`.
+A new column that can hold a long text goes to the end of its table, as in
+`parts`: SQLite reads a row from its start, so a short column behind a long text
+costs reading that text.
 
 ```sql
 PRAGMA application_id = 0x42554849;  -- 'BUHI'
@@ -109,10 +112,10 @@ PRAGMA application_id = 0x42554849;  -- 'BUHI'
 CREATE TABLE parts (
   seq          INTEGER PRIMARY KEY,
   id           TEXT NOT NULL UNIQUE,
+  category     TEXT NOT NULL,
+  package_key  TEXT NOT NULL DEFAULT '',
   name         TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
   name_key     TEXT NOT NULL,
-  category     TEXT NOT NULL,
-  description  TEXT NOT NULL DEFAULT '',
   manufacturer TEXT,
   mpn          TEXT,
   mfr_key      TEXT NOT NULL DEFAULT '',
@@ -121,14 +124,15 @@ CREATE TABLE parts (
   location     TEXT,
   stock_unit   TEXT NOT NULL DEFAULT 'pcs',
   on_hand      INTEGER NOT NULL DEFAULT 0 CHECK (on_hand >= 0),
-  tags         TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags)),
-  dimensions   TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(dimensions)),
-  extra        TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(extra)),
-  notes        TEXT NOT NULL DEFAULT '',
   revision     INTEGER NOT NULL DEFAULT 1,
   archived_at  TEXT,
   created_at   TEXT NOT NULL,
-  updated_at   TEXT NOT NULL
+  updated_at   TEXT NOT NULL,
+  tags         TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags)),
+  dimensions   TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(dimensions)),
+  description  TEXT NOT NULL DEFAULT '',
+  notes        TEXT NOT NULL DEFAULT '',
+  extra        TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(extra))
 ) STRICT;
 CREATE UNIQUE INDEX parts_mfr_mpn ON parts (mpn_key, mfr_key)
   WHERE mpn_key IS NOT NULL AND mfr_key <> '';
@@ -321,7 +325,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock`. `net_use(tx, project, part)` — what a project has used of a part minus what it returned |
 | Project lookup | `store/projects.rs` | `resolve_project(tx, id or slug)` — every operation that accepts a project uses it |
 | Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). `hits_sql(query) → Option<(sql, parameters)>`, public: the term queries of free text over a table named `parts_fts`, giving `(seq, score)`; `None` for a query without terms, which filters nothing. Terms are split at white space or NUL. It has one subquery per term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. Terms that differ only in letter case are one term; in a term under three characters this holds for ASCII letters only, which is what `LIKE` folds. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq`. Without a term the order is `name_key`, then `seq` |
-| Parameters | `params.rs` | `resolve` and `resolve_all`: a given key and value to the canonical key, text, number and unit (SPEC R3). `resolve_filter(field, key, ParamFilter) → (key, ParamMatch)`: the same for a filter `{eq, min, max}`; it holds no SQL. A `ParamMatch::Text` is compared by `name_key`, a `Number` as a range with both ends included |
+| Parameters | `params.rs` | `resolve` and `resolve_all`: a given key and value to the canonical key, text, number and unit (SPEC R3). `resolve_values`: the same for the import, with the unknown keys in place of the warnings about them. `resolve_filter(field, key, ParamFilter) → (key, ParamMatch)`: the same for a filter `{eq, min, max}`; it holds no SQL. A `ParamMatch::Text` is compared by `name_key`, a `Number` as a range with both ends included |
 | Part loading | `store/parts.rs` | `load_part`, `load_summary`, duplicate lookup by hard and soft keys — one implementation, used by every group |
 | Idempotency | `store/idempotency.rs` | Applied by the registry to every mutating operation; operations never implement it themselves |
 | `Op`, `Tx`, `Env`, `Registry` | `op.rs` | Section 5 |
@@ -336,7 +340,11 @@ writing an offer with its price breaks, finding or creating its supplier by
 name (`store/offers.rs`),
 attaching a stored blob (`store/attachments.rs`). `part_create`, `part_update`,
 `offer_set`, `attachment_add` and `package_import` call the same functions; an
-operation never copies another group's SQL.
+operation never copies another group's SQL. Three of them are for `package_import`
+only: `offers::set_offer_as` and `attachments::insert` add a row under a preferred
+id, or under a new one when any row of the table has that id, and
+`attachments::replace` puts another file in the place of an attachment, which keeps
+its id and creation time (`set_offer` and `attach` call the first two with a new id).
 
 Feature code lives in `ops/<group>.rs` (one file per group in SPEC section 6:
 `catalog`, `parts`, `offers`, `stock`, `projects`, `bom`, `attachments`,
@@ -365,7 +373,7 @@ no database) and `bom/` (costing and rendering, no database).
 |---|---|
 | `name_key`, supplier `name_key`, `mfr_key` | Lowercase, whitespace runs collapsed to one space, trimmed. A placeholder gives `''` for `mfr_key` |
 | `mpn_key`, `sku_key` | Uppercase, all whitespace removed. Empty or a placeholder gives `NULL` |
-| `package_key` (not stored) | Uppercase; whitespace, `-` and `_` removed (`SOT-23` = `SOT23`) |
+| `package_key` | Uppercase; whitespace, `-` and `_` removed (`SOT-23` = `SOT23`). `''` without a package. Stored in `parts`; only `insert_part` and `update_part` in `store/parts.rs` write it |
 | `term_key` (not stored) | A search term of three or more characters: as `name_key`. A shorter one: lowercase in ASCII letters only |
 | `offer_key` | `s:` + `sku_key` when the offer has a SKU; else `u:` + `url_key` when it has a URL; else `''`. Unique per part and supplier: it is what makes `offer_set` and import update a listing instead of adding it twice |
 | Placeholders | `-`, `?`, `n/a`, `na`, `none`, `unknown`, `generic`, in any letter case |

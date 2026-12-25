@@ -5,7 +5,7 @@ use std::io::Write;
 use rusqlite::{OptionalExtension, params};
 
 use super::corrupt;
-use super::ledger::archived;
+use super::ledger::{archived, writable_stock};
 use super::parts::load_part;
 use crate::error::{ConflictReason, Error, Result};
 use crate::id::{AttachmentId, PartId};
@@ -42,25 +42,31 @@ pub(crate) fn attach(tx: &Tx<'_>, new: NewAttachment) -> Result<(Attachment, boo
         if existing.sha256 == new.sha256 {
             return Ok((existing, false));
         }
-        return Err(Error::conflict(
-            ConflictReason::UniqueKey,
-            format!(
-                "the part already has another file named `{}`",
-                existing.filename
-            ),
-        )
-        .with_hint(
-            "Pass another `filename` to keep both files, or remove the old one with \
-             attachment_remove first.",
-        )
-        .with_detail("existing", existing));
+        return Err(name_taken(existing));
     }
     validate::attachment_count("part_id", count + 1).map_err(|error| {
         error.with_hint("Remove attachments the part no longer needs with attachment_remove.")
     })?;
 
+    Ok((insert(tx, tx.new_id(), new)?, true))
+}
+
+/// Adds the row of a file under the id `preferred`, or under a new id when any attachment of the
+/// store has that one.
+///
+/// The caller has checked that the part accepts writes and has room for the file, and that no
+/// other of its files has the name.
+pub(crate) fn insert(
+    tx: &Tx<'_>,
+    preferred: AttachmentId,
+    new: NewAttachment,
+) -> Result<Attachment> {
+    let is_taken = tx
+        .conn()
+        .prepare_cached("SELECT 1 FROM attachments WHERE id = ?1")?
+        .exists([preferred])?;
     let attachment = Attachment {
-        id: tx.new_id(),
+        id: if is_taken { tx.new_id() } else { preferred },
         kind: new.kind,
         filename: new.filename,
         media_type: new.media_type,
@@ -87,7 +93,65 @@ pub(crate) fn attach(tx: &Tx<'_>, new: NewAttachment) -> Result<(Attachment, boo
             attachment.notes,
             attachment.created_at,
         ])?;
-    Ok((attachment, true))
+    Ok(attachment)
+}
+
+/// Puts another file in the place of an attachment of the part `new.part_id`, which keeps its id
+/// and creation time. The old content stays in the blob store.
+///
+/// Only an import may do this; for a caller, another content under a name is a conflict (SPEC R28).
+pub(crate) fn replace(tx: &Tx<'_>, id: AttachmentId, new: NewAttachment) -> Result<()> {
+    writable_stock(tx, new.part_id)?;
+    let same_name: Option<AttachmentId> = tx
+        .conn()
+        .prepare_cached(
+            "SELECT id FROM attachments
+             WHERE part_id = ?1 AND filename = ?2 COLLATE NOCASE AND id <> ?3",
+        )?
+        .query_row(params![new.part_id, new.filename, id], |row| row.get(0))
+        .optional()?;
+    if let Some(other) = same_name {
+        return Err(name_taken(find(tx, other)?.1));
+    }
+    if !tx.env().blobs().exists(&new.sha256)? {
+        return Err(corrupt(format!("the content `{}` is missing", new.sha256)));
+    }
+    let written = tx
+        .conn()
+        .prepare_cached(
+            "UPDATE attachments SET kind = ?3, filename = ?4, media_type = ?5, size = ?6,
+               sha256 = ?7, notes = ?8
+             WHERE id = ?1 AND part_id = ?2",
+        )?
+        .execute(params![
+            id,
+            new.part_id,
+            new.kind,
+            new.filename,
+            new.media_type,
+            new.size.cast_signed(),
+            new.sha256,
+            new.notes,
+        ])?;
+    if written == 0 {
+        return Err(Error::not_found("attachment", id));
+    }
+    Ok(())
+}
+
+fn name_taken(existing: Attachment) -> Error {
+    Error::conflict(
+        ConflictReason::UniqueKey,
+        format!(
+            "the part already has another file named `{}`",
+            existing.filename
+        ),
+    )
+    .with_hint(
+        "Pass another `filename` to keep both files, or remove the old one with \
+         attachment_remove first.",
+    )
+    .with_detail("existing", existing)
 }
 
 /// The attachment with this id and its part.
@@ -154,6 +218,100 @@ mod tests {
     use super::*;
     use crate::error::ErrorCode;
     use crate::testkit::{TestHome, add_part, assert_store_consistent, with_tx};
+
+    /// A file for the part, with its content in the blob store.
+    fn stored(tx: &Tx<'_>, part_id: PartId, filename: &str, content: &str) -> NewAttachment {
+        let blobs = tx.env().blobs();
+        let (sha256, size) = blobs.put(content.as_bytes(), "path").unwrap();
+        NewAttachment {
+            part_id,
+            sha256,
+            size,
+            filename: filename.to_owned(),
+            kind: AttachmentKind::Other,
+            media_type: "text/plain".to_owned(),
+            notes: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_preferred_id_is_kept_unless_an_attachment_of_the_store_has_it() {
+        let home = TestHome::new();
+        with_tx(&home.open(), |tx| {
+            let (part, other) = (add_part(tx, "a"), add_part(tx, "b"));
+            let (first, _) = attach(tx, stored(tx, other, "a.txt", "x")).unwrap();
+            let before = load_part(tx, other).unwrap();
+            let second = insert(tx, first.id, stored(tx, part, "a.txt", "y")).unwrap();
+            assert_ne!(second.id, first.id);
+            assert_eq!(load_part(tx, other).unwrap(), before);
+            let free = tx.new_id();
+            let third = insert(tx, free, stored(tx, part, "b.txt", "y")).unwrap();
+            assert_eq!(third.id, free);
+            assert_eq!(load_part(tx, part).unwrap().attachments.len(), 2);
+        });
+        assert_store_consistent(home.home());
+    }
+
+    #[test]
+    fn a_replaced_attachment_keeps_its_id_and_creation_time() {
+        let home = TestHome::new();
+        with_tx(&home.open(), |tx| {
+            let part = add_part(tx, "a");
+            let (old, _) = attach(tx, stored(tx, part, "a.txt", "old")).unwrap();
+            let earlier = "2026-01-01T00:00:00.000Z";
+            tx.conn()
+                .execute("UPDATE attachments SET created_at = ?1", [earlier])
+                .unwrap();
+            let new = NewAttachment {
+                kind: AttachmentKind::Image,
+                media_type: "image/png".to_owned(),
+                notes: "n".to_owned(),
+                ..stored(tx, part, "A.txt", "new one")
+            };
+            replace(tx, old.id, new.clone()).unwrap();
+            let expected = Attachment {
+                id: old.id,
+                kind: new.kind,
+                filename: new.filename,
+                media_type: new.media_type,
+                size: 7,
+                sha256: new.sha256,
+                notes: new.notes,
+                created_at: earlier.parse().unwrap(),
+            };
+            assert_eq!(load_part(tx, part).unwrap().attachments, [expected]);
+            assert!(tx.env().blobs().exists(&old.sha256).unwrap());
+        });
+        assert_store_consistent(home.home());
+    }
+
+    #[test]
+    fn a_replacement_that_does_not_fit_is_refused() {
+        let home = TestHome::new();
+        with_tx(&home.open(), |tx| {
+            let (part, other) = (add_part(tx, "a"), add_part(tx, "b"));
+            let (first, _) = attach(tx, stored(tx, part, "a.txt", "x")).unwrap();
+            attach(tx, stored(tx, part, "b.txt", "x")).unwrap();
+            let before = load_part(tx, part).unwrap();
+            let refused = |new, code| {
+                let error = replace(tx, first.id, new).unwrap_err();
+                assert_eq!(error.code(), code, "{error}");
+            };
+            refused(stored(tx, part, "B.TXT", "y"), ErrorCode::Conflict);
+            refused(stored(tx, other, "c.txt", "y"), ErrorCode::NotFound);
+            let missing = NewAttachment {
+                sha256: "0".repeat(64),
+                ..stored(tx, part, "a.txt", "y")
+            };
+            refused(missing, ErrorCode::Store);
+            let archive = "UPDATE parts SET archived_at = ?1 WHERE id = ?2";
+            tx.conn().execute(archive, params![tx.now(), part]).unwrap();
+            refused(stored(tx, part, "a.txt", "y"), ErrorCode::Conflict);
+            let after = load_part(tx, part).unwrap();
+            assert_eq!(after.attachments, before.attachments);
+        });
+        assert_store_consistent(home.home());
+    }
 
     #[test]
     fn a_full_destination_is_an_io_error() {

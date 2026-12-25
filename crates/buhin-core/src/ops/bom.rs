@@ -544,7 +544,7 @@ fn writable_project(tx: &Tx<'_>, id_or_slug: &str) -> Result<Project> {
 }
 
 /// The lines of the project by part name, then part id.
-fn stored_lines(tx: &Tx<'_>, project: ProjectId) -> Result<Vec<BomLine>> {
+pub(super) fn stored_lines(tx: &Tx<'_>, project: ProjectId) -> Result<Vec<BomLine>> {
     let lines = tx
         .conn()
         .prepare_cached(

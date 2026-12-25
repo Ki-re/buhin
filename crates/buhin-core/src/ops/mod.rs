@@ -8,7 +8,9 @@ pub mod attachments;
 pub mod bom;
 pub mod catalog;
 mod files;
+mod import;
 pub mod offers;
+pub mod package;
 pub mod parts;
 pub mod projects;
 pub mod stock;
@@ -36,6 +38,9 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
         Operation::of::<attachments::AttachmentAdd>(),
         Operation::of::<attachments::AttachmentExport>(),
         Operation::of::<attachments::AttachmentRemove>(),
+        Operation::of::<package::PackageExport>(),
+        Operation::of::<package::PackageInspect>(),
+        Operation::of::<package::PackageImport>(),
         Operation::of::<bom::BomSetLines>(),
         Operation::of::<bom::BomRemoveLines>(),
         Operation::of::<bom::BomGet>(),

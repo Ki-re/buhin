@@ -3,10 +3,10 @@ PRAGMA application_id = 0x42554849;  -- 'BUHI'
 CREATE TABLE parts (
   seq          INTEGER PRIMARY KEY,
   id           TEXT NOT NULL UNIQUE,
+  category     TEXT NOT NULL,
+  package_key  TEXT NOT NULL DEFAULT '',
   name         TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
   name_key     TEXT NOT NULL,
-  category     TEXT NOT NULL,
-  description  TEXT NOT NULL DEFAULT '',
   manufacturer TEXT,
   mpn          TEXT,
   mfr_key      TEXT NOT NULL DEFAULT '',
@@ -15,14 +15,15 @@ CREATE TABLE parts (
   location     TEXT,
   stock_unit   TEXT NOT NULL DEFAULT 'pcs',
   on_hand      INTEGER NOT NULL DEFAULT 0 CHECK (on_hand >= 0),
-  tags         TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags)),
-  dimensions   TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(dimensions)),
-  extra        TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(extra)),
-  notes        TEXT NOT NULL DEFAULT '',
   revision     INTEGER NOT NULL DEFAULT 1,
   archived_at  TEXT,
   created_at   TEXT NOT NULL,
-  updated_at   TEXT NOT NULL
+  updated_at   TEXT NOT NULL,
+  tags         TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags)),
+  dimensions   TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(dimensions)),
+  description  TEXT NOT NULL DEFAULT '',
+  notes        TEXT NOT NULL DEFAULT '',
+  extra        TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(extra))
 ) STRICT;
 CREATE UNIQUE INDEX parts_mfr_mpn ON parts (mpn_key, mfr_key)
   WHERE mpn_key IS NOT NULL AND mfr_key <> '';

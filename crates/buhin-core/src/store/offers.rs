@@ -75,6 +75,18 @@ pub(crate) fn set_offer(
     id: Option<OfferId>,
     offer: &NewOffer,
 ) -> Result<SetOffer> {
+    set_offer_as(tx, part, id, tx.new_id(), offer)
+}
+
+/// Like `set_offer`, but an offer that is added gets the id `preferred` unless any offer of the
+/// store has it. Only an import has an id to prefer.
+pub(crate) fn set_offer_as(
+    tx: &Tx<'_>,
+    part: PartId,
+    id: Option<OfferId>,
+    preferred: OfferId,
+    offer: &NewOffer,
+) -> Result<SetOffer> {
     let keys = offer.keys();
     let supplier = supplier_id(tx, &offer.supplier, &keys.supplier_key)?;
     let sku = offer.sku.as_deref().filter(|sku| !sku.trim().is_empty());
@@ -105,7 +117,11 @@ pub(crate) fn set_offer(
            currency, pack_qty, moq, notes, checked_at, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)"
     };
-    let id = existing.unwrap_or_else(|| tx.new_id());
+    let id = match existing {
+        Some(id) => id,
+        None if is_taken(tx, preferred)? => tx.new_id(),
+        None => preferred,
+    };
     let written = tx.conn().prepare_cached(sql)?.execute(params![
         id,
         part,
@@ -130,6 +146,13 @@ pub(crate) fn set_offer(
         id,
         created: existing.is_none(),
     })
+}
+
+fn is_taken(tx: &Tx<'_>, id: OfferId) -> Result<bool> {
+    let mut statement = tx
+        .conn()
+        .prepare_cached("SELECT 1 FROM offers WHERE id = ?1")?;
+    Ok(statement.exists([id])?)
 }
 
 /// The part an offer is for.
@@ -233,7 +256,50 @@ fn write_prices(tx: &Tx<'_>, id: OfferId, prices: &[NewPrice]) -> Result<()> {
 mod tests {
     use super::*;
     use crate::error::ErrorCode;
+    use crate::store::search::reindex_part;
     use crate::testkit::{TestHome, add_offer, add_part, assert_store_consistent, with_tx};
+
+    fn new_offer() -> NewOffer {
+        NewOffer {
+            supplier: "Mouser".to_owned(),
+            sku: None,
+            url: None,
+            currency: "USD".parse().unwrap(),
+            pack_qty: 1,
+            moq: 1,
+            prices: Vec::new(),
+            notes: String::new(),
+            checked_at: None,
+        }
+    }
+
+    #[test]
+    fn a_preferred_id_is_kept_unless_an_offer_of_the_store_has_it() {
+        let home = TestHome::new();
+        with_tx(&home.open(), |tx| {
+            let (part, other) = (add_part(tx, "a"), add_part(tx, "b"));
+            let taken = add_offer(tx, other, "LCSC", "1");
+            let before = load_part(tx, other).unwrap();
+
+            let set = set_offer_as(tx, part, None, taken, &new_offer()).unwrap();
+            assert!(set.created && set.id != taken);
+            assert_eq!(load_part(tx, other).unwrap(), before);
+
+            let free = tx.new_id();
+            let second = NewOffer {
+                supplier: "Farnell".to_owned(),
+                ..new_offer()
+            };
+            let set = set_offer_as(tx, part, None, free, &second).unwrap();
+            assert!(set.created && set.id == free);
+            // An offer that is updated keeps its own id.
+            let set = set_offer_as(tx, part, None, tx.new_id(), &second).unwrap();
+            assert!(!set.created && set.id == free);
+            assert_eq!(load_part(tx, part).unwrap().offers.len(), 2);
+            reindex_part(tx, part).unwrap();
+        });
+        assert_store_consistent(home.home());
+    }
 
     #[test]
     fn an_id_the_part_does_not_have_is_an_error() {

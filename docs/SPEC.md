@@ -232,7 +232,10 @@ Each requirement is verified by an automated test unless marked (manual).
 - R30. `package_import` follows `on_conflict: skip | replace`. With `skip`
   (default), importing the same file again changes nothing. `replace` re-applies
   the package's descriptive data to matching parts each time it is requested.
-  Parts that match a soft key are not imported unless `allow_duplicates: true`.
+  Parts that match a soft key are not imported unless `allow_duplicates: true`. For
+  the fifth soft key at most 1 000 stored parts with the same value are compared
+  ([FORMAT.md](FORMAT.md), Import semantics), so a match on that key alone can be
+  missed in a store that has more.
   Stock in a package is ignored unless `stock: "apply"`, and then only for parts
   the import creates. Import never changes stock units, ledger entries, BOM lines
   or archive state of existing parts.
