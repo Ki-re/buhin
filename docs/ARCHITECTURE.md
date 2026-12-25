@@ -538,7 +538,8 @@ Idempotency rows are kept forever in version 1.
   `invalid_input`. A destination that is an existing directory gets the stored
   safe filename appended. An existing file is not replaced unless
   `overwrite: true`. Output files are written to a temporary file beside the
-  destination and renamed. The output returns the absolute path written.
+  destination and renamed. The output returns the absolute path written, with the
+  separators of the platform.
   A source that is not a regular file (a directory, a pipe, a device) is `io`. The
   files of the store's own database (`buhin.db`, `buhin.db-wal`, `buhin.db-shm`) are
   `invalid_input` as a source and are not opened, because on Unix closing them would

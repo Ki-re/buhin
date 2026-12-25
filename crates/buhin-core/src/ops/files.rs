@@ -74,7 +74,8 @@ pub(super) fn open_source(
 
 /// Creates the file `dest`, or `filename` in the directory `dest`, with what `write` writes.
 ///
-/// After an error there is no new file and an old one is unchanged. Returns the path. `filename` is a safe file name.
+/// After an error there is no new file and an old one is unchanged. Returns the path, with the
+/// separators of the platform. `filename` is a safe file name.
 pub(super) fn write_dest(
     home: &Home,
     dest: &str,
@@ -83,7 +84,12 @@ pub(super) fn write_dest(
     write: impl FnOnce(&mut File) -> Result<()>,
 ) -> Result<PathBuf> {
     let dest = Path::new(dest);
-    write_file(home, &OPERATION, dest, Some(filename), overwrite, write)
+    let path = write_file(home, &OPERATION, dest, Some(filename), overwrite, write)?;
+    if cfg!(windows) {
+        // Nothing is lost: `dest` and `filename` are text.
+        return Ok(path.to_string_lossy().replace('/', r"\").into());
+    }
+    Ok(path)
 }
 
 /// Creates the file of `--out` with what `write` writes, under the rules for a destination.

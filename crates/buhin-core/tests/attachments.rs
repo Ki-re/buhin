@@ -707,6 +707,26 @@ fn a_file_name_that_windows_changes_creates_nothing() {
     setup.check();
 }
 
+#[cfg(windows)]
+#[test]
+fn the_path_written_has_the_separators_of_the_platform() {
+    let setup = Setup::new();
+    let id = setup.attach("a.step", "x");
+    let folder = setup.path("cad");
+    fs::create_dir(&folder).unwrap();
+    let forward = text(&folder).replace('\\', "/");
+    for (dest, name) in [
+        (forward.clone(), "a.step"),
+        (format!("{forward}/"), "a.step"),
+        (format!("{forward}/b.step"), "b.step"),
+    ] {
+        let input = json!({"attachment_id": id, "dest": dest, "overwrite": true});
+        let output = call(&setup.buhin, "attachment_export", input).unwrap();
+        assert_eq!(output["path"], json!(folder.join(name)));
+    }
+    setup.check();
+}
+
 #[test]
 fn damaged_content_is_not_handed_out() {
     let setup = Setup::new();
