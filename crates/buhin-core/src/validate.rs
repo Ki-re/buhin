@@ -46,7 +46,7 @@ pub fn line(field: &str, text: &str) -> Result<()> {
     if text.chars().any(char::is_control) {
         return Err(
             invalid(field, "must be a single line without control characters")
-                .with_hint("Send it without line breaks and tabs."),
+                .with_hint("Send it on one line, without control characters such as tabs."),
         );
     }
     max_chars(field, text, MAX_LINE).map_err(|error| error.with_hint("Send a shorter text."))
@@ -124,9 +124,8 @@ pub fn extra(field: &str, extra: &Map<String, Value>) -> Result<()> {
 
 /// A listing URL: `http` or `https`, a host, a numeric port if any, no user information, at most 2 000 characters.
 pub fn url(field: &str, url: &str) -> Result<()> {
-    max_chars(field, url, MAX_URL).map_err(|error| {
-        error.with_hint("Send the address without its tracking parameters, or that of the page.")
-    })?;
+    max_chars(field, url, MAX_URL)
+        .map_err(|error| error.with_hint("Send the address without its tracking parameters."))?;
     // Browsers drop some of these and read `\` as `/`, so the URL would not mean what it shows.
     if url
         .chars()
@@ -375,6 +374,16 @@ mod tests {
             let error = result.unwrap_err();
             assert!(error.hint().is_some(), "{error}");
         }
+        for text in ["a\tb", "a\nb"] {
+            assert_eq!(
+                line("f", text).unwrap_err().hint(),
+                Some("Send it on one line, without control characters such as tabs.")
+            );
+        }
+        assert_eq!(
+            url_of(&"a".repeat(2_000)).unwrap_err().hint(),
+            Some("Send the address without its tracking parameters.")
+        );
     }
 
     #[test]

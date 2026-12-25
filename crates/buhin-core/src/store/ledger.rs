@@ -78,6 +78,9 @@ pub(crate) fn post(tx: &Tx<'_>, movement: Movement) -> Result<Posted> {
             "quantity",
             format!("the stock of {on_hand} cannot grow by {quantity}: the sum is too large"),
         )
+        .with_hint(
+            "Read the part with part_get and check its stock, then record a smaller quantity.",
+        )
     })?;
     if balance_after < 0 {
         return Err(Error::insufficient_stock([Shortage {
@@ -513,6 +516,7 @@ mod tests {
             let error = post(tx, movement(part, 1, Adjust, None)).unwrap_err();
             assert_eq!(error.code(), ErrorCode::InvalidInput);
             assert_eq!(error.details()["field"], "quantity");
+            assert!(error.hint().unwrap().contains("record a smaller quantity"));
             assert_eq!(movement_count(tx), 0);
             assert_eq!(writable_stock(tx, part).unwrap(), i64::MAX);
         }

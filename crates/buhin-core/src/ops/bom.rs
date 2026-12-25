@@ -82,8 +82,8 @@ impl Op for BomSetLines {
         whole: a field that is not sent returns to its default, so leaving out `offer_id` removes \
         the pin. To send back a line you read with bom_get, send its `pinned_offer_id` as \
         `offer_id`, or no `offer_id` when it has none; never send the selected `offer_id`, which \
-        would pin the offer that is the cheapest today. Lines of other parts stay as they are. `quantity` is for one build. All lines \
-        are saved or none. This does not move stock.";
+        would pin the offer that is the cheapest today. Lines of other parts stay as they \
+        are. `quantity` is for one build. All lines are saved or none. This does not move stock.";
     const KIND: OpKind = OpKind::Write {
         idempotency: Idempotency::Optional,
     };
@@ -450,8 +450,9 @@ impl Op for BomAllocate {
         project; use bom_get to only look. Each part is taken up to `quantity` times `builds`, \
         counting what the project already has: another call takes only what is still missing. It \
         needs a new `idempotency_key`, because the same key returns the first answer again and \
-        takes nothing. `builds` is the total number of builds, not a number of further ones. When a part is \
-        short nothing is taken and the error lists every short part in `details.shortages`; with \
+        takes nothing. `builds` is the total number of builds, not a number of further \
+        ones. When a part is short nothing is taken and the error lists every short part in \
+        `details.shortages`; with \
         `partial: true` it takes what is there and reports the rest in `shortages`. To undo it, \
         call stock_add for each entry of `movements` with its part, its quantity without the \
         minus sign, reason `return` and the project.";
@@ -492,8 +493,8 @@ impl Op for BomAllocate {
             .collect();
         if !input.partial && !shortages.is_empty() {
             return Err(Error::insufficient_stock(shortages).with_hint(
-                "Send `partial: true` to take what is there, or lower `builds`. Record a purchase \
-                 only when the parts are really there.",
+                "Send `partial: true` to take what is there, or lower `builds`. If more of them \
+                 are really there, record them first with `stock_add` and the reason `purchase`.",
             ));
         }
 
