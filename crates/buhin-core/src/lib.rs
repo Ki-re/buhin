@@ -3,6 +3,7 @@
 pub mod bom;
 pub mod buhin;
 pub mod catalog;
+pub mod database;
 pub mod error;
 pub mod home;
 pub mod id;

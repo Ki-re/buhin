@@ -5,31 +5,27 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::{io, thread};
 
-use serde_json::Value;
-
 use super::files;
 use super::package::{
     ConflictingPart, ImportAction, ImportReason, LocalPart, OnConflict, PackageImportInput,
     PackageImportOutput, SkippedPart, StockMode,
 };
 use super::parts::{MAX_CANDIDATES, descriptive_fields};
-use crate::catalog::resolve_param;
 use crate::error::{Error, ErrorCode, Result};
 use crate::id::{AttachmentId, OfferId, PartId};
-use crate::model::{Attachment, MovementReason, Offer, ParamValue, Part, PriceBreak};
+use crate::model::{Attachment, MovementReason, Offer, ParamValue, Part};
 use crate::normalize::{name_key, offer_key};
 use crate::op::{Env, Tx};
-use crate::package::{ManifestOffer, ManifestPart, ManifestStock, Package};
-use crate::params::resolve_values;
+use crate::package::listing::{read_params, to_part};
+use crate::package::{ManifestStock, Package};
 use crate::store::attachments::{self, NewAttachment};
 use crate::store::ledger::{self, Movement};
 use crate::store::offers::{NewOffer, NewPrice, set_offer_as};
 use crate::store::parts::{
     DuplicateKeys, NewPart, find_duplicates, find_hard_duplicate, identity_value, insert_part,
-    known, load_part, update_part, write_params,
+    load_part, update_part, write_params,
 };
 use crate::store::search::reindex_part;
-use crate::time::Timestamp;
 use crate::validate;
 
 /// A package in which everything has been checked.
@@ -47,7 +43,7 @@ pub(super) fn open(env: &Env, path: &str) -> Result<Opened> {
     let mut package = Package::open(file)?;
     let mut params = Vec::new();
     for (index, part) in package.manifest.parts.iter().enumerate() {
-        let (values, warning) = read_params(part, index)?;
+        let (values, warning) = read_params(part, &format!("/parts/{index}"))?;
         params.push(values);
         package.warnings.extend(warning);
     }
@@ -89,128 +85,6 @@ fn hashes(package: &Package<File>) -> BTreeSet<String> {
         .flat_map(|part| &part.attachments)
         .map(|attachment| attachment.sha256.clone())
         .collect()
-}
-
-/// The parameters as the store would hold them, and what to tell the caller; `index` is the place
-/// of the part in the package.
-fn read_params(
-    part: &ManifestPart,
-    index: usize,
-) -> Result<(BTreeMap<String, ParamValue>, Option<String>)> {
-    let pointer = format!("/parts/{index}/params");
-    let (mut values, unknown) = resolve_params(part, &pointer)?;
-    // As it is loaded, so that the same plain number is no change.
-    for value in values.values_mut() {
-        value.unit = value.unit.take().filter(|unit| !unit.is_empty());
-    }
-    // Without the keys, which are text of a stranger.
-    let warning = (!unknown.is_empty()).then(|| {
-        format!("`{pointer}` has a key that is not in the dictionary; it is stored as given")
-    });
-    Ok((values, warning))
-}
-
-/// The part as the store would hold it, without its stock; `at` is the time its records get.
-fn incoming(
-    part: &ManifestPart,
-    params: &BTreeMap<String, ParamValue>,
-    at: Timestamp,
-) -> Result<Part> {
-    let extra = serde_json::from_str(part.extra.as_str())
-        .map_err(|_| Error::internal("a checked `extra` cannot be read"))?;
-    // The orders are those of the store too: all rows of one import have one time.
-    let mut offers = part.offers.iter().map(offer).collect::<Result<Vec<_>>>()?;
-    offers.sort_by_key(|offer| offer.id);
-    let attachments = part.attachments.iter().map(|file| Attachment {
-        id: file.id,
-        kind: file.kind,
-        filename: file.filename.clone(),
-        media_type: file.media_type.clone(),
-        size: file.size,
-        sha256: file.sha256.clone(),
-        notes: file.notes.clone(),
-        created_at: at,
-    });
-    let mut attachments: Vec<_> = attachments.collect();
-    attachments.sort_by_key(|file| file.id);
-    Ok(Part {
-        id: part.id,
-        name: part.name.clone(),
-        category: part.category.clone(),
-        description: part.description.clone(),
-        manufacturer: known(&part.manufacturer),
-        mpn: known(&part.mpn),
-        package: known(&part.package),
-        stock_unit: part.stock_unit.clone(),
-        location: None,
-        tags: part.tags.clone(),
-        dimensions: part.dimensions.clone(),
-        params: params.clone(),
-        extra,
-        notes: part.notes.clone(),
-        on_hand: 0,
-        revision: 1,
-        archived: false,
-        created_at: at,
-        updated_at: at,
-        offers,
-        attachments,
-        allocations: Vec::new(),
-    })
-}
-
-/// Reads the texts of the parameters again; also gives the keys that are not in the dictionary.
-fn resolve_params(
-    part: &ManifestPart,
-    pointer: &str,
-) -> Result<(BTreeMap<String, ParamValue>, Vec<String>)> {
-    const FIELD: &str = "params";
-    let given = part
-        .params
-        .iter()
-        .map(|(key, text)| (key.clone(), Value::from(text.as_str())))
-        .collect();
-    resolve_values(FIELD, &given).map_err(|error| {
-        // Its message quotes the value, and only a key of the dictionary may be repeated.
-        let field = error.details().get("field").and_then(Value::as_str);
-        let key = field
-            .and_then(|field| field.strip_prefix(FIELD)?.strip_prefix('.'))
-            .filter(|key| resolve_param(key).is_some());
-        let pointer = key.map_or_else(|| pointer.to_owned(), |key| format!("{pointer}/{key}"));
-        let message = "the package gives a parameter value that cannot be read, or one \
-                       parameter under two keys";
-        let invalid = Error::package_invalid(&pointer, message);
-        match error.hint() {
-            Some(hint) => invalid.with_hint(hint),
-            None => invalid,
-        }
-    })
-}
-
-fn offer(offer: &ManifestOffer) -> Result<Offer> {
-    let prices = offer.prices.iter().map(|price| {
-        let unit_price = price.pack_price.mul_div_half_up(1, offer.pack_qty);
-        Ok(PriceBreak {
-            min_qty: price.min_qty,
-            pack_price: price.pack_price,
-            unit_price: unit_price.ok_or_else(|| Error::internal("a checked price is too high"))?,
-        })
-    });
-    let mut prices = prices.collect::<Result<Vec<_>>>()?;
-    prices.sort_by_key(|price| price.min_qty);
-    Ok(Offer {
-        id: offer.id,
-        supplier: offer.supplier.clone(),
-        sku: known(&offer.sku),
-        url: offer.url.clone(),
-        currency: offer.currency.clone(),
-        pack_qty: offer.pack_qty,
-        moq: offer.moq,
-        prices,
-        notes: offer.notes.clone(),
-        checked_at: offer.checked_at,
-        retired: false,
-    })
 }
 
 fn new_offer(offer: &Offer) -> NewOffer {
@@ -262,7 +136,7 @@ pub(super) fn plan(
     // A stranger decides how many parts of a package match one stored part.
     let mut loaded = HashMap::new();
     for (part, params) in package.manifest.parts.iter().zip(params) {
-        let part = incoming(part, params, tx.now())?;
+        let part = to_part(part, params, tx.now())?;
         let matches = find_matches(tx, &part, options, &mut loaded)?;
         for (target, _) in &matches.targets {
             *claims.entry(target.part_id).or_default() += 1;
@@ -448,7 +322,7 @@ pub(super) fn import(
         let unexplained = || Error::internal("a part is not imported for no reason");
         match planned.action {
             ImportAction::Create => {
-                let part = incoming(given, params, tx.now())?;
+                let part = to_part(given, params, tx.now())?;
                 let is_applied = options.stock == StockMode::Apply;
                 create(tx, &part, given.stock.as_ref().filter(|_| is_applied))?;
                 let part_id = part.id;
@@ -456,7 +330,7 @@ pub(super) fn import(
             }
             ImportAction::Replace => {
                 let part_id = target()?;
-                replace(tx, &incoming(given, params, tx.now())?, part_id)?;
+                replace(tx, &to_part(given, params, tx.now())?, part_id)?;
                 output.replaced.push(LocalPart { part_id, name });
             }
             ImportAction::Skip => output.skipped.push(SkippedPart {
@@ -554,6 +428,7 @@ mod tests {
 
     use super::*;
     use crate::op::CallMeta;
+    use crate::package::ManifestPart;
     use crate::store::parts::summary;
     use crate::store::search::body;
     use crate::testkit::{TestHome, add_part, assert_store_consistent, with_tx};
@@ -607,7 +482,7 @@ mod tests {
         with_tx(&receiver, |tx| {
             import(tx, &opened, &options).unwrap();
             let given = &opened.package.manifest.parts[0];
-            let prepared = incoming(given, &opened.params[0], tx.now()).unwrap();
+            let prepared = to_part(given, &opened.params[0], tx.now()).unwrap();
             assert_eq!(prepared.params.len(), 3);
             let stored = load_part(tx, given.id).unwrap();
             assert_eq!(body(&prepared), body(&stored));
