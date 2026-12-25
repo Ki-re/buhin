@@ -38,7 +38,10 @@ Tests never use the default home. They create a temporary one (`testkit::TestHom
 
 ### Opening a store (safe for N processes on an empty home)
 
-1. `create_dir_all` for the home, `blobs/`, `tmp/`.
+1. `create_dir_all` for the home, `blobs/`, `tmp/`. On Unix a home that has to be
+   created, and any missing parent, gets mode `0700`, which protects everything in
+   it. A home that exists keeps its mode, and what is created in it gets the
+   default mode, so a home can be shared on purpose.
 2. Open the connection. Set `busy_timeout = 10000` **first**.
 3. If the database already has tables and its `application_id` is not Buhin's,
    fail with `store` (`details.reason = "not_a_buhin_store"`) before changing
@@ -90,9 +93,11 @@ not FAT or exFAT): on any other, `put` fails with `io` and a hint to move the st
 An existing blob is never replaced or deleted: version 1 never deletes a blob
 file (`attachment_remove` removes the row only). A blob is always written before
 the row that refers to it; a failed transaction may leave an orphan blob, never a
-dangling row. Temp files are swept only when older than 24 hours. `store_check`
-reports as violations the attachment rows whose blob is missing or has the wrong
-size or hash; orphan blobs are expected, and it only counts them.
+dangling row. The sweep of temp files removes only regular files in `tmp/` that
+are older than 24 hours and named by a UUID, as `put` names them, and only when
+`tmp/` is a real directory and not a link. `store_check` reports as violations the
+attachment rows whose blob is missing or has the wrong size or hash; orphan blobs
+are expected, and it only counts them.
 
 ## 3. Schema (version 1)
 
