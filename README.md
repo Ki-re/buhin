@@ -188,13 +188,13 @@ they never drift apart. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Status
 
-`v0.1.0` is released. Further work for v0.2 and v0.3 is tracked in
+`v0.2.0` is released. Further hardening and v0.3 work are tracked in
 [docs/SPEC.md](docs/SPEC.md) and GitHub issues (#64, #76, #26).
 
 | Milestone | Scope | State |
 |---|---|---|
 | v0.1 | Local store, CLI, MCP server, `.buhin` sharing, BOM export | released (v0.1.0): local store, CLI, `buhin batch`, MCP server, BOM export and `.buhin` packages |
-| v0.2 | Self-hosted web view and HTTP API | ready for release: web view, HTTP API and `buhin serve` implemented |
+| v0.2 | Self-hosted web view and HTTP API | released (v0.2.0): self-hosted web view, HTTP API and `buhin serve` |
 | v0.3 | Server and marketplace for published components | planned (#26, #76) |
 
 These operations exist today:
