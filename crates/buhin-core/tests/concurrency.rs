@@ -8,6 +8,7 @@ use std::fs;
 use std::sync::Barrier;
 use std::thread;
 
+use buhin_core::op::CallMeta;
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use buhin_core::{Buhin, ErrorCode, Result};
 use serde_json::{Value, json};
@@ -48,17 +49,22 @@ fn race<T: Send>(
 }
 
 /// A write that repeats a `busy` answer with the same key, as a caller is told to. On a slow disk a
-/// writer among many can wait longer than the lock timeout for its turn.
-fn patient(buhin: &Buhin, op: &str, input: &Value) -> Result<Value> {
-    let request = new_request();
-    let mut result = buhin.call(op, input.clone(), &request);
+/// writer among many can wait longer than the lock timeout for its turn. A reader uses `call`: it
+/// never waits for writers.
+fn write_as(buhin: &Buhin, op: &str, input: &Value, request: &CallMeta) -> Result<Value> {
+    let mut result = buhin.call(op, input.clone(), request);
     for _ in 1..20 {
         if !matches!(&result, Err(error) if error.code() == ErrorCode::Busy) {
             break;
         }
-        result = buhin.call(op, input.clone(), &request);
+        result = buhin.call(op, input.clone(), request);
     }
     result
+}
+
+/// `write_as` with a key of its own.
+fn write(buhin: &Buhin, op: &str, input: &Value) -> Result<Value> {
+    write_as(buhin, op, input, &new_request())
 }
 
 /// The number of successes. Every failure must have the code `loss`.
@@ -80,7 +86,8 @@ fn an_empty_home_is_created_once() {
                 let (home, barrier) = (&home, &barrier);
                 scope.spawn(move || {
                     barrier.wait();
-                    add_part(&home.open(), &format!("part {index}"), 1);
+                    let input = json!({"name": format!("part {index}"), "category": "other", "initial_stock": 1});
+                    write(&home.open(), "part_create", &input).unwrap();
                 });
             }
         });
@@ -99,7 +106,7 @@ fn stock_is_never_spent_twice() {
         let part = add_part(&buhin, &format!("part {round}"), STOCK);
         let results = race(&home, THREADS, |buhin, _| {
             let input = json!({"part_id": part, "quantity": TAKEN, "reason": "lost"});
-            call(buhin, "stock_remove", input)
+            write(buhin, "stock_remove", &input)
         });
         // 16 × 7 = 112 are asked for; 14 × 7 = 98 fit.
         assert_eq!(wins(&results, "insufficient_stock"), 14);
@@ -125,7 +132,12 @@ fn one_key_has_one_effect() {
         let before = on_hand(&buhin, &part);
         let results = race(&home, THREADS, |buhin, _| {
             let input = json!({"part_id": part, "quantity": 1, "reason": "lost"});
-            buhin.call("stock_remove", input, &keyed(&format!("key {round}")))
+            write_as(
+                buhin,
+                "stock_remove",
+                &input,
+                &keyed(&format!("key {round}")),
+            )
         });
         let mut outputs: Vec<Value> = results.into_iter().map(Result::unwrap).collect();
         let replayed = outputs
@@ -147,7 +159,12 @@ fn one_key_with_different_inputs_has_one_effect() {
         let part = add_part(&buhin, &format!("part {round}"), 1000);
         let results = race(&home, THREADS, |buhin, index| {
             let input = json!({"part_id": part, "quantity": index + 1, "reason": "lost"});
-            buhin.call("stock_remove", input, &keyed(&format!("key {round}")))
+            write_as(
+                buhin,
+                "stock_remove",
+                &input,
+                &keyed(&format!("key {round}")),
+            )
         });
         assert_eq!(wins(&results, "idempotency_conflict"), 1);
         let winner = results.iter().position(Result::is_ok).unwrap();
@@ -166,7 +183,7 @@ fn one_of_many_equal_parts_is_created() {
                 "name": format!("part {round} of {index}"), "category": "ic",
                 "manufacturer": "Acme", "mpn": format!("X{round}"), "allow_duplicate": true,
             });
-            call(buhin, "part_create", input)
+            write(buhin, "part_create", &input)
         });
         assert_eq!(wins(&results, "conflict"), 1);
         let count = i64::try_from(round).unwrap();
@@ -180,11 +197,8 @@ fn one_of_many_equal_slugs_is_created() {
     let home = TestHome::new();
     for round in 0..ROUNDS {
         let results = race(&home, THREADS, |buhin, _| {
-            call(
-                buhin,
-                "project_create",
-                json!({"name": format!("lamp {round}")}),
-            )
+            let input = json!({"name": format!("lamp {round}")});
+            write(buhin, "project_create", &input)
         });
         assert_eq!(wins(&results, "conflict"), 1);
     }
@@ -200,7 +214,7 @@ fn many_counts_leave_the_last_one() {
         let results = race(&home, THREADS, |buhin, index| {
             // Some counts are more and some are less than the stock.
             let input = json!({"part_id": part, "quantity": 93 + index});
-            call(buhin, "stock_set", input)
+            write(buhin, "stock_set", &input)
         });
         for (index, result) in results.into_iter().enumerate() {
             assert_eq!(result.unwrap()["on_hand"], 93 + index);
@@ -224,7 +238,7 @@ fn one_of_many_edits_of_a_revision_wins() {
                 "project": "lamp", "expected_revision": revision,
                 "patch": {"name": format!("lamp {revision} of {index}")},
             });
-            call(buhin, "project_update", input)
+            write(buhin, "project_update", &input)
         });
         assert_eq!(wins(&results, "revision_conflict"), 1);
         let winner = results.into_iter().find_map(Result::ok).unwrap();
@@ -249,7 +263,7 @@ fn readers_see_consistent_snapshots_while_others_write() {
         if index < PAIRS {
             for _ in 0..POSTS {
                 let input = json!({"part_id": part, "quantity": 2, "reason": "adjust"});
-                patient(buhin, "stock_add", &input).unwrap();
+                write(buhin, "stock_add", &input).unwrap();
             }
             return;
         }
@@ -280,7 +294,7 @@ fn one_of_many_edits_of_a_revision_succeeds() {
                 "part_id": part, "expected_revision": round,
                 "patch": {"name": format!("name {round} of {index}")},
             });
-            call(buhin, "part_update", input)
+            write(buhin, "part_update", &input)
         });
         assert_eq!(wins(&results, "revision_conflict"), 1);
         let winner = results.iter().position(Result::is_ok).unwrap();
@@ -302,7 +316,7 @@ fn one_listing_sent_by_many_is_one_offer() {
                 "part_id": part, "supplier": "LCSC", "sku": format!("C{round}"),
                 "currency": "USD", "prices": [{"min_qty": 1, "pack_price": index + 1}],
             });
-            call(buhin, "offer_set", input).unwrap()
+            write(buhin, "offer_set", &input).unwrap()
         });
         let created = results.iter().filter(|output| output["created"] == true);
         assert_eq!(created.count(), 1);
@@ -323,7 +337,7 @@ fn offers_of_many_suppliers_are_all_kept() {
         let input = json!({
             "part_id": part, "supplier": format!("supplier {index}"), "currency": "USD",
         });
-        call(buhin, "offer_set", input).unwrap()
+        write(buhin, "offer_set", &input).unwrap()
     });
     assert!(results.iter().all(|output| output["created"] == true));
     assert_eq!(number(&home, "SELECT count(*) FROM offers"), 16);
@@ -342,7 +356,7 @@ fn one_file_is_attached_once() {
         let part = add_part(&buhin, &format!("part {round}"), 0);
         let results = race(&home, THREADS, |buhin, _| {
             let input = json!({"part_id": part, "path": source});
-            call(buhin, "attachment_add", input).unwrap()
+            write(buhin, "attachment_add", &input).unwrap()
         });
         let added = results.iter().filter(|output| output["added"] == true);
         assert_eq!(added.count(), 1);
@@ -372,7 +386,7 @@ fn files_are_attached_while_others_are_exported() {
             if index < PAIRS {
                 fs::write(&path, format!("{index} {round}")).unwrap();
                 let input = json!({"part_id": part, "path": path});
-                let output = patient(buhin, "attachment_add", &input).unwrap();
+                let output = write(buhin, "attachment_add", &input).unwrap();
                 assert_eq!(output["added"], true);
             } else {
                 let input = json!({"attachment_id": shared, "dest": path});
@@ -432,7 +446,7 @@ fn projects_that_compete_for_stock_get_all_or_nothing() {
         }
         let results = race(&home, THREADS, |buhin, index| {
             let input = json!({"project": projects[index % 2]});
-            call(buhin, "bom_allocate", input)
+            write(buhin, "bom_allocate", &input)
         });
         // Every call of one project succeeds, and every call of the other finds too little.
         assert_eq!(wins(&results, "insufficient_stock"), THREADS / 2);
@@ -472,7 +486,7 @@ fn a_bom_allocated_by_many_is_allocated_once() {
 
         // 16 requests, then one request sent 16 times.
         let results = race(&home, THREADS, |buhin, _| {
-            call(buhin, "bom_allocate", json!({"project": project})).unwrap()
+            write(buhin, "bom_allocate", &json!({"project": project})).unwrap()
         });
         let took = |output: &&Value| output.get("movements").is_some();
         assert_eq!(results.iter().filter(took).count(), 1);
@@ -480,7 +494,7 @@ fn a_bom_allocated_by_many_is_allocated_once() {
 
         let mut results = race(&home, THREADS, |buhin, _| {
             let input = json!({"project": project, "builds": 2});
-            buhin.call("bom_allocate", input, &keyed(&project)).unwrap()
+            write_as(buhin, "bom_allocate", &input, &keyed(&project)).unwrap()
         });
         let replayed = results
             .iter_mut()
@@ -503,7 +517,7 @@ fn one_of_many_parts_with_the_same_listing_is_created() {
                 "name": format!("part {round} of {index}"), "category": "other",
                 "offers": [{"supplier": "LCSC", "sku": format!("C{round}"), "currency": "USD"}],
             });
-            call(buhin, "part_create", input)
+            write(buhin, "part_create", &input)
         });
         assert_eq!(wins(&results, "possible_duplicate"), 1);
         let count = i64::try_from(round).unwrap();
@@ -538,7 +552,7 @@ fn a_package_imported_by_many_is_imported_once() {
         let home = TestHome::new();
         let results = race(&home, THREADS, |buhin, _| {
             let input = json!({"path": dest, "stock": "apply"});
-            call(buhin, "package_import", input).unwrap()
+            write(buhin, "package_import", &input).unwrap()
         });
         // The transactions run one after the other: the first creates all, the others skip all.
         for (list, calls) in [("created", 1), ("skipped", THREADS - 1)] {
