@@ -18,7 +18,7 @@ use axum::http::header::{
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{delete, get, post};
 use buhin_core::error::{Error, ErrorCode, Result, StoreReason, UnavailableReason};
 use buhin_core::package::VERSION as PACKAGE_VERSION;
 use buhin_core::registry::{AccountInfo, ServerInfo};
@@ -30,7 +30,10 @@ use tokio::sync::oneshot;
 use tokio::time::{Sleep, timeout};
 
 use crate::auth::{Authenticated, parse_bearer_header, unauthorized_token, verify_token};
+use crate::cleanup;
 use crate::db::ServerDb;
+
+pub mod publish;
 use crate::db::accounts::account_usage;
 use crate::home::ServerHome;
 use crate::limits::{Permits, RateLimiter, display_ip, normalize_ip_bucket};
@@ -431,6 +434,8 @@ pub async fn authenticate_request(
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/server", get(get_server))
+        .route("/api/v1/packages", post(publish::publish))
+        .route("/api/v1/packages/{digest}", delete(publish::withdraw))
         .method_not_allowed_fallback(method_not_allowed)
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(
@@ -578,8 +583,10 @@ pub fn serve_until(
     ready: impl FnOnce(SocketAddr),
     shutdown: impl Future<Output = ()>,
 ) -> Result<()> {
-    // Open and validate the database before opening the listening port (SERVER section 4.7).
-    ServerDb::open(&home)?;
+    // Open and validate the database, then run start-up clean-up before opening the port (4.7).
+    let db = ServerDb::open(&home)?;
+    cleanup::run(&home, &db, &log_sink)?;
+    drop(db);
     if !settings.is_loopback() {
         log_sink(&format!(
             "{} WARN listening on {} with plain HTTP; place a TLS reverse proxy in front of buhin-server",

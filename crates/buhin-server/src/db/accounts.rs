@@ -9,6 +9,8 @@ use serde::Serialize;
 
 use crate::auth::{format_token, generate_secret};
 use crate::db::ServerDb;
+use crate::db::packages::{WithdrawActor, withdraw_package};
+use crate::home::ServerHome;
 
 /// An account row for CLI output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -153,6 +155,60 @@ pub fn list_accounts(db: &ServerDb) -> Result<Vec<AccountRow>> {
     Ok(rows)
 }
 
+/// Raw token row for constant-time authentication in `auth.rs`.
+#[derive(Debug, Clone)]
+pub struct TokenLookup {
+    /// Owner account id.
+    pub account_id: i64,
+    /// Owner account name.
+    pub account_name: String,
+    /// Hex SHA-256 of the token secret.
+    pub hash_hex: String,
+    /// Scope string (`read` or `publish`).
+    pub scope_str: String,
+    /// Revocation timestamp if revoked.
+    pub revoked_at: Option<String>,
+    /// Removal timestamp if owner account was removed.
+    pub removed_at: Option<String>,
+}
+
+/// Loads a token and its owner account by token id inside an existing transaction.
+pub fn lookup_token(tx: &Transaction<'_>, token_id: i64) -> Result<Option<TokenLookup>> {
+    let row = tx
+        .prepare_cached(
+            "SELECT t.account_id, a.name, t.secret_hash, t.scope, t.revoked_at, a.removed_at
+               FROM tokens t
+               JOIN accounts a ON a.id = t.account_id
+              WHERE t.id = ?1",
+        )?
+        .query_row([token_id], |row| {
+            Ok(TokenLookup {
+                account_id: row.get(0)?,
+                account_name: row.get(1)?,
+                hash_hex: row.get(2)?,
+                scope_str: row.get(3)?,
+                revoked_at: row.get(4)?,
+                removed_at: row.get(5)?,
+            })
+        })
+        .optional()?;
+    Ok(row)
+}
+
+/// Returns true iff the token exists, is not revoked, and its owner account is not removed.
+pub fn is_token_active(tx: &Transaction<'_>, token_id: i64) -> Result<bool> {
+    let active: Option<(Option<String>, Option<String>)> = tx
+        .prepare_cached(
+            "SELECT t.revoked_at, a.removed_at
+               FROM tokens t
+               JOIN accounts a ON a.id = t.account_id
+              WHERE t.id = ?1",
+        )?
+        .query_row([token_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    Ok(matches!(active, Some((None, None))))
+}
+
 /// Looks up an account by name inside an existing transaction.
 pub fn find_account_by_name(tx: &Transaction<'_>, name: &str) -> Result<Option<AccountRecord>> {
     let row = tx
@@ -259,6 +315,17 @@ fn map_token_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TokenRow> {
     })
 }
 
+/// Output of `account remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RemovedAccount {
+    /// Account name.
+    pub name: String,
+    /// When the account was marked removed.
+    pub removed_at: Timestamp,
+    /// Number of visible packages withdrawn during this call.
+    pub packages_withdrawn: usize,
+}
+
 /// Revokes a token by id. Repeating it returns the original revocation timestamp.
 pub fn revoke_token(db: &ServerDb, token_id: i64) -> Result<RevokedToken> {
     let tx = db.begin_write()?;
@@ -288,5 +355,50 @@ pub fn revoke_token(db: &ServerDb, token_id: i64) -> Result<RevokedToken> {
         token_id,
         account,
         revoked_at,
+    })
+}
+
+/// Removes an account: tx 1 marks `removed_at` and revokes all tokens, then each visible package
+/// is withdrawn as `operator` in its own transaction (SERVER section 4.6). Repeatable.
+pub fn remove_account(db: &ServerDb, home: &ServerHome, name: &str) -> Result<RemovedAccount> {
+    let tx = db.begin_write()?;
+    let Some(account) = find_account_by_name(&tx, name)? else {
+        return Err(Error::not_found("account", name));
+    };
+    let now = Timestamp::now();
+    let removed_at = match account.removed_at {
+        Some(existing) => existing,
+        None => {
+            tx.prepare_cached("UPDATE accounts SET removed_at = ?1 WHERE id = ?2")?
+                .execute(params![now, account.id])?;
+            now
+        }
+    };
+    tx.prepare_cached(
+        "UPDATE tokens SET revoked_at = COALESCE(revoked_at, ?1) WHERE account_id = ?2",
+    )?
+    .execute(params![now, account.id])?;
+
+    let digests: Vec<String> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT digest FROM packages
+              WHERE account_id = ?1 AND withdrawn_at IS NULL
+              ORDER BY seq",
+        )?;
+        stmt.query_map([account.id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    tx.commit()?;
+
+    let mut withdrawn_count = 0;
+    for digest in digests {
+        withdraw_package(db, home, &digest, WithdrawActor::Operator)?;
+        withdrawn_count += 1;
+    }
+
+    Ok(RemovedAccount {
+        name: account.name,
+        removed_at,
+        packages_withdrawn: withdrawn_count,
     })
 }

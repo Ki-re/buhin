@@ -8,6 +8,7 @@ use buhin_core::error::{Error, Result};
 use buhin_core::registry::Scope;
 use buhin_server::db::ServerDb;
 use buhin_server::db::accounts;
+use buhin_server::db::packages::{self, WithdrawActor};
 use buhin_server::home::ServerHome;
 use buhin_server::http;
 use buhin_server::settings::{ServeArgs, Settings};
@@ -38,6 +39,11 @@ enum Command {
         #[command(subcommand)]
         action: TokenAction,
     },
+    /// Inspect or withdraw published packages.
+    Package {
+        #[command(subcommand)]
+        action: PackageAction,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -49,6 +55,25 @@ enum AccountAction {
     },
     /// List all accounts and their storage usage.
     List,
+    /// Remove an account, revoking its tokens and withdrawing its visible packages.
+    Remove {
+        /// Account name.
+        name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PackageAction {
+    /// List published and withdrawn packages.
+    List {
+        /// Optional publisher account name filter.
+        account: Option<String>,
+    },
+    /// Withdraw a package as operator.
+    Remove {
+        /// Package SHA-256 digest.
+        digest: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -136,6 +161,9 @@ fn run(cli: Cli) -> Result<()> {
                     let total = items.len();
                     print_json(&ListOutput { items, total })
                 }
+                AccountAction::Remove { name } => {
+                    print_json(&accounts::remove_account(&db, &home, &name)?)
+                }
             }
         }
         Command::Token { action } => {
@@ -152,6 +180,22 @@ fn run(cli: Cli) -> Result<()> {
                 TokenAction::Revoke { token_id } => {
                     print_json(&accounts::revoke_token(&db, token_id)?)
                 }
+            }
+        }
+        Command::Package { action } => {
+            let db = ServerDb::open(&home)?;
+            match action {
+                PackageAction::List { account } => {
+                    let items = packages::list_packages(&db, account.as_deref())?;
+                    let total = items.len();
+                    print_json(&ListOutput { items, total })
+                }
+                PackageAction::Remove { digest } => print_json(&packages::withdraw_package(
+                    &db,
+                    &home,
+                    &digest,
+                    WithdrawActor::Operator,
+                )?),
             }
         }
     }
