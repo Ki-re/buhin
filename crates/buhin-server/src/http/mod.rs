@@ -18,7 +18,7 @@ use axum::http::header::{
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{get, post};
 use buhin_core::error::{Error, ErrorCode, Result, StoreReason, UnavailableReason};
 use buhin_core::package::VERSION as PACKAGE_VERSION;
 use buhin_core::registry::{AccountInfo, ServerInfo};
@@ -33,7 +33,9 @@ use crate::auth::{Authenticated, parse_bearer_header, unauthorized_token, verify
 use crate::cleanup;
 use crate::db::ServerDb;
 
+pub mod packages;
 pub mod publish;
+pub mod search;
 use crate::db::accounts::account_usage;
 use crate::home::ServerHome;
 use crate::limits::{Permits, RateLimiter, display_ip, normalize_ip_bucket};
@@ -435,7 +437,19 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/server", get(get_server))
         .route("/api/v1/packages", post(publish::publish))
-        .route("/api/v1/packages/{digest}", delete(publish::withdraw))
+        .route(
+            "/api/v1/packages/{digest}",
+            get(packages::package_summary).delete(publish::withdraw),
+        )
+        .route(
+            "/api/v1/packages/{digest}/file",
+            get(packages::package_file),
+        )
+        .route("/api/v1/search", post(search::search))
+        .route(
+            "/api/v1/publishers/{name}/packages",
+            get(packages::publisher_packages),
+        )
         .method_not_allowed_fallback(method_not_allowed)
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(

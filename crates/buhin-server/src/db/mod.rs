@@ -8,6 +8,7 @@ use crate::home::ServerHome;
 
 pub mod accounts;
 pub mod packages;
+pub mod search;
 
 /// `BUHS`, set by the first migration of the server schema.
 pub const APPLICATION_ID: i64 = 0x4255_4853;

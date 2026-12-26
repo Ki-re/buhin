@@ -28,6 +28,7 @@ tempfile = "3.27"
 thiserror = "2.0.24"
 time = { version = "0.3.55", features = ["formatting", "parsing"] }
 tokio = { version = "1.55", features = ["net", "rt", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", default-features = false, features = ["io"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 uuid = { version = "1.30", features = ["v7"] }
