@@ -968,43 +968,39 @@ fn upload_permit_exhaustion_and_disconnect_release() {
         args.max_uploads = 1;
     });
 
-    // Hold the single upload permit open with an incomplete request body.
+    // Hold the single upload permit open; hyper sends `100 Continue` only when `receive_upload`
+    // first polls the body, which happens strictly after the permit is acquired.
     let mut stalled = TcpStream::connect(server.addr).unwrap();
     write!(
         stalled,
         "POST /api/v1/packages HTTP/1.1\r\nHost: {}\r\nAuthorization: {alice_auth}\r\n\
-         Content-Type: {PKG_CT}\r\nContent-Length: 1000\r\n\r\nhello",
+         Content-Type: {PKG_CT}\r\nExpect: 100-continue\r\nContent-Length: 1000\r\n\r\n",
         server.addr
     )
     .unwrap();
     stalled.flush().unwrap();
+    let mut cont = [0u8; 25];
+    stalled.read_exact(&mut cont).unwrap();
+    assert_eq!(&cont, b"HTTP/1.1 100 Continue\r\n\r\n");
 
-    // Poll briefly until the stalled upload acquires the permit, then verify 503 busy.
+    // Permit is guaranteed held now: a competing upload gets 503 busy immediately.
     let (pkg, _) = build_package_bytes("After", vec![make_part(500, "after")]);
-    let mut got_503 = false;
-    for _ in 0..20 {
-        let resp = send_http(
-            server.addr,
-            "POST",
-            "/api/v1/packages",
-            &[("Authorization", &alice_auth), ("Content-Type", PKG_CT)],
-            &pkg,
-        );
-        if resp.status == 503 {
-            assert_eq!(resp.json()["code"], "unavailable");
-            assert_eq!(resp.json()["details"]["reason"], "busy");
-            assert_eq!(resp.header("retry-after"), Some("5"));
-            got_503 = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    assert!(got_503, "expected 503 when upload permit is held");
+    let resp = send_http(
+        server.addr,
+        "POST",
+        "/api/v1/packages",
+        &[("Authorization", &alice_auth), ("Content-Type", PKG_CT)],
+        &pkg,
+    );
+    assert_eq!(resp.status, 503);
+    assert_eq!(resp.json()["code"], "unavailable");
+    assert_eq!(resp.json()["details"]["reason"], "busy");
+    assert_eq!(resp.header("retry-after"), Some("5"));
 
     // Disconnect the stalled client; permit must be returned so the next upload succeeds.
     drop(stalled);
     let mut succeeded = false;
-    for _ in 0..40 {
+    for _ in 0..80 {
         let resp = send_http(
             server.addr,
             "POST",
