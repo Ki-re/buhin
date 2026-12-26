@@ -531,6 +531,36 @@ fn publish_rejects_stock_oversized_summary_corrupt_blob_and_limits() {
     assert_eq!(resp.status, 413);
     assert_eq!(resp.json()["details"]["limit"], "max_package_bytes");
 
+    // 5b. Streaming chunked upload exceeding max_package_bytes mid-stream -> 413 without storing full body.
+    {
+        let mut stream = TcpStream::connect(server.addr).unwrap();
+        write!(
+            stream,
+            "POST /api/v1/packages HTTP/1.1\r\nHost: {}\r\nAuthorization: {alice_auth}\r\n\
+             Content-Type: {PKG_CT}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            server.addr
+        )
+        .unwrap();
+        let chunk = vec![b'A'; 128 * 1024];
+        let header = format!("{:x}\r\n", chunk.len());
+        // 9 * 128 KiB = 1152 KiB > 1 MiB.
+        for _ in 0..9 {
+            if stream.write_all(header.as_bytes()).is_err()
+                || stream.write_all(&chunk).is_err()
+                || stream.write_all(b"\r\n").is_err()
+            {
+                break;
+            }
+        }
+        let _ = stream.write_all(b"0\r\n\r\n");
+        let _ = stream.flush();
+        let mut buf = Vec::new();
+        let _ = stream.read_to_end(&mut buf);
+        let text = String::from_utf8_lossy(&buf);
+        assert!(text.starts_with("HTTP/1.1 413"), "{text}");
+        assert!(text.contains("\"max_package_bytes\""), "{text}");
+    }
+
     // 6. Small compressed file whose manifest unpacks past max_manifest_mib (1 MiB) -> 413 max_manifest_bytes.
     // 2 parts * ~600 KiB of repetitive text in extra/notes compresses to a few KiB.
     let mut big_p1 = make_part(30, "big1");

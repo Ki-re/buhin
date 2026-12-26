@@ -155,6 +155,60 @@ pub fn list_accounts(db: &ServerDb) -> Result<Vec<AccountRow>> {
     Ok(rows)
 }
 
+/// Raw token row for constant-time authentication in `auth.rs`.
+#[derive(Debug, Clone)]
+pub struct TokenLookup {
+    /// Owner account id.
+    pub account_id: i64,
+    /// Owner account name.
+    pub account_name: String,
+    /// Hex SHA-256 of the token secret.
+    pub hash_hex: String,
+    /// Scope string (`read` or `publish`).
+    pub scope_str: String,
+    /// Revocation timestamp if revoked.
+    pub revoked_at: Option<String>,
+    /// Removal timestamp if owner account was removed.
+    pub removed_at: Option<String>,
+}
+
+/// Loads a token and its owner account by token id inside an existing transaction.
+pub fn lookup_token(tx: &Transaction<'_>, token_id: i64) -> Result<Option<TokenLookup>> {
+    let row = tx
+        .prepare_cached(
+            "SELECT t.account_id, a.name, t.secret_hash, t.scope, t.revoked_at, a.removed_at
+               FROM tokens t
+               JOIN accounts a ON a.id = t.account_id
+              WHERE t.id = ?1",
+        )?
+        .query_row([token_id], |row| {
+            Ok(TokenLookup {
+                account_id: row.get(0)?,
+                account_name: row.get(1)?,
+                hash_hex: row.get(2)?,
+                scope_str: row.get(3)?,
+                revoked_at: row.get(4)?,
+                removed_at: row.get(5)?,
+            })
+        })
+        .optional()?;
+    Ok(row)
+}
+
+/// Returns true iff the token exists, is not revoked, and its owner account is not removed.
+pub fn is_token_active(tx: &Transaction<'_>, token_id: i64) -> Result<bool> {
+    let active: Option<(Option<String>, Option<String>)> = tx
+        .prepare_cached(
+            "SELECT t.revoked_at, a.removed_at
+               FROM tokens t
+               JOIN accounts a ON a.id = t.account_id
+              WHERE t.id = ?1",
+        )?
+        .query_row([token_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    Ok(matches!(active, Some((None, None))))
+}
+
 /// Looks up an account by name inside an existing transaction.
 pub fn find_account_by_name(tx: &Transaction<'_>, name: &str) -> Result<Option<AccountRecord>> {
     let row = tx

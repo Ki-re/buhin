@@ -1,5 +1,6 @@
 //! Package rows: insert, load by digest, page of parts, list (SERVER sections 4.3, 5.6, 5.10).
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 
@@ -199,6 +200,15 @@ pub fn insert_package(
         insert_fts.execute(params![part_seq, part.fts_body])?;
     }
     Ok(package_seq)
+}
+
+/// Returns the digests of all currently visible packages.
+pub fn visible_digests(tx: &Transaction<'_>) -> Result<HashSet<String>> {
+    let mut stmt = tx.prepare_cached("SELECT digest FROM packages WHERE withdrawn_at IS NULL")?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<HashSet<_>>>()?;
+    Ok(rows)
 }
 
 /// Loads a package row by digest, visible or withdrawn.

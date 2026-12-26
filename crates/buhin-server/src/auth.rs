@@ -2,10 +2,10 @@
 
 use buhin_core::error::{Error, Result, UnauthorizedReason};
 use buhin_core::registry::Scope;
-use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 
 use crate::db::ServerDb;
+use crate::db::accounts::lookup_token;
 
 const TOKEN_PREFIX: &str = "buhin_";
 const SECRET_BYTES: usize = 32;
@@ -56,15 +56,6 @@ pub fn parse_token(raw: &str) -> Option<(i64, [u8; 32])> {
     Some((id, hash_secret(secret)))
 }
 
-struct TokenLookup {
-    account_id: i64,
-    account_name: String,
-    hash_hex: String,
-    scope_str: String,
-    revoked_at: Option<String>,
-    removed_at: Option<String>,
-}
-
 /// Verifies a raw token string against the database using constant-time comparison.
 ///
 /// Never reveals whether the id was unknown, the secret differed, or the token was revoked.
@@ -75,24 +66,7 @@ pub fn verify_token(db: &ServerDb, raw: &str) -> Result<Authenticated> {
         return Err(unauthorized_token());
     };
     let tx = db.begin_read()?;
-    let row = tx
-        .prepare_cached(
-            "SELECT t.account_id, a.name, t.secret_hash, t.scope, t.revoked_at, a.removed_at
-               FROM tokens t
-               JOIN accounts a ON a.id = t.account_id
-              WHERE t.id = ?1",
-        )?
-        .query_row([token_id], |row| {
-            Ok(TokenLookup {
-                account_id: row.get(0)?,
-                account_name: row.get(1)?,
-                hash_hex: row.get(2)?,
-                scope_str: row.get(3)?,
-                revoked_at: row.get(4)?,
-                removed_at: row.get(5)?,
-            })
-        })
-        .optional()?;
+    let row = lookup_token(&tx, token_id)?;
 
     let (stored_hash, details) = match row {
         Some(found) => {

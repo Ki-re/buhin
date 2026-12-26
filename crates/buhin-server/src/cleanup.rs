@@ -10,6 +10,7 @@ use buhin_core::time::Timestamp;
 use uuid::Uuid;
 
 use crate::db::ServerDb;
+use crate::db::packages::visible_digests;
 use crate::home::ServerHome;
 use crate::http::LogSink;
 
@@ -45,7 +46,7 @@ pub fn sweep_stale_tmp(tmp_dir: &Path, max_age: Duration) {
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if Uuid::parse_str(name_str).is_err() {
+        if !Uuid::try_parse(name_str).is_ok_and(|id| id.to_string() == name_str) {
             continue;
         }
         let Ok(file_meta) = entry.metadata() else {
@@ -67,14 +68,8 @@ pub fn sweep_stale_tmp(tmp_dir: &Path, max_age: Duration) {
 /// row, then logs any visible package whose file is missing (without withdrawing it).
 fn sweep_orphan_packages(home: &ServerHome, db: &ServerDb, log: &LogSink) -> Result<()> {
     let tx = db.begin_write()?;
-    let visible: HashSet<String> = {
-        let mut stmt =
-            tx.prepare_cached("SELECT digest FROM packages WHERE withdrawn_at IS NULL")?;
-        stmt.query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<HashSet<_>>>()?
-    };
-
-    remove_unlisted_files(&home.packages(), &visible)?;
+    let visible = visible_digests(&tx)?;
+    remove_unlisted_files(home, &home.packages(), &visible)?;
     tx.commit()?;
 
     for digest in &visible {
@@ -90,7 +85,7 @@ fn sweep_orphan_packages(home: &ServerHome, db: &ServerDb, log: &LogSink) -> Res
     Ok(())
 }
 
-fn remove_unlisted_files(dir: &Path, visible: &HashSet<String>) -> Result<()> {
+fn remove_unlisted_files(home: &ServerHome, dir: &Path, visible: &HashSet<String>) -> Result<()> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -110,13 +105,19 @@ fn remove_unlisted_files(dir: &Path, visible: &HashSet<String>) -> Result<()> {
             .file_type()
             .map_err(|error| Error::io(format!("cannot inspect `{}`: {error}", path.display())))?;
         if ft.is_dir() {
-            remove_unlisted_files(&path, visible)?;
+            remove_unlisted_files(home, &path, visible)?;
         } else {
             let keep = path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .and_then(|n| n.strip_suffix(".buhin"))
-                .is_some_and(|digest| visible.contains(digest));
+                .is_some_and(|digest| {
+                    visible.contains(digest)
+                        && home
+                            .package(digest)
+                            .ok()
+                            .is_some_and(|expected| expected == path)
+                });
             if !keep {
                 let _ = fs::remove_file(&path);
             }

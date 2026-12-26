@@ -18,14 +18,13 @@ use buhin_core::registry::Published;
 use buhin_core::retry_transient;
 use buhin_core::time::Timestamp;
 use buhin_core::validate;
-use rusqlite::OptionalExtension;
 use tokio::io::AsyncWriteExt;
 use tokio::time::{Instant, timeout};
 use uuid::Uuid;
 
 use crate::auth::{Authenticated, require_publish, unauthorized_token};
 use crate::db::ServerDb;
-use crate::db::accounts::account_usage;
+use crate::db::accounts::{account_usage, is_token_active};
 use crate::db::packages::{
     IndexedPart, NewPackage, WithdrawActor, insert_package, load_package_by_digest,
     withdraw_package,
@@ -344,18 +343,8 @@ fn validate_and_commit(
     let tx = db.begin_write()?;
 
     // 6.1 Re-check token is not revoked and account is not removed under the write lock.
-    let active: Option<(Option<String>, Option<String>)> = tx
-        .prepare_cached(
-            "SELECT t.revoked_at, a.removed_at
-               FROM tokens t
-               JOIN accounts a ON a.id = t.account_id
-              WHERE t.id = ?1",
-        )?
-        .query_row([auth.token_id], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional()?;
-    match active {
-        Some((None, None)) => {}
-        _ => return Err(unauthorized_token()),
+    if !is_token_active(&tx, auth.token_id)? {
+        return Err(unauthorized_token());
     }
 
     // 6.2 Look up digest.
