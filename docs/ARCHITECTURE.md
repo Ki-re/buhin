@@ -12,10 +12,10 @@ crates/
   buhin-core/   domain, store, operation registry, .buhin format, BOM costing
   buhin-cli/    the `buhin` binary: generic CLI, `batch`, `mcp`, `serve`
   buhin-web/    optional web view and HTTP API (cargo feature `web` of the CLI, on by default)
-  buhin-server/ registry / marketplace server (v0.3, not started)
+  buhin-server/ self-hosted registry / marketplace server (v0.3, see docs/SERVER.md)
 ```
 
-Dependency direction: `cli → web → core`, `cli → core`. `core` depends on no
+Dependency direction: `cli → web → core`, `cli → core`, `server → core`. `core` depends on no
 other workspace crate and has no async runtime, no HTTP, no terminal code.
 
 **One operation registry, every transport.** Each capability is an *operation*
@@ -427,6 +427,10 @@ the `testkit` feature; dev: `tempfile`, `proptest`.
 `serde_json`, `http-body-util` (`channel`); dev: `scraper`
 (`default-features = false`, `errors`), `cssparser`, `sha2`, `tower` (`util`),
 `tokio` (`test-util`).
+`buhin-server`: `buhin-core`, `axum`, `tokio`, `tokio-util` (`io`), `rusqlite`
+(`bundled`, `hooks`), `serde`, `serde_json`, `clap` (`env`), `getrandom`,
+`sha2`, `uuid`; dev: `tempfile`; for SERVER.md section 11 also `buhin-web` and
+`maud`.
 Anything else is a primitive request.
 
 ## 5. Operations

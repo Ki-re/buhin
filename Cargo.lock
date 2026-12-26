@@ -159,6 +159,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "buhin-server"
+version = "0.2.0"
+dependencies = [
+ "axum",
+ "buhin-core",
+ "clap",
+ "getrandom",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "buhin-web"
 version = "0.2.0"
 dependencies = [
