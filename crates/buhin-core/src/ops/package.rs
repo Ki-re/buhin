@@ -462,7 +462,7 @@ impl Op for PackageInspect {
 
     fn run(tx: &Tx<'_>, input: &Self::Input, package: Self::Prepared) -> Result<Self::Output> {
         let opened = package.ok_or_else(not_opened)?;
-        let planned = import::plan(tx, &opened, input)?;
+        let planned = import::plan(tx, &opened, import::ImportOptions::from(input))?;
         let package = opened.package;
         let mut warnings = package.warnings;
         warnings.extend(privacy_warnings(&package.manifest));
@@ -585,17 +585,20 @@ impl Op for PackageImport {
     const PATHS: Paths = Paths::Reads;
     type Input = PackageImportInput;
     type Output = PackageImportOutput;
-    type Prepared = Option<import::Opened>;
+    type Prepared = Option<import::PreparedImport>;
 
     fn prepare(env: &Env, input: &Self::Input) -> Result<Self::Prepared> {
         // Everything is checked before the first blob is stored.
-        let mut opened = import::open(env, &input.path)?;
-        import::store_blobs(env, &mut opened.package)?;
-        Ok(Some(opened))
+        let opened = import::open(env, &input.path)?;
+        opened.into_prepared(env).map(Some)
     }
 
     fn run(tx: &Tx<'_>, input: &Self::Input, package: Self::Prepared) -> Result<Self::Output> {
-        import::import(tx, &package.ok_or_else(not_opened)?, input)
+        import::import(
+            tx,
+            &package.ok_or_else(not_opened)?,
+            import::ImportOptions::from(input),
+        )
     }
 }
 

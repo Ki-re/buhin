@@ -58,6 +58,8 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
             Operation::of::<registry::RegistryList>(),
             Operation::of::<registry::RegistrySet>(),
             Operation::of::<registry::RegistryRemove>(),
+            Operation::of::<registry::RegistrySearch>(),
+            Operation::of::<registry::RegistryPull>(),
         ]);
     }
     Registry::new(operations)

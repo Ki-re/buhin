@@ -78,7 +78,6 @@ pub(crate) struct RegistryClient {
 
 impl RegistryClient {
     /// Creates a client for `registry` with the standard SERVER section 6.7 timeouts.
-    #[allow(dead_code)]
     pub(crate) fn new(registry: ResolvedRegistry) -> Self {
         Self {
             registry,
@@ -93,7 +92,6 @@ impl RegistryClient {
     }
 
     /// `POST /api/v1/search` — validates response fields strictly before returning.
-    #[allow(dead_code)]
     pub(crate) fn search(&self, req: &SearchRequest) -> Result<SearchResults> {
         let agent = self.build_agent(self.timeouts.json_total, None, None);
         let url = format!("{}/api/v1/search", self.registry.base_url);
@@ -134,7 +132,6 @@ impl RegistryClient {
     }
 
     /// `GET /api/v1/packages/{digest}/file` — streams directly to `dest` up to 1 GiB.
-    #[allow(dead_code)]
     pub(crate) fn download_package(&self, digest: &str, dest: &mut File) -> Result<u64> {
         let agent = self.build_agent(
             self.timeouts.transfer_total,
@@ -631,7 +628,8 @@ fn is_timeout_io(error: &io::Error) -> bool {
         .is_some_and(|e| matches!(e, ureq::Error::Timeout(_)))
 }
 
-/// Returns true if a dotted path like `params.resistance.min` addresses a value present in `sent`.
+/// Returns true if a dotted/bracketed path like `params.resistance.min` or `tags[0]` addresses a
+/// value present in `sent`.
 fn field_exists_in_json(sent: &Value, field: &str) -> bool {
     if field.is_empty() {
         return false;
@@ -640,6 +638,39 @@ fn field_exists_in_json(sent: &Value, field: &str) -> bool {
     for segment in field.split('.') {
         if segment.is_empty() {
             return false;
+        }
+        if let Some(bracket) = segment.find('[') {
+            let key = &segment[..bracket];
+            if !key.is_empty() {
+                let Value::Object(map) = current else {
+                    return false;
+                };
+                let Some(next) = map.get(key) else {
+                    return false;
+                };
+                current = next;
+            }
+            let mut rest = &segment[bracket..];
+            while !rest.is_empty() {
+                let Some(after_open) = rest.strip_prefix('[') else {
+                    return false;
+                };
+                let Some(close) = after_open.find(']') else {
+                    return false;
+                };
+                let Ok(idx) = after_open[..close].parse::<usize>() else {
+                    return false;
+                };
+                let Value::Array(items) = current else {
+                    return false;
+                };
+                let Some(next) = items.get(idx) else {
+                    return false;
+                };
+                current = next;
+                rest = &after_open[close + 1..];
+            }
+            continue;
         }
         match current {
             Value::Object(map) => {
@@ -695,7 +726,7 @@ fn validate_published(
         return Err(Error::internal("digest mismatch"));
     }
     validate_publisher(&published.publisher)?;
-    if published.part_count != expected_parts as u64 {
+    if published.part_count < 1 || published.part_count != expected_parts as u64 {
         return Err(Error::internal("part_count mismatch"));
     }
     if published.size < 1 {
@@ -746,7 +777,7 @@ fn validate_part_summary(part: &PartSummary) -> Result<()> {
         return Err(Error::internal("too many best_prices"));
     }
     for price in &part.best_prices {
-        validate::line("supplier", &price.supplier)?;
+        validate::name("supplier", &price.supplier)?;
     }
     validate::attachment_count("attachments", part.attachments.len())?;
     for att in &part.attachments {
@@ -813,15 +844,31 @@ mod tests {
     fn read_http_head(stream: &mut std::net::TcpStream) -> String {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut head = String::new();
+        let mut content_length: usize = 0;
+        let mut has_expect_100 = false;
         loop {
             let mut line = String::new();
             if reader.read_line(&mut line).unwrap_or(0) == 0 {
                 break;
             }
+            if let Some((name, val)) = line.split_once(':') {
+                if name.trim().eq_ignore_ascii_case("content-length") {
+                    content_length = val.trim().parse().unwrap_or(0);
+                } else if name.trim().eq_ignore_ascii_case("expect")
+                    && val.trim().eq_ignore_ascii_case("100-continue")
+                {
+                    has_expect_100 = true;
+                }
+            }
             head.push_str(&line);
             if line == "\r\n" || line == "\n" {
                 break;
             }
+        }
+        // Drain small non-100-continue request bodies so closing the socket never sends TCP RST.
+        if !has_expect_100 && content_length > 0 && content_length <= 64 * 1024 {
+            let mut body = vec![0u8; content_length];
+            let _ = reader.read_exact(&mut body);
         }
         head
     }

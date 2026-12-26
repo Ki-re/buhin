@@ -368,7 +368,6 @@ pub(crate) fn effective_default_name(
 }
 
 /// Resolves which registry an operation should contact (SERVER section 6.1).
-#[allow(dead_code)]
 pub(crate) fn resolve_registry(home: &Home, requested: Option<&str>) -> Result<ResolvedRegistry> {
     let env = env_registry()?;
     let file = load_file(home)?;
