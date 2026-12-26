@@ -5,6 +5,7 @@
 pub(crate) mod blob;
 mod end;
 mod json;
+pub(crate) mod listing;
 mod manifest;
 mod reader;
 mod writer;
@@ -12,6 +13,7 @@ mod writer;
 #[cfg(test)]
 mod tests;
 
+pub use listing::{Listing, listing};
 pub use manifest::{
     Extra, FORMAT, Manifest, ManifestAttachment, ManifestOffer, ManifestPart, ManifestPrice,
     ManifestStock, PackageInfo, VERSION, privacy_warnings,

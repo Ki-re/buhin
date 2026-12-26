@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -17,6 +17,7 @@ http-body-util = { version = "0.1.5", default-features = false, features = ["cha
 maud = "0.28"
 proptest = "1.12"
 rusqlite = { version = "0.44", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 schemars = "1.2"
 scraper = { version = "0.29", default-features = false, features = ["errors"] }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -27,7 +28,9 @@ tempfile = "3.27"
 thiserror = "2.0.24"
 time = { version = "0.3.55", features = ["formatting", "parsing"] }
 tokio = { version = "1.55", features = ["net", "rt", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", default-features = false, features = ["io"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 uuid = { version = "1.30", features = ["v7"] }
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 

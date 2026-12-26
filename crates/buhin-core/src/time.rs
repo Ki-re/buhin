@@ -14,6 +14,9 @@ use crate::text::string_serde;
 pub struct Timestamp(OffsetDateTime);
 
 impl Timestamp {
+    /// 1970-01-01T00:00:00.000Z, used where a pure conversion does not read the clock.
+    pub(crate) const UNIX_EPOCH: Self = Self(OffsetDateTime::UNIX_EPOCH);
+
     /// The clock, for the store and tests only: an operation takes the time from its transaction.
     pub fn now() -> Self {
         Self(OffsetDateTime::now_utc().truncate_to_millisecond())

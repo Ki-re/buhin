@@ -9,12 +9,14 @@ publish.workspace = true
 [features]
 # Temporary stores and the consistency assertion, for tests of this and other crates.
 testkit = ["dep:tempfile"]
-# The client of a registry: its HTTP client and operations. No code uses it yet; the types that
-# client and server share are always compiled.
-registry = []
+# The client of a registry: its HTTP client, configuration, and operations.
+# The shared wire types in `registry` are always compiled; the client is enabled by `buhin-cli`
+# and kept off in `buhin-server`.
+registry = ["dep:ureq", "dep:rustls"]
 
 [dependencies]
 rusqlite.workspace = true
+rustls = { workspace = true, optional = true }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,6 +25,7 @@ sha2.workspace = true
 tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 time.workspace = true
+ureq = { workspace = true, optional = true }
 uuid.workspace = true
 zip.workspace = true
 

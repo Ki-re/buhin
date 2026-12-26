@@ -12,10 +12,10 @@ crates/
   buhin-core/   domain, store, operation registry, .buhin format, BOM costing
   buhin-cli/    the `buhin` binary: generic CLI, `batch`, `mcp`, `serve`
   buhin-web/    optional web view and HTTP API (cargo feature `web` of the CLI, on by default)
-  buhin-server/ registry / marketplace server (v0.3, not started)
+  buhin-server/ self-hosted registry / marketplace server (v0.3, see docs/SERVER.md)
 ```
 
-Dependency direction: `cli → web → core`, `cli → core`. `core` depends on no
+Dependency direction: `cli → web → core`, `cli → core`, `server → core`. `core` depends on no
 other workspace crate and has no async runtime, no HTTP, no terminal code.
 
 **One operation registry, every transport.** Each capability is an *operation*
@@ -325,8 +325,10 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Model | `model.rs` | The shared shapes (below), `serde` + `JsonSchema`, used with the same field names by every operation and by the package manifest |
 | `Patch<T>`, `non_null` | `patch.rs` | `Patch<T>`: three-state field for updates (absent = keep, `null` = clear, value = set) with its JSON Schema. `non_null`: deserializer for an optional update field that cannot be cleared (absent = keep, value = set, `null` = error) |
 | `Home` | `home.rs` | Resolves `BUHIN_HOME` to an absolute directory; knows every path in the store |
-| Store | `store/mod.rs` | Open protocol, migrations, read and write transactions (section 2) |
+| `Database`, `Schema` | `database.rs` | Shared SQLite open protocol, migrations, busy retries, version check, `begin(behavior)` and `connection_mut()` (section 2) |
+| Store | `store/mod.rs` | Creates the store directories and delegates to `database.rs` (section 2) |
 | Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2). `retry_transient(access)`, public: repeats a file access that Windows denies for a moment |
+| Package format & listing | `package/` | `.buhin` reader (`Package::open`, `Package::open_with`, `ReadLimits`), writer (`write_package`), `privacy_warnings`, and `package::listing(part, pointer) → Listing { summary, params, text, warning }` sharing parameter resolution, summary calculation and search text with `package_import` |
 | Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock`, and a balance that cannot be represented to `invalid_input` for `quantity`. `net_use(tx, project, part)` — what a project has used of a part minus what it returned. `project_allocations(tx, project)` — the parts of which a project holds stock. `check_offer(tx, offer, part)` — the offer exists and belongs to the part |
 | Project lookup | `store/projects.rs` | `resolve_project(tx, id or slug)` — every operation that accepts a project uses it |
 | Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). `hits_sql(query) → Option<(sql, parameters)>`, public: the term queries of free text over a table named `parts_fts`, giving `(seq, score)`; `None` for a query without terms, which filters nothing. Terms are split at white space or NUL. It has one subquery per term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. Terms that differ only in letter case are one term; in a term under three characters this holds for ASCII letters only, which is what `LIKE` folds. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq`. Without a term the order is `name_key`, then `seq` |
@@ -335,7 +337,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Idempotency | `store/idempotency.rs` | Applied by the registry to every mutating operation; operations never implement it themselves |
 | `Op`, `Tx`, `Env`, `Registry` | `op.rs` | Section 5 |
 | `Buhin` | `buhin.rs` | The public facade: `open`, `registry`, `call`, `run`. `Send`, not `Sync`: one handle per thread |
-| Registry wire types | `registry/mod.rs` | What the client and the server of a registry send each other (SERVER section 5), the notice about texts of strangers, and the checks of a search request and of a page `limit` that both sides make. Always compiled. The cargo feature `registry` is declared for the client and has no code yet |
+| Registry | `registry/` | Wire types of SERVER section 5, the stranger-text notice, and search/limit checks (always compiled). Behind the optional `registry` cargo feature (enabled by `buhin-cli`, off in `buhin-server`): `registries.json` configuration, secret token handling, and blocking HTTP transport (`ureq` 3 + `rustls` with `ring` and `platform-verifier`) |
 | `testkit` | `testkit.rs` (feature `testkit`) | `TestHome`, `assert_store_consistent` (every violation `store_check` reports; orphan blobs are not violations) |
 
 Row writers that more than one group needs live in `store/` beside the loaders
@@ -418,13 +420,19 @@ quantity limit, because one movement records it.
 
 `buhin-core`: `rusqlite` (`bundled`), `serde`, `serde_json` (`float_roundtrip`),
 `serde_path_to_error`, `schemars`, `thiserror`, `uuid` (`v7`), `sha2`, `time`, `zip`
-(`default-features = false`, `deflate`), and `tempfile` as an optional dependency of
-the `testkit` feature; dev: `tempfile`, `proptest`.
+(`default-features = false`, `deflate`), optional `ureq` (`default-features = false`,
+`rustls-no-provider`, `platform-verifier`) and `rustls` (`default-features = false`,
+`ring`, `std`, `tls12`) behind the `registry` feature, and `tempfile` as an optional
+dependency of the `testkit` feature; dev: `tempfile`, `proptest`.
 `buhin-cli`: `clap`, `serde`, `serde_json`.
 `buhin-web`: `axum` (`default-features = false`), `tokio`, `maud`, `getrandom`,
 `serde_json`, `http-body-util` (`channel`); dev: `scraper`
 (`default-features = false`, `errors`), `cssparser`, `sha2`, `tower` (`util`),
 `tokio` (`test-util`).
+`buhin-server`: `buhin-core`, `axum`, `tokio`, `tokio-util` (`io`), `rusqlite`
+(`bundled`, `hooks`), `serde`, `serde_json`, `clap` (`env`), `getrandom`,
+`sha2`, `uuid`; dev: `tempfile`; for SERVER.md section 11 also `buhin-web` and
+`maud`.
 Anything else is a primitive request.
 
 ## 5. Operations
