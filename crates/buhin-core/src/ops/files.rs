@@ -201,49 +201,70 @@ fn is_regular_target(metadata: &Metadata, target: &Path) -> bool {
             })
 }
 
-/// Refuses a target that exists and is not a regular file, before creating a temporary file.
-fn refuse_non_file(caller: &Caller, target: &Path) -> Result<()> {
-    if is_windows_device(target) {
-        return Err(not_a_file(caller, target));
-    }
-    match retry_transient(|| fs::symlink_metadata(target)) {
-        Ok(metadata) if metadata.is_symlink() => match retry_transient(|| fs::metadata(target)) {
-            Ok(pointed) if !is_regular_target(&pointed, target) => Err(not_a_file(caller, target)),
-            Ok(_) | Err(_) => Ok(()),
-        },
-        Ok(metadata) if !is_regular_target(&metadata, target) => Err(not_a_file(caller, target)),
-        Ok(_) | Err(_) => Ok(()),
-    }
+/// What exists at a destination path before a write replaces or claims it.
+enum TargetKind {
+    Missing,
+    Regular(Metadata),
+    Symlink,
 }
 
-/// Refuses a target that exists, unless it is a file to overwrite.
-fn check_existing(caller: &Caller, target: &Path, overwrite: bool) -> Result<()> {
+/// Inspects `target`, refusing devices and non-file targets.
+///
+/// When `defer_errors` is true, non-`NotFound` lookup errors are treated as `Missing` so that
+/// `shows_in_store` runs before reporting them.
+fn inspect_target(caller: &Caller, target: &Path, defer_errors: bool) -> Result<TargetKind> {
     if is_windows_device(target) {
         return Err(not_a_file(caller, target));
     }
     let metadata = match retry_transient(|| fs::symlink_metadata(target)) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound || defer_errors => {
+            return Ok(TargetKind::Missing);
+        }
         // A name that cannot be looked up, such as one that is too long, cannot be created either.
         Err(error) => return Err(failed("write", target, &error).with_hint(CHECK_DEST)),
     };
-    // A link counts as a file and is replaced itself, unless its target exists and is not a file.
-    let is_target_file = if metadata.is_symlink() {
+    if metadata.is_symlink() {
+        // A link counts as a file and is replaced itself, unless its target exists and is not a file.
         match retry_transient(|| fs::metadata(target)) {
-            Ok(pointed) => is_regular_target(&pointed, target),
-            Err(error) if error.kind() == ErrorKind::NotFound => true,
-            Err(error) => return Err(failed("write", target, &error).with_hint(CHECK_DEST)),
+            Ok(pointed) if !is_regular_target(&pointed, target) => Err(not_a_file(caller, target)),
+            Ok(_) => Ok(TargetKind::Symlink),
+            Err(error) if error.kind() == ErrorKind::NotFound || defer_errors => {
+                Ok(TargetKind::Symlink)
+            }
+            Err(error) => Err(failed("write", target, &error).with_hint(CHECK_DEST)),
         }
+    } else if is_regular_target(&metadata, target) {
+        Ok(TargetKind::Regular(metadata))
     } else {
-        is_regular_target(&metadata, target)
-    };
-    if !is_target_file {
-        return Err(not_a_file(caller, target));
+        Err(not_a_file(caller, target))
     }
-    if overwrite {
-        Ok(())
-    } else {
-        Err(file_exists(caller, target))
+}
+
+/// Refuses a target that exists and is not a regular file, before creating a temporary file.
+fn refuse_non_file(caller: &Caller, target: &Path) -> Result<()> {
+    inspect_target(caller, target, true).map(drop)
+}
+
+/// Refuses a target that exists, unless it is a writable file to overwrite.
+fn check_existing(caller: &Caller, target: &Path, overwrite: bool) -> Result<()> {
+    let target_kind = inspect_target(caller, target, false)?;
+    match target_kind {
+        TargetKind::Missing => Ok(()),
+        TargetKind::Regular(metadata)
+            if overwrite && cfg!(windows) && metadata.permissions().readonly() =>
+        {
+            Err(
+                Error::io(format!("the file `{}` is read-only", target.display())).with_hint(
+                    format!(
+                        "Remove the read-only attribute or choose another `{}`.",
+                        caller.name
+                    ),
+                ),
+            )
+        }
+        TargetKind::Regular(_) | TargetKind::Symlink if overwrite => Ok(()),
+        TargetKind::Regular(_) | TargetKind::Symlink => Err(file_exists(caller, target)),
     }
 }
 
@@ -424,7 +445,9 @@ fn absolute<'a>(home: &Home, field: &str, path: &'a Path) -> Result<&'a Path> {
             if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
     );
     // The user may keep the store on a share, and the web view its temporary files in the store.
-    if is_elsewhere && path.parent() != Some(&home.tmp()) {
+    let is_in_share_tmp = path.parent() == Some(&home.tmp())
+        && matches!(path.components().next_back(), Some(Component::Normal(_)));
+    if is_elsewhere && !is_in_share_tmp {
         return Err(Error::invalid_input(
             field,
             format!("`{field}` must be on a local disk; a share or a device is not opened"),
@@ -978,12 +1001,47 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_read_only_target_is_refused_before_writing() {
+        let (_dir, home, folder) = setup();
+        let target = folder.join("locked.step");
+        fs::write(&target, "old").unwrap();
+        let mut permissions = fs::metadata(&target).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&target, permissions).unwrap();
+
+        let error = write_dest(&home, target.to_str().unwrap(), "", true, |_| {
+            panic!("write must not run for a read-only target")
+        })
+        .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Io);
+        assert!(error.message().contains("read-only"), "{error}");
+        assert!(error.hint().unwrap().contains("`dest`"), "{error}");
+
+        let error = write_out(&home, &target, true, |_| {
+            panic!("write must not run for a read-only target")
+        })
+        .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Io);
+        assert!(error.hint().unwrap().contains("`--out`"), "{error}");
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+
+        // Clear read-only so tempdir cleanup succeeds cleanly.
+        let mut permissions = fs::metadata(&target).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&target, permissions).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn the_temporary_files_of_a_home_on_a_share_are_accepted() {
         let home = Home::resolve(Some(PathBuf::from(r"\\host.invalid\share\home"))).unwrap();
         assert!(absolute(&home, "path", &home.tmp().join("upload-1")).is_ok());
         for path in [
             home.root().join("x"),
             home.tmp().join("a").join("x"),
+            home.tmp().join(".."),
+            home.tmp().join("."),
             PathBuf::from(r"\\host.invalid\share\x"),
         ] {
             assert!(absolute(&home, "path", &path).is_err(), "{path:?}");

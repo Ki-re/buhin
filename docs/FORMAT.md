@@ -13,7 +13,10 @@ A `.buhin` file carries component definitions between Buhin stores. Media type:
 - Readers ignore every other entry and every blob no attachment refers to.
 - Readers MUST reject, with `package_invalid`, an archive in which any entry name
   occurs more than once, or in which `manifest.json` or a referenced blob is
-  encrypted or uses a compression method other than stored or deflate.
+  encrypted, uses a compression method other than stored or deflate, or is
+  deflated with a compressed size larger than `size + floor(size / 1024) + 64`
+  bytes (where `size` is the entry's declared uncompressed size). This stops
+  megabytes of empty deflate blocks while leaving room for incompressible data.
 - No two entries share bytes, and no entry reaches into the central directory. The
   bytes of an entry are its local header and its compressed data. Readers MUST
   check this for every entry, also for those they ignore, before they read
