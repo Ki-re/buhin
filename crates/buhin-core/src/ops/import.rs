@@ -17,7 +17,7 @@ use crate::model::{Attachment, MovementReason, Offer, ParamValue, Part};
 use crate::normalize::{name_key, offer_key};
 use crate::op::{Env, Tx};
 use crate::package::listing::{read_params, to_part};
-use crate::package::{ManifestStock, Package};
+use crate::package::{ManifestPart, ManifestStock, Package};
 use crate::store::attachments::{self, NewAttachment};
 use crate::store::ledger::{self, Movement};
 use crate::store::offers::{NewOffer, NewPrice, set_offer_as};
@@ -28,6 +28,24 @@ use crate::store::parts::{
 use crate::store::search::reindex_part;
 use crate::validate;
 
+/// Options shared by `package_inspect`, `package_import`, and `registry_pull`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ImportOptions {
+    pub(super) on_conflict: OnConflict,
+    pub(super) allow_duplicates: bool,
+    pub(super) stock: StockMode,
+}
+
+impl From<&PackageImportInput> for ImportOptions {
+    fn from(input: &PackageImportInput) -> Self {
+        Self {
+            on_conflict: input.on_conflict,
+            allow_duplicates: input.allow_duplicates,
+            stock: input.stock,
+        }
+    }
+}
+
 /// A package in which everything has been checked.
 pub struct Opened {
     pub(super) package: Package<File>,
@@ -36,10 +54,70 @@ pub struct Opened {
     params: Vec<BTreeMap<String, ParamValue>>,
 }
 
-/// Opens a package file and checks everything in it. Stores nothing.
+/// Checked parts whose blobs have already been copied into the store, with no open file handle.
+pub struct PreparedImport {
+    parts: Vec<ManifestPart>,
+    params: Vec<BTreeMap<String, ParamValue>>,
+    warnings: Vec<String>,
+}
+
+impl Opened {
+    /// Retains only the parts listed in `part_ids` (in package order). Fails with `not_found`
+    /// for `part` if any requested id is absent from the package.
+    #[cfg(feature = "registry")]
+    pub(super) fn retain_parts(&mut self, part_ids: &[PartId]) -> Result<()> {
+        let present: HashSet<PartId> = self
+            .package
+            .manifest
+            .parts
+            .iter()
+            .map(|part| part.id)
+            .collect();
+        for id in part_ids {
+            if !present.contains(id) {
+                return Err(Error::not_found("part", id.to_string()));
+            }
+        }
+        let wanted: HashSet<PartId> = part_ids.iter().copied().collect();
+        let mut kept_parts = Vec::with_capacity(wanted.len());
+        let mut kept_params = Vec::with_capacity(wanted.len());
+        for (part, params) in self
+            .package
+            .manifest
+            .parts
+            .drain(..)
+            .zip(self.params.drain(..))
+        {
+            if wanted.contains(&part.id) {
+                kept_parts.push(part);
+                kept_params.push(params);
+            }
+        }
+        self.package.manifest.parts = kept_parts;
+        self.params = kept_params;
+        Ok(())
+    }
+
+    /// Stores the blobs of all remaining parts and drops the underlying archive file handle.
+    pub(super) fn into_prepared(mut self, env: &Env) -> Result<PreparedImport> {
+        store_blobs(env, &mut self.package)?;
+        Ok(PreparedImport {
+            parts: self.package.manifest.parts,
+            params: self.params,
+            warnings: self.package.warnings,
+        })
+    }
+}
+
+/// Opens a package file at `path` and checks everything in it. Stores nothing.
 pub(super) fn open(env: &Env, path: &str) -> Result<Opened> {
     // The limits of the format are on what the file contains.
     let file = files::open_source(env.home(), "path", path, |_, _| Ok(()))?;
+    open_file(file)
+}
+
+/// Opens an already-readable package `file` and checks everything in it. Stores nothing.
+pub(super) fn open_file(file: File) -> Result<Opened> {
     let mut package = Package::open(file)?;
     let mut params = Vec::new();
     for (index, part) in package.manifest.parts.iter().enumerate() {
@@ -129,13 +207,22 @@ struct Matches {
 pub(super) fn plan(
     tx: &Tx<'_>,
     Opened { package, params }: &Opened,
-    options: &PackageImportInput,
+    options: ImportOptions,
+) -> Result<Vec<Planned>> {
+    plan_parts(tx, &package.manifest.parts, params, options)
+}
+
+fn plan_parts(
+    tx: &Tx<'_>,
+    parts: &[ManifestPart],
+    params: &[BTreeMap<String, ParamValue>],
+    options: ImportOptions,
 ) -> Result<Vec<Planned>> {
     let mut all = Vec::new();
     let mut claims: HashMap<PartId, u32> = HashMap::new();
     // A stranger decides how many parts of a package match one stored part.
     let mut loaded = HashMap::new();
-    for (part, params) in package.manifest.parts.iter().zip(params) {
+    for (part, params) in parts.iter().zip(params) {
         let part = to_part(part, params, tx.now())?;
         let matches = find_matches(tx, &part, options, &mut loaded)?;
         for (target, _) in &matches.targets {
@@ -169,7 +256,7 @@ fn stored_part<'a>(
 fn find_matches(
     tx: &Tx<'_>,
     part: &Part,
-    options: &PackageImportInput,
+    options: ImportOptions,
     loaded: &mut HashMap<PartId, Part>,
 ) -> Result<Matches> {
     let keys = descriptive_fields(part).keys();
@@ -247,7 +334,7 @@ fn refusal(incoming: &Part, stored: &Part) -> Option<ImportReason> {
 fn decide(
     Matches { targets, similar }: Matches,
     is_shared: impl Fn(&LocalPart) -> bool,
-    options: &PackageImportInput,
+    options: ImportOptions,
 ) -> Planned {
     use ImportAction::{Conflict, Create, Replace, Skip};
 
@@ -303,16 +390,15 @@ fn same_name(file: &Attachment, stored: &[Attachment]) -> Option<AttachmentId> {
 /// Decides for every part and does it.
 pub(super) fn import(
     tx: &Tx<'_>,
-    opened: &Opened,
-    options: &PackageImportInput,
+    prepared: &PreparedImport,
+    options: ImportOptions,
 ) -> Result<PackageImportOutput> {
-    let planned = plan(tx, opened, options)?;
-    let Opened { package, params } = opened;
+    let planned = plan_parts(tx, &prepared.parts, &prepared.params, options)?;
     let mut output = PackageImportOutput {
-        warnings: package.warnings.clone(),
+        warnings: prepared.warnings.clone(),
         ..PackageImportOutput::default()
     };
-    let given = package.manifest.parts.iter().zip(params);
+    let given = prepared.parts.iter().zip(&prepared.params);
     for ((given, params), planned) in given.zip(planned) {
         let name = given.name.clone();
         let target = || {
@@ -469,7 +555,6 @@ mod tests {
 
         let receiver = to.open();
         let mut opened = open(receiver.env(), path.to_str().unwrap()).unwrap();
-        store_blobs(receiver.env(), &mut opened.package).unwrap();
         let part = &mut opened.package.manifest.parts[0];
         // The transaction must not read them again.
         part.params.clear();
@@ -478,16 +563,17 @@ mod tests {
         for offer in &mut part.offers {
             offer.prices.reverse();
         }
-        let options = serde_json::from_value(json!({"path": path})).unwrap();
+        let prepared = opened.into_prepared(receiver.env()).unwrap();
+        let options: PackageImportInput = serde_json::from_value(json!({"path": path})).unwrap();
         with_tx(&receiver, |tx| {
-            import(tx, &opened, &options).unwrap();
-            let given = &opened.package.manifest.parts[0];
-            let prepared = to_part(given, &opened.params[0], tx.now()).unwrap();
-            assert_eq!(prepared.params.len(), 3);
+            import(tx, &prepared, ImportOptions::from(&options)).unwrap();
+            let given = &prepared.parts[0];
+            let expected = to_part(given, &prepared.params[0], tx.now()).unwrap();
+            assert_eq!(expected.params.len(), 3);
             let stored = load_part(tx, given.id).unwrap();
-            assert_eq!(body(&prepared), body(&stored));
-            assert_eq!(prepared, stored);
-            assert_eq!(summary(prepared), summary(stored));
+            assert_eq!(body(&expected), body(&stored));
+            assert_eq!(expected, stored);
+            assert_eq!(summary(expected), summary(stored));
         });
         assert_store_consistent(from.home());
         assert_store_consistent(to.home());
@@ -518,7 +604,7 @@ mod tests {
             .call("package_export", export, &CallMeta::default())
             .unwrap();
         let mut opened = open(buhin.env(), path.to_str().unwrap()).unwrap();
-        let options = serde_json::from_value(json!({"path": path})).unwrap();
+        let options: PackageImportInput = serde_json::from_value(json!({"path": path})).unwrap();
         let given = opened.package.manifest.parts.clone();
 
         with_tx(&buhin, |tx| {
@@ -549,7 +635,7 @@ mod tests {
                 statement.reset_status(StatementStatus::Run)
             };
             loads();
-            let planned = plan(tx, &opened, &options).unwrap();
+            let planned = plan(tx, &opened, ImportOptions::from(&options)).unwrap();
             assert_eq!(loads(), STORED);
             let reasons: Vec<_> = planned.iter().map(|part| part.reason).collect();
             let expected = [
