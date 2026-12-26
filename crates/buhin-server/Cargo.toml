@@ -24,6 +24,7 @@ tokio-util.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+buhin-core = { path = "../buhin-core", features = ["testkit", "registry"] }
 tempfile.workspace = true
 
 [lints]

@@ -637,8 +637,15 @@ impl Op for RegistryPush {
             (digest, size)
         };
         if size > MAX_PUSH_BYTES {
+            let selection_field = if !input.part_ids.is_empty() {
+                "part_ids"
+            } else if input.project.is_some() {
+                "project"
+            } else {
+                "all"
+            };
             return Err(Error::invalid_input(
-                "part_ids",
+                selection_field,
                 "the built package exceeds the 1 GiB maximum size",
             )
             .with_hint("Publish fewer parts or smaller attachments."));

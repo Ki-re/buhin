@@ -33,8 +33,8 @@ every later session, finds it there.
   exported as CSV, Markdown or JSON.
 - **Attachments.** 3D models (STEP, STL, 3MF, OpenSCAD or CadQuery source),
   datasheets, images, footprints, handed to tools as plain files.
-- **Sharing.** Export parts to a single `.buhin` file and import it on another
-  machine.
+- **Sharing and registries.** Export parts to a single `.buhin` file, or publish,
+  search, and pull packages through a self-hosted `buhin-server` registry.
 - **Safe with many agents at once.** Concurrent writers, retries and duplicate
   requests cannot corrupt the inventory or spend stock twice.
 
@@ -179,6 +179,33 @@ by default):
 cargo build --release --no-default-features
 ```
 
+## Registry server and marketplace
+
+`buhin-server` is a self-hosted registry server for sharing `.buhin` packages across
+machines or teams:
+
+```sh
+cargo build --release --locked -p buhin-server
+buhin-server account add alice
+buhin-server token add alice --scope publish
+buhin-server serve --bind 127.0.0.1:8780
+```
+
+Configure a registry on the client with `--json -` (so the token stays out of shell
+history and agent transcripts), then push, search, and pull:
+
+```sh
+'{"name": "workshop", "base_url": "http://127.0.0.1:8780", "token": "<token>", "default": true}' | buhin registry_set --json -
+buhin registry_push all=true name="Starter passives" acknowledge_warnings=true
+buhin registry_search query="10k"
+buhin registry_pull digest=<digest>
+```
+
+`registry_*` operations are available from the CLI and MCP server and are never exposed
+over the local `buhin serve` HTTP API. See [docs/OPERATOR.md](docs/OPERATOR.md) for TLS
+reverse-proxy setup, Docker deployment, backups, and upgrades, and
+[docs/SERVER.md](docs/SERVER.md) for the full specification.
+
 ## How it works
 
 A single Rust binary over a local SQLite store in `~/.buhin` (override with
@@ -209,6 +236,7 @@ These operations exist today:
 | Projects | `project_create`, `project_list`, `project_get`, `project_update` |
 | Bill of materials | `bom_set_lines`, `bom_remove_lines`, `bom_get`, `bom_export`, `bom_allocate` |
 | Sharing | `package_export`, `package_inspect`, `package_import` |
+| Registries | `registry_list`, `registry_set`, `registry_remove`, `registry_search`, `registry_pull`, `registry_push` |
 | Store | `store_info`, `store_check` |
 
 ## Documentation
@@ -217,5 +245,6 @@ These operations exist today:
 - [Architecture](docs/ARCHITECTURE.md) — primitives, schema, operations
 - [`.buhin` format](docs/FORMAT.md) — the sharing file format
 - [Registry server](docs/SERVER.md) — specification of the v0.3 marketplace
+- [Operator guide](docs/OPERATOR.md) — deploying, securing, backing up, and upgrading `buhin-server`
 - [Design system](docs/DESIGN.md) — components and rules of the web view
 - [Contributing](AGENTS.md) — rules for contributors and agents
