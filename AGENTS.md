@@ -33,7 +33,8 @@ cargo test --workspace --all-features
 2. **A feature is an operation.** New behaviour is a new `Op` in
    `crates/buhin-core/src/ops/<group>.rs`. The CLI, MCP server and HTTP API pick
    it up from the registry. Transports contain no business rules.
-3. **SQL lives in `buhin-core` only.** Other crates call `Buhin::call` or
+3. **SQL lives in `buhin-core` only**, and in `crates/buhin-server/src/db/` for
+   the registry server's own database only. Other crates call `Buhin::call` or
    `Buhin::run`.
 4. **You do not change the schema, add a migration, add a crate dependency
    outside the approved list, add an error code, or change a primitive.** If you
