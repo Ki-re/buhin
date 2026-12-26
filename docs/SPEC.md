@@ -340,6 +340,7 @@ that requires an idempotency key. *paths* = takes a filesystem path (section 4).
 | `registry_remove` | W | Forget a registry |
 | `registry_search` | R | Search the parts of a registry |
 | `registry_pull` | W | Import a package, or some of its parts, from a registry |
+| `registry_push` | W | Publish parts to a registry |
 
 `PartSummary` (search rows, duplicate candidates, conflict details): id, name,
 category, manufacturer, MPN, package, stock unit, on hand, location, archived,

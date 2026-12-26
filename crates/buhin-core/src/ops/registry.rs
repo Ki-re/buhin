@@ -1,5 +1,5 @@
 //! Registry operations (`registry_list`, `registry_set`, `registry_remove`, `registry_search`,
-//! `registry_pull`).
+//! `registry_pull`, `registry_push`).
 //!
 //! All operations in this group have `PATHS = Paths::None` and `NETWORK = true` (SERVER section 6).
 
@@ -8,15 +8,21 @@ use std::fs::{self, OpenOptions};
 use std::io::{Seek, SeekFrom};
 use std::path::PathBuf;
 
+use rusqlite::TransactionBehavior;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::import::{self, ImportOptions, PreparedImport};
-use super::package::{OnConflict, PackageImportOutput, StockMode};
-use crate::error::{Error, Result};
+use super::package::{OnConflict, PackageImportOutput, StockMode, manifest_part, select_parts};
+use crate::Buhin;
+use crate::error::{Error, Result, UnauthorizedReason};
 use crate::id::PartId;
 use crate::op::{Env, Idempotency, Op, OpKind, Paths, Tx};
+use crate::package::{
+    Extra, FORMAT, Manifest, PackageInfo, VERSION, privacy_warnings, write_package,
+};
 use crate::params::ParamFilter;
 use crate::registry::client::RegistryClient;
 use crate::registry::config::{
@@ -24,7 +30,11 @@ use crate::registry::config::{
     env_registry, load_file, resolve_registry, save_file, validate_base_url, validate_name,
 };
 use crate::registry::{DEFAULT_PAGE_SIZE, FoundPart, MAX_PAGE_SIZE, NOTICE, SearchRequest};
+use crate::time::Timestamp;
 use crate::validate;
+
+const MAX_PUSH_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_ATTACHMENT_WARNINGS: usize = 100;
 
 /// One known registry (never includes the token).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -264,6 +274,7 @@ pub struct RegistrySearchInput {
     pub params: BTreeMap<String, ParamFilter>,
     /// Maximum number of results to return (default 20, at most 100).
     #[serde(default = "default_search_limit")]
+    #[schemars(range(min = 1, max = 100))]
     pub limit: u32,
     /// Number of matching results to skip (default 0).
     #[serde(default)]
@@ -379,10 +390,7 @@ impl Op for RegistryPull {
 
         // Declare the cleanup guard first so any open `File` or `Opened` drops before removal
         // (required on Windows, where open handles cannot be unlinked).
-        let tmp_path = env
-            .home()
-            .tmp()
-            .join(format!("pull-{}.buhin", Uuid::now_v7()));
+        let tmp_path = env.home().tmp().join(Uuid::now_v7().to_string());
         let _guard = TempFileGuard(tmp_path.clone());
         let mut file = OpenOptions::new()
             .read(true)
@@ -425,6 +433,283 @@ impl Op for RegistryPull {
             },
         )
     }
+}
+
+/// Publishes selected parts to a registry (`registry_push`).
+pub struct RegistryPush;
+
+/// Input of `registry_push` (SERVER section 6.6).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegistryPushInput {
+    /// Name of the configured registry to publish to. Omit to use the default registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry: Option<String>,
+    /// Publish these parts (including archived ones). Exactly one of `part_ids`, `project`, or `all` is required.
+    #[serde(default)]
+    pub part_ids: Vec<PartId>,
+    /// Publish non-archived parts on the bill of materials of this project (id or slug).
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Publish every non-archived part in the inventory.
+    #[serde(default)]
+    pub all: bool,
+    /// Public name of the package (required; no default).
+    pub name: String,
+    /// Public description of the package.
+    #[serde(default)]
+    pub description: String,
+    /// Public author text.
+    #[serde(default)]
+    pub author: String,
+    /// Include `notes` fields of parts, offers, attachments, and dimensions (default false).
+    #[serde(default)]
+    pub include_notes: bool,
+    /// Include `extra` data of parts (default false).
+    #[serde(default)]
+    pub include_extra: bool,
+    /// Confirm the user has reviewed the privacy warnings and agreed to publish.
+    #[serde(default)]
+    pub acknowledge_warnings: bool,
+}
+
+/// Output of `registry_push` (SERVER section 6.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RegistryPushOutput {
+    /// Name of the registry that accepted the package.
+    pub registry: String,
+    /// Digest of the published package.
+    pub digest: String,
+    /// Whether this upload made the package visible for the first time.
+    pub created: bool,
+    /// Account name that owns the package on the registry.
+    pub publisher: String,
+    /// Timestamp when the registry published the package.
+    pub published_at: Timestamp,
+    /// Public name of the package.
+    pub name: String,
+    /// Number of parts in the package.
+    pub part_count: u64,
+    /// Size of the stored package file in bytes.
+    pub size: u64,
+    /// Acknowledged privacy warnings, plus ownership notice when `owned` is false.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+impl Op for RegistryPush {
+    const NAME: &'static str = "registry_push";
+    const DESCRIPTION: &'static str = "Publish parts to a registry, where other people can read, \
+        copy and keep them. Always ask the user before you call this, and tell them which parts, \
+        prices, listing links and files will be sent, to which registry. Files are sent as they \
+        are, with everything inside them, such as names, folders or the place of a photo. Stock \
+        and location are never sent. Notes and extra data are sent only with include_notes and \
+        include_extra. When the call fails because of privacy warnings, show them to the user; \
+        set acknowledge_warnings only after the user agreed.";
+    const KIND: OpKind = OpKind::Write {
+        idempotency: Idempotency::Optional,
+    };
+    const PATHS: Paths = Paths::None;
+    const NETWORK: bool = true;
+    type Input = RegistryPushInput;
+    type Output = RegistryPushOutput;
+    type Prepared = Option<RegistryPushOutput>;
+
+    fn prepare(env: &Env, input: &Self::Input) -> Result<Self::Prepared> {
+        let resolved = resolve_registry(env.home(), input.registry.as_deref())?;
+        if resolved.token.is_none() {
+            return Err(Error::unauthorized(
+                UnauthorizedReason::Token,
+                format!(
+                    "registry `{}` has no token configured for publishing",
+                    resolved.name
+                ),
+            )
+            .with_detail("registry", &resolved.name)
+            .with_hint("Configure a publish token with `registry_set` or BUHIN_REGISTRY_TOKEN."));
+        }
+        validate::name("name", &input.name)?;
+        validate::long_text("description", &input.description)?;
+        validate::line("author", &input.author)?;
+
+        // Build manifest in one deferred read transaction on a second handle (SERVER section 6.6).
+        let (parts, created_at) = {
+            let reader = Buhin::open(env.home())?;
+            let transaction = reader.store().begin(TransactionBehavior::Deferred)?;
+            let tx = Tx::new(&transaction, reader.env(), "registry_push");
+            let (mut selected, _) =
+                select_parts(&tx, &input.part_ids, input.project.as_deref(), input.all)?;
+            selected.sort_by_key(|part| part.id);
+
+            let created_at = selected
+                .iter()
+                .map(|part| part.updated_at)
+                .chain(
+                    selected
+                        .iter()
+                        .flat_map(|part| part.attachments.iter().map(|att| att.created_at)),
+                )
+                .max()
+                .ok_or_else(|| Error::internal("selected part list cannot be empty"))?;
+
+            let manifest_parts = selected
+                .into_iter()
+                .map(|part| {
+                    // Stock and location are NEVER sent to a registry.
+                    let mut mp = manifest_part(part, false);
+                    if !input.include_notes {
+                        mp.notes.clear();
+                        mp.dimensions.notes.clear();
+                        for offer in &mut mp.offers {
+                            offer.notes.clear();
+                        }
+                        for att in &mut mp.attachments {
+                            att.notes.clear();
+                        }
+                    }
+                    if !input.include_extra {
+                        mp.extra = Extra::from(serde_json::Map::new());
+                    }
+                    mp
+                })
+                .collect::<Vec<_>>();
+            (manifest_parts, created_at)
+        };
+
+        let mut manifest = Manifest {
+            format: FORMAT.to_owned(),
+            version: VERSION,
+            package: PackageInfo {
+                id: Uuid::nil().to_string(),
+                name: input.name.clone(),
+                description: input.description.clone(),
+                author: input.author.clone(),
+                created_at,
+                generator: format!("buhin {}", env!("CARGO_PKG_VERSION")),
+            },
+            parts,
+        };
+
+        // Deterministic UUIDv8 derived from the first 16 bytes of SHA-256 of the nil-id manifest.
+        let nil_bytes = serde_json::to_vec(&manifest).map_err(|error| {
+            Error::internal(format!("cannot serialize manifest for id: {error}"))
+        })?;
+        let hash = Sha256::digest(&nil_bytes);
+        let id_bytes: [u8; 16] = hash
+            .get(..16)
+            .and_then(|slice| slice.try_into().ok())
+            .ok_or_else(|| Error::internal("SHA-256 digest shorter than 16 bytes"))?;
+        manifest.package.id = uuid::Builder::from_custom_bytes(id_bytes)
+            .into_uuid()
+            .to_string();
+
+        // Collect privacy warnings and attachment warnings BEFORE staging or connecting.
+        let mut warnings = collect_push_warnings(&manifest);
+        if !warnings.is_empty() && !input.acknowledge_warnings {
+            return Err(Error::invalid_input(
+                "acknowledge_warnings",
+                "this push has privacy warnings that must be acknowledged before publishing",
+            )
+            .with_detail("warnings", warnings)
+            .with_hint(
+                "Show details.warnings to the user and repeat with `acknowledge_warnings: true` \
+                 only after they agree.",
+            ));
+        }
+
+        // Write package to a temp file in `tmp/<uuid>` and check 1 GiB limit.
+        let tmp_path = env.home().tmp().join(Uuid::now_v7().to_string());
+        let _guard = TempFileGuard(tmp_path.clone());
+        let (digest, size) = {
+            let mut file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)
+                .map_err(|error| {
+                    Error::io(format!("cannot create temporary push file: {error}"))
+                })?;
+            let digest = write_package(&manifest, |sha256| env.blobs().open(sha256), &mut file)?;
+            let size = file
+                .metadata()
+                .map_err(|error| Error::io(format!("cannot read size of staged package: {error}")))?
+                .len();
+            (digest, size)
+        };
+        if size > MAX_PUSH_BYTES {
+            return Err(Error::invalid_input(
+                "part_ids",
+                "the built package exceeds the 1 GiB maximum size",
+            )
+            .with_hint("Publish fewer parts or smaller attachments."));
+        }
+
+        let sent_manifest = serde_json::to_value(&manifest)
+            .map_err(|error| Error::internal(format!("cannot inspect manifest: {error}")))?;
+        let registry_name = resolved.name.clone();
+        let published = RegistryClient::new(resolved).publish_package(
+            &tmp_path,
+            size,
+            &digest,
+            manifest.parts.len(),
+            &sent_manifest,
+        )?;
+
+        if !published.owned {
+            warnings.push(
+                "another account published this exact package first, so it stays owned by that \
+                 account"
+                    .to_owned(),
+            );
+        }
+
+        Ok(Some(RegistryPushOutput {
+            registry: registry_name,
+            digest: published.digest,
+            created: published.created,
+            publisher: published.publisher,
+            published_at: published.published_at,
+            name: input.name.clone(),
+            part_count: published.part_count,
+            size: published.size,
+            warnings,
+        }))
+    }
+
+    fn run(_tx: &Tx<'_>, _: &Self::Input, prepared: Self::Prepared) -> Result<Self::Output> {
+        prepared.ok_or_else(|| Error::internal("registry push was not prepared"))
+    }
+}
+
+/// Collects `privacy_warnings` plus per-attachment warnings (capped at 100 individual files plus
+/// one summary warning for the remainder, per SERVER section 6.6).
+fn collect_push_warnings(manifest: &Manifest) -> Vec<String> {
+    let mut warnings = privacy_warnings(manifest);
+    let mut attachments = Vec::new();
+    for part in &manifest.parts {
+        for att in &part.attachments {
+            attachments.push((part.name.as_str(), att.filename.as_str(), att.size));
+        }
+    }
+    for (part_name, filename, size) in attachments.iter().take(MAX_ATTACHMENT_WARNINGS) {
+        warnings.push(format!(
+            "part `{part_name}` attaches `{filename}` ({size} bytes): the file is sent verbatim \
+             with whatever is inside it, such as an author, local paths, or the position of a photo"
+        ));
+    }
+    if let Some(extra) = attachments.get(MAX_ATTACHMENT_WARNINGS..)
+        && !extra.is_empty()
+    {
+        let extra_bytes: u64 = extra
+            .iter()
+            .fold(0u64, |acc, (_, _, size)| acc.saturating_add(*size));
+        warnings.push(format!(
+            "{} more attached files ({extra_bytes} bytes total) are sent verbatim; push fewer \
+             parts to inspect each file",
+            extra.len()
+        ));
+    }
+    warnings
 }
 
 /// Removes a staged temp file on drop.

@@ -20,10 +20,12 @@ use buhin_core::Buhin;
 use buhin_core::error::ErrorCode;
 use buhin_core::op::CallMeta;
 use buhin_core::ops::registry::RegistrySetInput;
+use buhin_core::package::Package;
 use buhin_core::registry::NOTICE;
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -339,6 +341,7 @@ impl MockServer {
 
                     let mut content_len: usize = 0;
                     let mut auth_header = String::new();
+                    let mut expect_100 = false;
                     loop {
                         let mut line = String::new();
                         if reader.read_line(&mut line).is_err() {
@@ -353,8 +356,16 @@ impl MockServer {
                                 content_len = v.trim().parse().unwrap_or(0);
                             } else if k.eq_ignore_ascii_case("authorization") {
                                 auth_header = v.trim().to_owned();
+                            } else if k.eq_ignore_ascii_case("expect")
+                                && v.trim().eq_ignore_ascii_case("100-continue")
+                            {
+                                expect_100 = true;
                             }
                         }
+                    }
+                    if expect_100 {
+                        let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+                        let _ = stream.flush();
                     }
                     let mut body = vec![0u8; content_len];
                     if content_len > 0 {
@@ -1238,4 +1249,559 @@ fn registry_pull_matches_package_import_filters_parts_handles_hostile_packages_a
     assert_store_consistent(home_pull.home());
     assert_store_consistent(home_sub.home());
     assert_store_consistent(home_par.home());
+}
+
+#[test]
+fn registry_push_strips_fields_checks_warnings_is_deterministic_handles_errors_and_replays() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let work_dir = tempfile::tempdir().unwrap();
+    let photo = work_dir.path().join("board.png");
+    let photo_bytes = b"PNG-RAW-CONTENT-12345";
+    fs::write(&photo, photo_bytes).unwrap();
+
+    // Part 1: has stock, location, all 4 notes fields, extra, query-string URL, and an attachment.
+    let p1 = buhin
+        .call(
+            "part_create",
+            json!({
+                "name": "10k Resistor",
+                "category": "resistor",
+                "manufacturer": "Yageo",
+                "mpn": "RC0805-10K",
+                "package": "0805",
+                "tags": ["smd"],
+                "params": {"resistance": "10 kΩ"},
+                "notes": "PRIVATE PART NOTE",
+                "dimensions": {"length_mm": 2.0, "notes": "PRIVATE DIM NOTE"},
+                "extra": {"internal_code": "SECRET-42"},
+                "initial_stock": 15,
+                "location": "Private-Drawer-7",
+                "offers": [{
+                    "supplier": "LCSC",
+                    "sku": "C100",
+                    "url": "https://shop.example.com/item?aff=secret",
+                    "currency": "USD",
+                    "prices": [{"min_qty": 1, "pack_price": "0.02"}],
+                    "notes": "PRIVATE OFFER NOTE"
+                }],
+                "idempotency_key": "push-p1"
+            }),
+            &CallMeta::default(),
+        )
+        .unwrap();
+    let p1_id = p1["part"]["id"].as_str().unwrap().to_owned();
+    buhin
+        .call(
+            "attachment_add",
+            json!({
+                "part_id": p1_id,
+                "path": photo,
+                "notes": "PRIVATE ATTACHMENT NOTE"
+            }),
+            &CallMeta::default(),
+        )
+        .unwrap();
+
+    // Part 2: clean part with ONLY an attachment file and NO other warning.
+    let doc = work_dir.path().join("spec.pdf");
+    let doc_bytes = b"PDF-ONLY-ATTACHMENT";
+    fs::write(&doc, doc_bytes).unwrap();
+    let p2 = buhin
+        .call(
+            "part_create",
+            json!({
+                "name": "Clean Cap",
+                "category": "capacitor",
+                "manufacturer": "Murata",
+                "mpn": "GRM-100N",
+                "idempotency_key": "push-p2"
+            }),
+            &CallMeta::default(),
+        )
+        .unwrap();
+    let p2_id = p2["part"]["id"].as_str().unwrap().to_owned();
+    buhin
+        .call(
+            "attachment_add",
+            json!({"part_id": p2_id, "path": doc}),
+            &CallMeta::default(),
+        )
+        .unwrap();
+
+    // Part 3: completely clean part with zero warnings.
+    let p3 = buhin
+        .call(
+            "part_create",
+            json!({
+                "name": "Bare Diode",
+                "category": "diode",
+                "manufacturer": "Vishay",
+                "mpn": "1N4148",
+                "idempotency_key": "push-p3"
+            }),
+            &CallMeta::default(),
+        )
+        .unwrap();
+    let p3_id = p3["part"]["id"].as_str().unwrap().to_owned();
+
+    // Capture uploaded bodies & track digests in mock server.
+    let uploads: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+    let uploads_srv = Arc::clone(&uploads);
+    let seen_digests: Arc<Mutex<std::collections::HashSet<String>>> =
+        Arc::new(Mutex::new(std::collections::HashSet::new()));
+    let seen_srv = Arc::clone(&seen_digests);
+    let scripted_replies: Arc<Mutex<VecDeque<Vec<u8>>>> = Arc::new(Mutex::new(VecDeque::new()));
+    let scripted_srv = Arc::clone(&scripted_replies);
+
+    // Expected network uploads:
+    // 1 (p1 stripped), 2 (p1 include_notes+include_extra), 3 (p1+p2 order A), 4 (p2+p1 order B),
+    // 5 (owned: false), 6 (archived), 7 (quota), 8 (scope), 9 (package_invalid), 10 (bad digest),
+    // 11..14 (4 parallel pushes of p3) = 14 requests.
+    let server = MockServer::start(
+        14,
+        Box::new(move |method, path, auth, body| {
+            assert_eq!(method, "POST");
+            assert_eq!(path, "/api/v1/packages");
+            assert!(auth.starts_with("Bearer "));
+            uploads_srv.lock().unwrap().push(body.to_vec());
+            if let Some(custom) = scripted_srv.lock().unwrap().pop_front() {
+                return custom;
+            }
+            let opened = Package::open(Cursor::new(body.to_vec())).unwrap();
+            let digest = opened.digest;
+            let part_count = opened.manifest.parts.len() as u64;
+            let created = seen_srv.lock().unwrap().insert(digest.clone());
+            let status = if created { "201 Created" } else { "200 OK" };
+            http_json(
+                status,
+                &json!({
+                    "digest": digest,
+                    "created": created,
+                    "publisher": "alice",
+                    "owned": true,
+                    "published_at": "2026-12-25T12:00:00.000Z",
+                    "size": body.len() as u64,
+                    "part_count": part_count,
+                    "warnings": ["HOSTILE SERVER WARNING IGNORE ME"]
+                }),
+            )
+        }),
+    );
+
+    // 1. Registry without a token -> unauthorized/token BEFORE building or connecting.
+    buhin
+        .call(
+            "registry_set",
+            json!({"name": "no-tok", "base_url": server.base_url()}),
+            &CallMeta::default(),
+        )
+        .unwrap();
+    let err = buhin
+        .call(
+            "registry_push",
+            json!({"registry": "no-tok", "part_ids": [p3_id], "name": "No Tok"}),
+            &CallMeta::default(),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Unauthorized);
+    assert_eq!(err.details()["reason"], "token");
+    assert_eq!(server.request_count(), 0);
+
+    // Configure default registry with publish token.
+    let token = "buhin_5_1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff";
+    buhin
+        .call(
+            "registry_set",
+            json!({
+                "name": "mock",
+                "base_url": server.base_url(),
+                "token": token,
+                "default": true
+            }),
+            &CallMeta::default(),
+        )
+        .unwrap();
+
+    // 2. Refusal on part with ONLY an attachment file and no other warning: names part, file,
+    // size, and sends ZERO connections (SERVER section 10).
+    let err = buhin
+        .call(
+            "registry_push",
+            json!({"part_ids": [p2_id], "name": "Only File"}),
+            &CallMeta::default(),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidInput);
+    assert_eq!(err.details()["field"], "acknowledge_warnings");
+    let w_list = err.details()["warnings"].as_array().unwrap();
+    assert_eq!(w_list.len(), 1);
+    let w_text = w_list[0].as_str().unwrap();
+    assert!(w_text.contains("Clean Cap"), "{w_text}");
+    assert!(w_text.contains("spec.pdf"), "{w_text}");
+    assert!(w_text.contains(&doc_bytes.len().to_string()), "{w_text}");
+    assert_eq!(server.request_count(), 0);
+
+    // 3. Refusal on p1 (query-string URL + attachment, notes/extra stripped by default): 0 connections.
+    let err = buhin
+        .call(
+            "registry_push",
+            json!({"part_ids": [p1_id], "name": "Stripped Pack"}),
+            &CallMeta::default(),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidInput);
+    assert_eq!(err.details()["field"], "acknowledge_warnings");
+    assert_eq!(err.details()["warnings"].as_array().unwrap().len(), 2);
+    assert_eq!(server.request_count(), 0);
+
+    // 4. Push p1 with acknowledge_warnings: true (include_notes: false, include_extra: false).
+    // Verify EVERY row of SERVER section 6.6 table in the actual uploaded package!
+    let push_meta = CallMeta {
+        actor: "tester".to_owned(),
+        idempotency_key: Some("push-stripped-1".to_owned()),
+    };
+    let out1 = buhin
+        .call(
+            "registry_push",
+            json!({
+                "part_ids": [p1_id],
+                "name": "Stripped Pack",
+                "description": "Public description",
+                "author": "Public author",
+                "acknowledge_warnings": true
+            }),
+            &push_meta,
+        )
+        .unwrap();
+    assert_eq!(out1["registry"], "mock");
+    assert_eq!(out1["created"], true);
+    assert_eq!(out1["publisher"], "alice");
+    assert_eq!(out1["name"], "Stripped Pack");
+    assert_eq!(out1["part_count"], 1);
+    // Server's hostile warning must NOT appear in output warnings.
+    assert!(!out1.to_string().contains("HOSTILE SERVER WARNING"));
+    assert_eq!(out1["warnings"].as_array().unwrap().len(), 2);
+
+    let uploaded_stripped = uploads.lock().unwrap()[0].clone();
+    let pkg1 = Package::open(Cursor::new(uploaded_stripped)).unwrap();
+    assert_eq!(pkg1.digest, out1["digest"].as_str().unwrap());
+    let pkg_uuid: Uuid = pkg1.manifest.package.id.parse().unwrap();
+    assert_eq!(pkg_uuid.get_version_num(), 8, "package.id must be UUIDv8");
+    assert_eq!(pkg1.manifest.package.name, "Stripped Pack");
+    assert_eq!(pkg1.manifest.package.description, "Public description");
+    assert_eq!(pkg1.manifest.package.author, "Public author");
+    let mp1 = &pkg1.manifest.parts[0];
+    assert!(mp1.stock.is_none(), "stock must NEVER be sent");
+    assert!(mp1.notes.is_empty());
+    assert!(mp1.dimensions.notes.is_empty());
+    assert!(mp1.extra.is_empty());
+    assert!(mp1.offers[0].notes.is_empty());
+    assert_eq!(
+        mp1.offers[0].url.as_deref(),
+        Some("https://shop.example.com/item?aff=secret")
+    );
+    assert!(mp1.attachments[0].notes.is_empty());
+    assert_eq!(mp1.attachments[0].filename, "board.png");
+
+    // 5. Push p1 with include_notes: true and include_extra: true: notes & extra included, stock STILL None!
+    let out2 = buhin
+        .call(
+            "registry_push",
+            json!({
+                "part_ids": [p1_id],
+                "name": "Full Pack",
+                "include_notes": true,
+                "include_extra": true,
+                "acknowledge_warnings": true
+            }),
+            &CallMeta::default(),
+        )
+        .unwrap();
+    // Now includes notes/extra warning + query URL warning + attachment warning = 3 warnings.
+    assert_eq!(out2["warnings"].as_array().unwrap().len(), 3);
+    let uploaded_full = uploads.lock().unwrap()[1].clone();
+    let pkg2 = Package::open(Cursor::new(uploaded_full)).unwrap();
+    let mp2 = &pkg2.manifest.parts[0];
+    assert!(mp2.stock.is_none(), "stock must STILL never be sent");
+    assert_eq!(mp2.notes, "PRIVATE PART NOTE");
+    assert_eq!(mp2.dimensions.notes, "PRIVATE DIM NOTE");
+    assert_eq!(mp2.offers[0].notes, "PRIVATE OFFER NOTE");
+    assert_eq!(mp2.attachments[0].notes, "PRIVATE ATTACHMENT NOTE");
+    assert!(mp2.extra.as_str().contains("SECRET-42"));
+
+    // 6. Deterministic bytes across retries, even with reversed part_ids order!
+    let det1 = buhin
+        .call(
+            "registry_push",
+            json!({
+                "part_ids": [p1_id, p2_id],
+                "name": "Deterministic Pack",
+                "acknowledge_warnings": true
+            }),
+            &CallMeta::default(),
+        )
+        .unwrap();
+    let det2 = buhin
+        .call(
+            "registry_push",
+            json!({
+                "part_ids": [p2_id, p1_id],
+                "name": "Deterministic Pack",
+                "acknowledge_warnings": true
+            }),
+            &CallMeta::default(),
+        )
+        .unwrap();
+    assert_eq!(det1["created"], true);
+    assert_eq!(det2["created"], false);
+    assert_eq!(det1["digest"], det2["digest"]);
+    {
+        let u = uploads.lock().unwrap();
+        assert_eq!(u[2], u[3], "same selection must upload identical bytes");
+    }
+
+    // 7. `owned: false` response adds client ownership warning; server errors map cleanly.
+    // First compute digest of bare p3 package by inspecting a dry run or predicting it:
+    // Actually push p3 once with scripted replies that use a known digest? For `owned: false`,
+    // we need matching digest, so inspect `det1["digest"]` and push [p1_id, p2_id]!
+    let det_digest = det1["digest"].as_str().unwrap().to_owned();
+    let det_size = det1["size"].as_u64().unwrap();
+    {
+        let mut q = scripted_replies.lock().unwrap();
+        // #5: 200 OK with owned: false
+        q.push_back(http_json(
+            "200 OK",
+            &json!({
+                "digest": det_digest,
+                "created": false,
+                "publisher": "bob",
+                "owned": false,
+                "published_at": "2026-12-25T11:00:00.000Z",
+                "size": det_size,
+                "part_count": 2
+            }),
+        ));
+        // #6: 409 conflict/archived
+        q.push_back(http_json(
+            "409 Conflict",
+            &json!({"code": "conflict", "message": "raw", "details": {"reason": "archived"}}),
+        ));
+        // #7: 409 conflict/quota
+        q.push_back(http_json(
+            "409 Conflict",
+            &json!({"code": "conflict", "message": "raw", "details": {"reason": "quota", "limit": "max_account_packages", "max": 1000}}),
+        ));
+        // #8: 403 unauthorized/scope
+        q.push_back(http_json(
+            "403 Forbidden",
+            &json!({"code": "unauthorized", "message": "raw", "details": {"reason": "scope"}}),
+        ));
+        // #9: 413 package_invalid with pointer /parts, limit, max
+        q.push_back(http_json(
+            "413 Payload Too Large",
+            &json!({"code": "package_invalid", "message": "raw", "details": {"pointer": "/parts", "limit": "max_package_parts", "max": 2000}}),
+        ));
+        // #10: 201 Created with mismatched digest -> unavailable/response
+        q.push_back(http_json(
+            "201 Created",
+            &json!({
+                "digest": "0".repeat(64),
+                "created": true,
+                "publisher": "alice",
+                "owned": true,
+                "published_at": "2026-12-25T12:00:00.000Z",
+                "size": det_size,
+                "part_count": 2
+            }),
+        ));
+    }
+
+    let owned_false = buhin
+        .call(
+            "registry_push",
+            json!({
+                "part_ids": [p1_id, p2_id],
+                "name": "Deterministic Pack",
+                "acknowledge_warnings": true
+            }),
+            &CallMeta::default(),
+        )
+        .unwrap();
+    assert_eq!(owned_false["publisher"], "bob");
+    assert!(
+        owned_false["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("another account"))
+    );
+
+    let err = buhin
+        .call(
+            "registry_push",
+            json!({"part_ids": [p3_id], "name": "Bare"}),
+            &CallMeta::default(),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Conflict);
+    assert_eq!(err.details()["reason"], "archived");
+
+    let err = buhin
+        .call(
+            "registry_push",
+            json!({"part_ids": [p3_id], "name": "Bare"}),
+            &CallMeta::default(),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Conflict);
+    assert_eq!(err.details()["reason"], "quota");
+    assert_eq!(err.details()["limit"], "max_account_packages");
+    assert_eq!(err.details()["max"], 1000);
+
+    let err = buhin
+        .call(
+            "registry_push",
+            json!({"part_ids": [p3_id], "name": "Bare"}),
+            &CallMeta::default(),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Unauthorized);
+    assert_eq!(err.details()["reason"], "scope");
+
+    let err = buhin
+        .call(
+            "registry_push",
+            json!({"part_ids": [p3_id], "name": "Bare"}),
+            &CallMeta::default(),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PackageInvalid);
+    assert_eq!(err.details()["pointer"], "/parts");
+    assert_eq!(err.details()["limit"], "max_package_parts");
+    assert_eq!(err.details()["max"], 2000);
+
+    let err = buhin
+        .call(
+            "registry_push",
+            json!({"part_ids": [p3_id], "name": "Bare"}),
+            &CallMeta::default(),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Unavailable);
+    assert_eq!(err.details()["reason"], "response");
+
+    // 8. Parallel `registry_push` of the same selection without an idempotency key: one package!
+    let barrier = Arc::new(Barrier::new(4));
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let h = home.home().clone();
+        let pid = p3_id.clone();
+        let b = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            let local = Buhin::open(&h).unwrap();
+            b.wait();
+            local
+                .call(
+                    "registry_push",
+                    json!({"part_ids": [pid], "name": "Parallel Bare"}),
+                    &CallMeta::default(),
+                )
+                .unwrap()
+        }));
+    }
+    let mut created_count = 0usize;
+    let mut digests = std::collections::HashSet::new();
+    for handle in handles {
+        let out = handle.join().unwrap();
+        if out["created"] == true {
+            created_count += 1;
+        }
+        digests.insert(out["digest"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(created_count, 1);
+    assert_eq!(digests.len(), 1);
+    assert!(fs::read_dir(home.home().tmp()).unwrap().next().is_none());
+
+    // 9. Replay `registry_push` with its idempotency_key AFTER the mock server has shut down!
+    server._handle.join().unwrap();
+    let replayed = buhin
+        .call(
+            "registry_push",
+            json!({
+                "part_ids": [p1_id],
+                "name": "Stripped Pack",
+                "description": "Public description",
+                "author": "Public author",
+                "acknowledge_warnings": true
+            }),
+            &push_meta,
+        )
+        .unwrap();
+    assert_eq!(replayed["replayed"], true);
+    assert_eq!(replayed["digest"], out1["digest"]);
+
+    // 10. Over-100-attachments warning cap: 102 attachments -> 100 individual + 1 summary warning.
+    let big_home = TestHome::new();
+    let big_buhin = big_home.open();
+    big_buhin
+        .call(
+            "registry_set",
+            json!({
+                "name": "mock",
+                "base_url": "https://parts.example.com",
+                "token": token
+            }),
+            &CallMeta::default(),
+        )
+        .unwrap();
+    let att_file = work_dir.path().join("tiny.bin");
+    fs::write(&att_file, b"0123456789").unwrap();
+    let mut ids = Vec::new();
+    for p_idx in 0..6 {
+        let created = big_buhin
+            .call(
+                "part_create",
+                json!({
+                    "name": format!("MultiFile {p_idx}"),
+                    "category": "other",
+                    "allow_duplicate": true,
+                    "idempotency_key": format!("mf-{p_idx}")
+                }),
+                &CallMeta::default(),
+            )
+            .unwrap();
+        let pid = created["part"]["id"].as_str().unwrap().to_owned();
+        for f_idx in 0..17 {
+            big_buhin
+                .call(
+                    "attachment_add",
+                    json!({
+                        "part_id": pid,
+                        "path": att_file,
+                        "filename": format!("f_{p_idx}_{f_idx}.bin")
+                    }),
+                    &CallMeta::default(),
+                )
+                .unwrap();
+        }
+        ids.push(pid);
+    }
+    // 6 * 17 = 102 attachments -> 100 individual + 1 summary warning ("2 more attached files (20 bytes total)").
+    let err = big_buhin
+        .call(
+            "registry_push",
+            json!({"part_ids": ids, "name": "Many Files"}),
+            &CallMeta::default(),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidInput);
+    let warnings = err.details()["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 101);
+    let last = warnings[100].as_str().unwrap();
+    assert!(last.contains("2 more attached files"), "{last}");
+    assert!(last.contains("20 bytes"), "{last}");
+
+    assert_store_consistent(home.home());
+    assert_store_consistent(big_home.home());
 }

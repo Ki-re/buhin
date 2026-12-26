@@ -187,7 +187,6 @@ impl RegistryClient {
     ///
     /// Sets a write-stall timeout (`transfer_stall`) while sending the body, but NO per-read
     /// timeout while waiting for the server's validation answer (bounded only by `transfer_total`).
-    #[allow(dead_code)]
     pub(crate) fn publish_package(
         &self,
         file_path: &Path,
