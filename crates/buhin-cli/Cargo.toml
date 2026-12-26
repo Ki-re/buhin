@@ -15,14 +15,14 @@ default = ["web"]
 web = ["dep:buhin-web"]
 
 [dependencies]
-buhin-core = { path = "../buhin-core" }
+buhin-core = { path = "../buhin-core", features = ["registry"] }
 buhin-web = { path = "../buhin-web", optional = true }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-buhin-core = { path = "../buhin-core", features = ["testkit"] }
+buhin-core = { path = "../buhin-core", features = ["testkit", "registry"] }
 
 [lints]
 workspace = true

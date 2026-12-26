@@ -326,5 +326,10 @@ fn own_notice<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::E
     Ok(notice())
 }
 
+#[cfg(feature = "registry")]
+pub(crate) mod client;
+#[cfg(feature = "registry")]
+pub(crate) mod config;
+
 #[cfg(test)]
 mod tests;
