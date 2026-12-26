@@ -13,11 +13,14 @@ pub mod offers;
 pub mod package;
 pub mod parts;
 pub mod projects;
+#[cfg(feature = "registry")]
+pub mod registry;
 pub mod stock;
 pub mod store;
 
 static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
-    Registry::new(vec![
+    #[allow(unused_mut)]
+    let mut operations = vec![
         Operation::of::<catalog::CatalogDescribe>(),
         Operation::of::<parts::PartSearch>(),
         Operation::of::<parts::PartGet>(),
@@ -48,7 +51,16 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
         Operation::of::<bom::BomAllocate>(),
         Operation::of::<store::StoreInfo>(),
         Operation::of::<store::StoreCheck>(),
-    ])
+    ];
+    #[cfg(feature = "registry")]
+    {
+        operations.extend([
+            Operation::of::<registry::RegistryList>(),
+            Operation::of::<registry::RegistrySet>(),
+            Operation::of::<registry::RegistryRemove>(),
+        ]);
+    }
+    Registry::new(operations)
 });
 
 pub(crate) fn registry() -> &'static Registry {

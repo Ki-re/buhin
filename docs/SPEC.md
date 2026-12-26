@@ -335,6 +335,9 @@ that requires an idempotency key. *paths* = takes a filesystem path (section 4).
 | `package_import` | W, paths | Import a `.buhin` file |
 | `store_info` | R | Paths, schema version, counts |
 | `store_check` | R | Verify all invariants |
+| `registry_list` | R | Known registries |
+| `registry_set` | W | Add a registry or replace the one with this name |
+| `registry_remove` | W | Forget a registry |
 
 `PartSummary` (search rows, duplicate candidates, conflict details): id, name,
 category, manufacturer, MPN, package, stock unit, on hand, location, archived,

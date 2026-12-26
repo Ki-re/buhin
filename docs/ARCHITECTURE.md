@@ -337,7 +337,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Idempotency | `store/idempotency.rs` | Applied by the registry to every mutating operation; operations never implement it themselves |
 | `Op`, `Tx`, `Env`, `Registry` | `op.rs` | Section 5 |
 | `Buhin` | `buhin.rs` | The public facade: `open`, `registry`, `call`, `run`. `Send`, not `Sync`: one handle per thread |
-| Registry wire types | `registry/mod.rs` | What the client and the server of a registry send each other (SERVER section 5), the notice about texts of strangers, and the checks of a search request and of a page `limit` that both sides make. Always compiled. The cargo feature `registry` is declared for the client and has no code yet |
+| Registry | `registry/` | Wire types of SERVER section 5, the stranger-text notice, and search/limit checks (always compiled). Behind the optional `registry` cargo feature (enabled by `buhin-cli`, off in `buhin-server`): `registries.json` configuration, secret token handling, and blocking HTTP transport (`ureq` 3 + `rustls` with `ring` and `platform-verifier`) |
 | `testkit` | `testkit.rs` (feature `testkit`) | `TestHome`, `assert_store_consistent` (every violation `store_check` reports; orphan blobs are not violations) |
 
 Row writers that more than one group needs live in `store/` beside the loaders
@@ -420,8 +420,10 @@ quantity limit, because one movement records it.
 
 `buhin-core`: `rusqlite` (`bundled`), `serde`, `serde_json` (`float_roundtrip`),
 `serde_path_to_error`, `schemars`, `thiserror`, `uuid` (`v7`), `sha2`, `time`, `zip`
-(`default-features = false`, `deflate`), and `tempfile` as an optional dependency of
-the `testkit` feature; dev: `tempfile`, `proptest`.
+(`default-features = false`, `deflate`), optional `ureq` (`default-features = false`,
+`rustls-no-provider`, `platform-verifier`) and `rustls` (`default-features = false`,
+`ring`, `std`, `tls12`) behind the `registry` feature, and `tempfile` as an optional
+dependency of the `testkit` feature; dev: `tempfile`, `proptest`.
 `buhin-cli`: `clap`, `serde`, `serde_json`.
 `buhin-web`: `axum` (`default-features = false`), `tokio`, `maud`, `getrandom`,
 `serde_json`, `http-body-util` (`channel`); dev: `scraper`

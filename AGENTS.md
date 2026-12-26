@@ -44,8 +44,10 @@ cargo test --workspace --all-features
 6. **Keys are computed in `normalize.rs`.** No ad-hoc lowercasing or trimming
    elsewhere.
 7. **Operations are deterministic.** Take time, ids and actor from `Tx`. A write
-   operation does no slow I/O inside `run`; it uses `prepare`. A read operation
-   may write its output file inside `run`.
+   operation does no slow I/O inside `run`; it uses `prepare` (which also holds
+   network I/O for reads and writes). Exception: `registry_set` and
+   `registry_remove` atomically update `registries.json` inside `run` under the
+   store's write lock. A read operation may write its output file inside `run`.
 8. **Every operation declares `PATHS`.** One that takes a filesystem path is
    never served over HTTP; paths are absolute and never built from stored text
    except through `normalize::safe_filename`.
