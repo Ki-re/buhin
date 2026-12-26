@@ -18,7 +18,7 @@ use serde::Serialize;
 #[command(name = "buhin-server", version, about = "Buhin registry server")]
 struct Cli {
     /// Server data directory (overrides BUHIN_SERVER_HOME).
-    #[arg(long, global = true, env = "BUHIN_SERVER_HOME")]
+    #[arg(long, global = true)]
     home: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,

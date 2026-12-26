@@ -9,7 +9,6 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::body::Body;
 use axum::extract::connect_info::Connected;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{
@@ -182,15 +181,28 @@ impl HttpError {
                 Self::plain(status, error)
             }
             ErrorCode::Busy => Self::plain(StatusCode::SERVICE_UNAVAILABLE, error),
-            ErrorCode::Store => Self {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                error: Error::store(
-                    StoreReason::Corrupt,
-                    "the server database or a package file is damaged",
-                ),
-                close_connection: false,
-                log_cause: Some(format!("store error: {error}")),
-            },
+            ErrorCode::Store => {
+                let reason = error
+                    .details()
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .and_then(StoreReason::from_name)
+                    .unwrap_or(StoreReason::Corrupt);
+                let message = match reason {
+                    StoreReason::TooNew => "the server database was created by a newer version",
+                    StoreReason::Upgraded => "the server database was upgraded by a newer version",
+                    StoreReason::NotABuhinStore => {
+                        "the server database does not belong to buhin-server"
+                    }
+                    StoreReason::Corrupt => "the server database or a package file is damaged",
+                };
+                Self {
+                    status: StatusCode::INTERNAL_SERVER_ERROR,
+                    error: Error::store(reason, message),
+                    close_connection: false,
+                    log_cause: Some(format!("store error: {error}")),
+                }
+            }
             ErrorCode::Io | ErrorCode::Internal => Self {
                 status: StatusCode::INTERNAL_SERVER_ERROR,
                 error: Error::internal("an internal server error occurred"),
@@ -824,10 +836,6 @@ impl AsyncWrite for TimedStream {
     }
 }
 
-/// Unused-body placeholder helper to keep clippy happy across route modules.
-#[allow(dead_code)]
-pub(crate) fn _body_type(_: Body) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -875,5 +883,19 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("/secret/server/path/buhin.db"))
         );
+
+        for reason in [
+            StoreReason::TooNew,
+            StoreReason::Upgraded,
+            StoreReason::NotABuhinStore,
+            StoreReason::Corrupt,
+        ] {
+            let store_err =
+                HttpError::from_error(Error::store(reason, "details with /secret/path"));
+            assert_eq!(store_err.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(store_err.error.code(), ErrorCode::Store);
+            assert_eq!(store_err.error.details()["reason"], reason.as_str());
+            assert!(!store_err.error.message().contains("/secret/path"));
+        }
     }
 }
