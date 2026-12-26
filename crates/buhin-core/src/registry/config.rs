@@ -314,9 +314,7 @@ pub(crate) fn load_file(home: &Home) -> Result<RegistryFile> {
 pub(crate) fn save_file(home: &Home, config: &RegistryFile) -> Result<()> {
     let payload = serde_json::to_vec_pretty(config)
         .map_err(|error| Error::internal(format!("cannot encode registries.json: {error}")))?;
-    let tmp_path = home
-        .tmp()
-        .join(format!("registries-{}.tmp", Uuid::now_v7()));
+    let tmp_path = home.tmp().join(Uuid::now_v7().to_string());
     let write_result = write_private_temp(&tmp_path, &payload);
     if let Err(error) = write_result {
         let _ = fs::remove_file(&tmp_path);

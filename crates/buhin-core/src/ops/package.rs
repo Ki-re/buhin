@@ -96,7 +96,12 @@ impl Op for PackageExport {
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
         validate::long_text("description", &input.description)?;
         validate::line("author", &input.author)?;
-        let (parts, default_name) = selected_parts(tx, input)?;
+        let (selected, default_name) =
+            select_parts(tx, &input.part_ids, input.project.as_deref(), input.all)?;
+        let parts = selected
+            .into_iter()
+            .map(|part| manifest_part(part, input.include_stock))
+            .collect();
         let name = input.name.clone().unwrap_or(default_name);
         validate::name("name", &name)?;
         let manifest = Manifest {
@@ -153,13 +158,19 @@ fn attachment_count(manifest: &Manifest) -> usize {
     parts.map(|part| part.attachments.len()).sum()
 }
 
-/// The parts to export, and what the package is called when the caller does not say.
-fn selected_parts(tx: &Tx<'_>, input: &PackageExportInput) -> Result<(Vec<ManifestPart>, String)> {
+/// Selects parts by exactly one of `part_ids`, `project`, or `all`, and returns them along with
+/// the default package name (`project.name` or `"Buhin parts"`).
+pub(super) fn select_parts(
+    tx: &Tx<'_>,
+    part_ids: &[PartId],
+    project: Option<&str>,
+    all: bool,
+) -> Result<(Vec<Part>, String)> {
     const DEFAULT_NAME: &str = "Buhin parts";
-    let (field, ids, name) = match (input.part_ids.as_slice(), &input.project, input.all) {
+    let (field, ids, name) = match (part_ids, project, all) {
         ([_, ..], None, false) => {
             let mut seen = HashSet::new();
-            let ids = input.part_ids.iter().copied();
+            let ids = part_ids.iter().copied();
             let ids: Vec<_> = ids.filter(|id| seen.insert(*id)).collect();
             ("part_ids", ids, DEFAULT_NAME.to_owned())
         }
@@ -186,10 +197,7 @@ fn selected_parts(tx: &Tx<'_>, input: &PackageExportInput) -> Result<(Vec<Manife
             ),
         );
     }
-    let parts = ids.into_iter().map(|id| {
-        let part = load_part(tx, id)?;
-        Ok(manifest_part(part, input.include_stock))
-    });
+    let parts = ids.into_iter().map(|id| load_part(tx, id));
     Ok((parts.collect::<Result<_>>()?, name))
 }
 
@@ -203,7 +211,7 @@ fn active_bom_parts(tx: &Tx<'_>, project: ProjectId) -> Result<Vec<PartId>> {
     Ok(ids)
 }
 
-fn manifest_part(part: Part, include_stock: bool) -> ManifestPart {
+pub(super) fn manifest_part(part: Part, include_stock: bool) -> ManifestPart {
     let offers = part.offers.into_iter().filter(|offer| !offer.retired);
     let mut offers: Vec<_> = offers
         .map(|offer| ManifestOffer {
