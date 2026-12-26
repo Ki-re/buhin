@@ -1,15 +1,22 @@
 //! Package rows: insert, load by digest, page of parts, list (SERVER sections 4.3, 5.6, 5.10).
 
-use buhin_core::error::{Error, Result};
+use std::fs;
+use std::io;
+
+use buhin_core::error::{Error, Result, UnauthorizedReason};
 use buhin_core::id::PartId;
 use buhin_core::model::PartSummary;
-use buhin_core::registry::{NOTICE, PackageRef, PartPage, PublishedPackage, PublisherPackages};
+use buhin_core::registry::{
+    NOTICE, PackageRef, PartPage, PublishedPackage, PublisherPackages, Withdrawn,
+};
 use buhin_core::time::Timestamp;
+use buhin_core::validate;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::Serialize;
 
 use crate::db::ServerDb;
 use crate::db::accounts::find_account_by_name;
+use crate::home::ServerHome;
 
 /// One indexed part to insert with a package.
 #[derive(Debug, Clone)]
@@ -320,6 +327,91 @@ pub fn list_publisher_packages(
         notice: NOTICE.to_owned(),
         items,
         total,
+    })
+}
+
+/// Who is requesting a package withdrawal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WithdrawActor {
+    /// A publisher withdrawing one of their own packages over HTTP.
+    Publisher {
+        /// Account id of the authenticated token.
+        account_id: i64,
+    },
+    /// The operator withdrawing any package from the command line or during account removal.
+    Operator,
+}
+
+/// Withdraws a package in one `BEGIN IMMEDIATE` transaction, then removes its file (SERVER 4.6).
+///
+/// Idempotent: repeating a withdrawal returns the original `withdrawn_at`.
+pub fn withdraw_package(
+    db: &ServerDb,
+    home: &ServerHome,
+    digest: &str,
+    actor: WithdrawActor,
+) -> Result<Withdrawn> {
+    validate::sha256("digest", digest)?;
+    let tx = db.begin_write()?;
+    let Some(pkg) = load_package_by_digest(&tx, digest)? else {
+        return Err(Error::not_found("package", digest));
+    };
+    if let WithdrawActor::Publisher { account_id } = actor
+        && pkg.account_id != account_id
+    {
+        if pkg.withdrawn_at.is_some() {
+            return Err(Error::not_found("package", digest));
+        }
+        return Err(Error::unauthorized(
+            UnauthorizedReason::Owner,
+            "this package belongs to another account",
+        )
+        .with_hint("Only the account that published a package can withdraw it."));
+    }
+
+    let withdrawn_at = match pkg.withdrawn_at {
+        Some(existing) => existing,
+        None => {
+            let now = Timestamp::now();
+            let by = match actor {
+                WithdrawActor::Publisher { .. } => "publisher",
+                WithdrawActor::Operator => "operator",
+            };
+            tx.prepare_cached(
+                "DELETE FROM parts_fts WHERE rowid IN (SELECT seq FROM parts WHERE package_seq = ?1)",
+            )?
+            .execute([pkg.seq])?;
+            tx.prepare_cached(
+                "DELETE FROM part_params WHERE part_seq IN (SELECT seq FROM parts WHERE package_seq = ?1)",
+            )?
+            .execute([pkg.seq])?;
+            tx.prepare_cached("DELETE FROM parts WHERE package_seq = ?1")?
+                .execute([pkg.seq])?;
+            tx.prepare_cached(
+                "UPDATE packages
+                    SET name = '', description = '', author = '', generator = '',
+                        withdrawn_at = ?2, withdrawn_by = ?3
+                  WHERE seq = ?1",
+            )?
+            .execute(params![pkg.seq, now, by])?;
+            now
+        }
+    };
+    tx.commit()?;
+
+    // Best-effort file removal after commit; start-up clean-up handles any leftover file.
+    if let Ok(path) = home.package(digest) {
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => {}
+        }
+    }
+
+    Ok(Withdrawn {
+        digest: pkg.digest,
+        publisher: pkg.publisher,
+        withdrawn_at,
     })
 }
 
