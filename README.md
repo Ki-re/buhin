@@ -215,8 +215,8 @@ they never drift apart. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Status
 
-`v0.3.0` is released. Further hardening work is tracked in [docs/SPEC.md](docs/SPEC.md)
-and GitHub issue #64.
+`v0.3.0` is released. Further work is tracked in [docs/SPEC.md](docs/SPEC.md)
+and GitHub issues.
 
 | Milestone | Scope | State |
 |---|---|---|

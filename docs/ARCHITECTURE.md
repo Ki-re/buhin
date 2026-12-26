@@ -324,7 +324,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Validation | `validate.rs` | Field limits (table below) and URL rules, used by operation input and by package import alike |
 | Model | `model.rs` | The shared shapes (below), `serde` + `JsonSchema`, used with the same field names by every operation and by the package manifest |
 | `Patch<T>`, `non_null` | `patch.rs` | `Patch<T>`: three-state field for updates (absent = keep, `null` = clear, value = set) with its JSON Schema. `non_null`: deserializer for an optional update field that cannot be cleared (absent = keep, value = set, `null` = error) |
-| `Home` | `home.rs` | Resolves `BUHIN_HOME` to an absolute directory; knows every path in the store |
+| `Home` | `home.rs` | Resolves `BUHIN_HOME` to an absolute directory; knows every path in the store. Mode `0700` rules for a new home live in section 2 |
 | `Database`, `Schema` | `database.rs` | Shared SQLite open protocol, migrations, busy retries, version check, `begin(behavior)` and `connection_mut()` (section 2) |
 | Store | `store/mod.rs` | Creates the store directories and delegates to `database.rs` (section 2) |
 | Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2). `retry_transient(access)`, public: repeats a file access that Windows denies for a moment |
@@ -579,9 +579,11 @@ Idempotency rows are kept forever in version 1.
     empty file, and content that arrives between this check and the rename, is replaced.
   - The checks of a source and of a destination use the path twice, so the caller must not
     move or relink the directories of a path during the call.
-  - A drive letter that the user mapped to a share, and a link or junction on a local disk
-    that leads to a share, are the user's own configuration and are followed. `BUHIN_HOME`
-    and `--home` are too, and are not checked.
+  - A drive letter that the user mapped to a share, a mapped printer port (such as `LPT1` on
+    Windows versions that resolve `C:\x\LPT1` as the port), and a link or junction on a local disk
+    that leads to a share, are the user's own configuration and are followed. `BUHIN_HOME`,
+    `--home`, and CLI `--json-file` are too, and are not checked (an MCP client cannot reach
+    `--json-file`).
   - `//?/C:/…`, the long form of a drive written with `/`, is `invalid_input` as a path of an
     operation, because its text is that of a share. `C:/…` and `\\?\C:\…` are accepted.
   - The store checks its home, `blobs/`, each fan-out directory inside `blobs/`, and `tmp/`

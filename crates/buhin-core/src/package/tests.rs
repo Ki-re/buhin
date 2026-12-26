@@ -1174,6 +1174,41 @@ fn the_manifest_has_a_cap_whatever_size_is_declared() {
 }
 
 #[test]
+fn entries_with_excess_compressed_bytes_are_rejected() {
+    let manifest = sample().to_string().into_bytes();
+    let mut bytes = package_of(&manifest);
+    declare_size(&mut bytes, "manifest.json", 0);
+    let error = open(bytes).unwrap_err();
+    assert_invalid(&error, "");
+    assert!(error.message().contains("more compressed bytes"), "{error}");
+
+    // An attachment blob whose compressed bytes exceed its manifest size plus allowance.
+    let big_data: Vec<u8> = (0u32..512).map(|i| i.wrapping_mul(73) as u8).collect();
+    let big_hash = sha256_hex(&big_data);
+    let big_name = format!("blobs/{big_hash}");
+    let small = sample_with("/parts/0/attachments", json!([attachment(0, 0, &big_hash)]));
+    let mut zip_bytes = zip_entries([
+        ("manifest.json", small.to_string().as_bytes()),
+        (&big_name, &big_data),
+    ]);
+    declare_size(&mut zip_bytes, &big_name, 0);
+    let error = open(zip_bytes).unwrap_err();
+    assert_invalid(&error, "/parts/0/attachments/0/sha256");
+    assert!(error.message().contains("more compressed bytes"), "{error}");
+
+    // Normal incompressible data stays well within the allowance.
+    let ok_manifest = sample_with(
+        "/parts/0/attachments",
+        json!([attachment(0, big_data.len() as u64, &big_hash)]),
+    );
+    let ok_zip = zip_entries([
+        ("manifest.json", ok_manifest.to_string().as_bytes()),
+        (&big_name, &big_data),
+    ]);
+    open(ok_zip).unwrap();
+}
+
+#[test]
 fn all_blobs_together_are_limited() {
     let size = 256 * 1024 * 1024;
     let list = |count: usize| -> Value {

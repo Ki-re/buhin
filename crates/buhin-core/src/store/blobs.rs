@@ -99,6 +99,8 @@ impl BlobStore {
     /// Removes the temp files that killed processes left. Best effort: the next call tries again.
     ///
     /// Anything else is not ours: the directory can have files of others, or be a link to theirs.
+    /// `std` has no safe `openat` + `fdopendir` without `unsafe`, so a narrow window remains
+    /// between checking `tmp` and listing it; it reaches only old UUID-named regular files.
     fn sweep(&self) {
         let tmp = self.home.tmp();
         if !fs::symlink_metadata(&tmp).is_ok_and(|metadata| metadata.is_dir()) {
@@ -106,12 +108,14 @@ impl BlobStore {
         }
         let now = SystemTime::now();
         for entry in fs::read_dir(tmp).into_iter().flatten().flatten() {
-            let stale = entry
-                .metadata()
-                .and_then(|metadata| Ok((metadata.is_file(), metadata.modified()?)))
-                .is_ok_and(|(is_file, at)| {
-                    is_file && now.duration_since(at).is_ok_and(|age| age > STALE_AFTER)
-                });
+            // Use `file_type` and `symlink_metadata` so a symlink inside `tmp` is never followed.
+            let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+            let stale = is_file
+                && fs::symlink_metadata(entry.path())
+                    .and_then(|metadata| Ok((metadata.is_file(), metadata.modified()?)))
+                    .is_ok_and(|(is_file, at)| {
+                        is_file && now.duration_since(at).is_ok_and(|age| age > STALE_AFTER)
+                    });
             if stale && entry.file_name().to_str().is_some_and(is_temp_name) {
                 let _ = fs::remove_file(entry.path());
             }
@@ -332,6 +336,23 @@ mod tests {
             let exists = home.home().tmp().join(name).exists();
             assert_eq!(exists, *stays, "{name} {age:?}");
         }
+        assert_store_consistent(home.home());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sweep_does_not_follow_or_remove_symlinks() {
+        let home = TestHome::new();
+        let buhin = home.open();
+        let target = home.home().root().join("outside");
+        let file = File::create_new(&target).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(25 * 60 * 60))
+            .unwrap();
+        let link = home.home().tmp().join(Uuid::now_v7().to_string());
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        buhin.env().blobs().put(b"x".as_slice(), "path").unwrap();
+        assert!(fs::symlink_metadata(&link).is_ok());
+        assert!(target.exists());
         assert_store_consistent(home.home());
     }
 }
