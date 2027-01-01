@@ -909,6 +909,12 @@ address or the token. `buhin serve` ignores `BUHIN_URL`: it always serves a loca
 `schema` and `guide` answer from the registry of the binary and contact nobody. The `tools/list`
 of `buhin mcp` leaves out what the remote store does not offer.
 
+**What changes in the HTTP API above.** The limit of a call is 8 MiB instead of 1 MiB, the
+longest line of the MCP server, so that every call that fits there fits here. Operations with a
+path are served too, but only as *Files* below says. `X-Buhin-Actor` is read as UTF-8. On the
+files route `package_invalid` is 422, because there the caller sent the package. The paragraphs
+above change with the implementation.
+
 **One seam.** `Session` has a local or a remote store, and single calls, `batch` and `mcp` all
 call through it. Nothing above `Session` knows which one it is. Input is still read with the
 schemas of the client; the server alone validates it.
@@ -916,16 +922,19 @@ schemas of the client; the server alone validates it.
 **Client.** It is blocking, sits next to the registry client and shares with it, through one
 function each, the HTTP agent, the rules for a base URL and the mapping of transport errors.
 - `https`, or `http` to a loopback host. No redirects. Connect within 10 seconds; a JSON call
-  ends within 120 seconds; a file transfer within 10 minutes, and it fails after 30 seconds
-  without progress. An answer of more than 64 MiB of JSON is refused.
-- One agent per process, so that `batch` and `mcp` reuse a connection. A request is never sent
-  again by the client, on a connection that the server closed either.
+  ends within 120 seconds. An answer of more than 64 MiB of JSON is refused.
+- A file transfer has no total limit, because a slow line may need long for 256 MiB. It fails
+  after 30 seconds in which no byte moves. That limit does not run while the server works: between
+  the last byte of the request and the first of the answer, 10 minutes are allowed.
+- One agent per process that keeps its connection, so that `batch` and `mcp` reuse it; the one
+  of the registry client keeps none. A request is never sent again by the client, on a
+  connection that the server closed either.
 - The token follows the rule of `buhin serve` (at least 32 printable ASCII characters), not that
   of a registry token. Without `BUHIN_TOKEN` no header is sent, which a loopback server accepts.
-- The actor goes in `X-Buhin-Actor` as UTF-8, which the server has to accept beyond ASCII. An
-  empty one is not sent and the server records `http`. The idempotency key of a write goes into
-  the input, because a header cannot carry every valid key; a key that is in both places and
-  differs is `invalid_input`, as with a local store.
+- The actor goes in `X-Buhin-Actor` as UTF-8. The client checks it first, because the server
+  ignores an invalid one. An empty one is not sent and the server records `http`. The
+  idempotency key of a write goes into the input, because a header cannot carry every valid key;
+  a key that is in both places and differs is `invalid_input`, as with a local store.
 
 **Errors**, in this order:
 
@@ -940,40 +949,47 @@ function each, the HTTP agent, the rules for a base URL and the mapping of trans
 When the request of a write may have arrived and no answer did, the hint says that the call may
 have taken effect, and to repeat it with the same idempotency key or else to read the state first.
 
-**Size of a call.** The limit of `POST /api/v1/ops/<op>` rises from 1 MiB to 8 MiB, the longest
-line of the MCP server, so that every call that fits there fits here.
-
 **Files.** `POST /api/v1/files/<op>` serves the operations with `PATHS != None`, under rules 1,
-2 and 6 and with the bearer token only, never the cookie. The body of a request and of a success
-is one line of compact JSON, a line feed, then the bytes of the file, if any, to the end;
-`Content-Length` is required both ways, so a cut transfer is noticed. Its type is
-`application/vnd.buhin.call`, which a page of another site cannot send without asking first. An
-error is an ordinary JSON error.
+2 and 6; when the server has a token, it is the bearer token, never the cookie. The body of a
+request and of a success is one line of compact JSON, a line feed, then the bytes of the file,
+if any, to the end; `Content-Length` is required both ways, so a cut transfer is noticed. The
+line has the limits of a JSON call. A request with a file has `Expect: 100-continue`, so that a
+wrong token is answered before the file is sent. Its type is `application/vnd.buhin.call`, which
+a page of another site cannot send without asking first. An error is an ordinary JSON error.
 
 - *Reads* (`attachment_add`, `package_inspect`, `package_import`). The line is the input as the
   caller gave it, `path` included. The client checks and opens the path under the rules for a
-  source. The server stores the bytes in `tmp/upload-<random>` and gives that file to the call
-  beside the input. The operation reads the file, and uses `path` only for the default name and for the
-  request hash. So a repeated call has the same hash, and R33 holds.
-  If the file is gone and the call has a key, the client sends the line alone: the server answers
-  a recorded call, else `io`.
+  source. The server stores the bytes in `tmp/upload-<random>`, the *stand-in*, and gives it to
+  the call beside the input. The operation reads the stand-in, and uses `path` only for the
+  default name and for the request hash. So a repeated call has the same hash, and R33 holds. If
+  the file is gone and the call has a key, the client sends the line alone. The stand-in is then
+  a path where nothing exists, never none: the server answers a recorded call, else `io`.
 - *Writes* (`attachment_export`, `package_export`). The client checks `dest` first. The server
-  lets the operation write to `tmp/upload-<random>` and answers with the output and the file. The
-  client writes the file through the writer for a destination and puts the local path in the
-  output.
+  lets the operation write to a stand-in and answers with the output and the file. With a
+  stand-in, `path` in the output is the name that the file gets in a directory, which only the
+  operation knows. The client writes the file through the writer for a destination, under that
+  name when `dest` is a directory, and puts the local path in the output.
 
 The size limits are those of the web view's uploads. The file is removed when the call ends.
 
-**Primitives this needs** (one primitive request): a constructor of `Error` from its wire form;
-`CallMeta` with an optional file that stands for the path of the input; `write_dest` and
-`open_source` for the client; the shared parts of the HTTP client. No schema change, dependency
-or error code.
+**Primitives this needs** (one primitive request):
+- `Error` from its wire form.
+- The stand-in: an optional path that the caller of `Buhin::call` gives, that `Env` carries to
+  `prepare` and `run`, and that `open_source` and `write_dest` use instead of the path of the input.
+  They then do not judge that path, which can have the form of another system.
+- `open_source`, `write_dest` and `write_out` for a client: a home that does not exist protects
+  nothing and is no error. Today `write_out` fails with `io` there, and `--out` needs it.
+- The shared parts of the HTTP client: the agent with its timeouts, the base URL, transport errors.
+
+The client is part of the cargo feature `registry`, which has the HTTP library. No schema
+change, dependency or error code.
 
 **Tests.** The suites of the CLI for single calls, `batch` and `mcp` also run against a real
 `buhin serve`. In addition: no local store appears; no server, a wrong token, a redirect, an
 answer that is cut, endless or not JSON; an answer lost after the commit, then the same key;
 two clients that take the last piece of stock; each file operation with a path that exists only
-on the client.
+on the client; a call without a local home, `--out` included; an export into a directory; an
+actor beyond ASCII and an invalid one; an import that works longer than 30 seconds.
 
 ## 8. Testing strategy
 

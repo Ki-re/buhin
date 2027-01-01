@@ -47,7 +47,8 @@ offers upload and download for the same purpose. Operations that reach another m
 or manage which ones are reached, are not offered over HTTP either.
 
 With a remote store (R45) the CLI and the MCP server call the operations of a server
-instead of a local store. A path still names a file of the machine the caller is on.
+instead of a local store. A path still names a file of the machine the caller is on: the
+client and the server exchange the file, and the path itself is never opened by the server.
 
 | Interface | Use |
 |---|---|
@@ -304,7 +305,10 @@ Each requirement is verified by an automated test unless marked (manual).
 - R45. With `BUHIN_URL` set to the address of a `buhin serve`, and `BUHIN_TOKEN` to its token,
   `buhin <op>`, `buhin batch` and `buhin mcp` use the store of that server. Inputs, outputs,
   errors and exit codes are those of a local store, with the differences that R46 to R50 name.
-- R46. While a remote store is selected, no call reads, creates or changes a local store. When
+  A call without an actor is recorded as `http`. The server has the version of the client or a
+  later one.
+- R46. While a remote store is selected, no call opens, creates or changes a local store; a
+  destination inside one is still refused. When
   the server cannot be used the call fails with `unavailable` or `unauthorized`; it never falls
   back. `--home` selects a local store for one call and wins over `BUHIN_URL`, which wins over
   `BUHIN_HOME`.
