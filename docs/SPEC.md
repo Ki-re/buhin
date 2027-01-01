@@ -305,8 +305,7 @@ Each requirement is verified by an automated test unless marked (manual).
 - R45. With `BUHIN_URL` set to the address of a `buhin serve`, and `BUHIN_TOKEN` to its token,
   `buhin <op>`, `buhin batch` and `buhin mcp` use the store of that server. Inputs, outputs,
   errors and exit codes are those of a local store, with the differences that R46 to R50 name.
-  A call without an actor is recorded as `http`. The server has the version of the client or a
-  later one.
+  A server that is too old for the client is refused before the call has an effect.
 - R46. While a remote store is selected, no call opens, creates or changes a local store; a
   destination inside one is still refused. When
   the server cannot be used the call fails with `unavailable` or `unauthorized`; it never falls

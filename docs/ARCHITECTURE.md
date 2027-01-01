@@ -909,11 +909,10 @@ address or the token. `buhin serve` ignores `BUHIN_URL`: it always serves a loca
 `schema` and `guide` answer from the registry of the binary and contact nobody. The `tools/list`
 of `buhin mcp` leaves out what the remote store does not offer.
 
-**What changes in the HTTP API above.** The limit of a call is 8 MiB instead of 1 MiB, the
-longest line of the MCP server, so that every call that fits there fits here. Operations with a
-path are served too, but only as *Files* below says. `X-Buhin-Actor` is read as UTF-8. On the
-files route `package_invalid` is 422, because there the caller sent the package. The paragraphs
-above change with the implementation.
+**One route.** Every call of a remote store is `POST /api/v1/call`, whether it has a file or not.
+The API for other programs, `/api/v1/ops`, stays as it is: its limit, its headers and the
+operations it serves. A server from before v0.4 does not have the route and answers 404, so an old
+server is noticed before anything happens, and nothing has to be asked first.
 
 **One seam.** `Session` has a local or a remote store, and single calls, `batch` and `mcp` all
 call through it. Nothing above `Session` knows which one it is. Input is still read with the
@@ -931,16 +930,16 @@ function each, the HTTP agent, the rules for a base URL and the mapping of trans
   connection that the server closed either.
 - The token follows the rule of `buhin serve` (at least 32 printable ASCII characters), not that
   of a registry token. Without `BUHIN_TOKEN` no header is sent, which a loopback server accepts.
-- The actor goes in `X-Buhin-Actor` as UTF-8. The client checks it first, because the server
-  ignores an invalid one. An empty one is not sent and the server records `http`. The
-  idempotency key of a write goes into the input, because a header cannot carry every valid key;
-  a key that is in both places and differs is `invalid_input`, as with a local store.
+- The actor and the idempotency key go in the call, not in headers, which cannot carry every
+  valid one. An invalid actor is `invalid_input`, and an empty one stays empty, as with a local
+  store.
 
 **Errors**, in this order:
 
 | Answer | Error |
 |---|---|
 | 401 | `unauthorized`, reason `token` |
+| 404 `not_found` of kind `address` | `unavailable`, reason `response`; the hint says to update the server |
 | An error object with a code of section 6 | That error, unchanged |
 | 502, 503 or 504 without one | `unavailable`, reason `network` |
 | Not reachable, or too late | `unavailable`, reason `network` or `timeout` |
@@ -949,16 +948,25 @@ function each, the HTTP agent, the rules for a base URL and the mapping of trans
 When the request of a write may have arrived and no answer did, the hint says that the call may
 have taken effect, and to repeat it with the same idempotency key or else to read the state first.
 
-**Files.** `POST /api/v1/files/<op>` serves the operations with `PATHS != None`, under rules 1,
-2 and 6; when the server has a token, it is the bearer token, never the cookie. The body of a
-request and of a success is one line of compact JSON, a line feed, then the bytes of the file,
-if any, to the end; `Content-Length` is required both ways, so a cut transfer is noticed. The
-line has the limits of a JSON call. A request with a file has `Expect: 100-continue`, so that a
-wrong token is answered before the file is sent. Its type is `application/vnd.buhin.call`, which
-a page of another site cannot send without asking first. An error is an ordinary JSON error.
+**A call.** The body of a request and of a success is one line of compact JSON, a line feed, then
+the bytes of a file, if any, to the end. `Content-Length` is required both ways, so a cut transfer
+is noticed. The type is `application/vnd.buhin.call`, which a page of another site cannot send
+without asking first. Rules 1, 2 and 6 hold; when the server has a token, it is the bearer token,
+never the cookie. An error is an ordinary JSON error with the status of the API above, except that
+`package_invalid` is 422, because the caller sent the package.
 
-- *Reads* (`attachment_add`, `package_inspect`, `package_import`). The line is the input as the
-  caller gave it, `path` included. The client checks and opens the path under the rules for a
+- The line of a request is `{"protocol": 1, "op", "input", "actor"?, "idempotency_key"?}`, at most
+  8 MiB, the longest line of the MCP server. Another `protocol` is
+  `invalid_input` for the field `protocol`, with a hint to update the older side, and so is an
+  unknown field of the line for that field. The line of an answer is the
+  output of the operation.
+- A request with a file has `Expect: 100-continue`, so that a wrong token is answered before the
+  file is sent.
+- Operations with `NETWORK` are `unknown_op`. One with a path is served only as follows; a file
+  with any other operation is `invalid_input`.
+
+- *Reads* (`attachment_add`, `package_inspect`, `package_import`). `input` is what the caller
+  gave, `path` included. The client checks and opens the path under the rules for a
   source. The server stores the bytes in `tmp/upload-<random>`, the *stand-in*, and gives it to
   the call beside the input. The operation reads the stand-in, and uses `path` only for the
   default name and for the request hash. So a repeated call has the same hash, and R33 holds. If
@@ -990,7 +998,8 @@ change, dependency or error code.
 answer that is cut, endless or not JSON; an answer lost after the commit, then the same key;
 two clients that take the last piece of stock; each file operation with a path that exists only
 on the client; a call without a local home, `--out` included; an export into a directory; an
-actor beyond ASCII and an invalid one; an import that works longer than 30 seconds.
+actor beyond ASCII, an invalid and an empty one; a server without the route and one with another
+`protocol`; an import that works longer than 30 seconds.
 
 ## 8. Testing strategy
 
