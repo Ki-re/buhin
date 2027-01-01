@@ -247,4 +247,9 @@ These operations exist today:
 - [Registry server](docs/SERVER.md) — specification of the v0.3 marketplace
 - [Operator guide](docs/OPERATOR.md) — deploying, securing, backing up, and upgrading `buhin-server`
 - [Design system](docs/DESIGN.md) — components and rules of the web view
-- [Contributing](AGENTS.md) — rules for contributors and agents
+- [Contributing](CONTRIBUTING.md) — how to set up, find a task and send a change
+- [Rules](AGENTS.md) — architecture, engineering and review rules for people and agents
+
+## License
+
+[MIT](LICENSE). Buhin is built with the help of coding agents.
