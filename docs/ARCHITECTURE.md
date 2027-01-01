@@ -951,15 +951,23 @@ function each, the HTTP agent, the rules for a base URL and the mapping of trans
 | Answer | Error |
 |---|---|
 | 401 | `unauthorized`, reason `token` |
+| 502 or 504, whatever the body: a proxy answers so, never `buhin serve` | `unavailable`, reason `network` |
+| An error object that contains the token | `unavailable`, reason `response` |
 | 404 `not_found` of kind `address` | `unavailable`, reason `response`; the hint says to check the address or update the server |
 | An error object with a code of section 6 | That error, unchanged |
-| 502, 503 or 504 without one | `unavailable`, reason `network` |
+| 503 without one | `unavailable`, reason `network` |
+| 413 without one | `unavailable`, reason `response`; the hint says to raise the limit of the proxy to 8 MiB |
 | Not reachable, or too late | `unavailable`, reason `network` or `timeout` |
 | Anything else, redirects and success that is not JSON included | `unavailable`, reason `response` |
 
+The token is looked for in every decoded string and key of an error object, because it may contain
+`"` or `\`; the output of an operation is stored data and is not searched.
+
 When the request of a write may have arrived and no answer did, the hint says that the call may
 have taken effect, and to repeat it with the same idempotency key or else to read the state first.
-An answer that cannot be used counts as none when its status is 2xx or 5xx.
+An answer that cannot be used counts as none when its status is 2xx or 5xx. Without an answer, the
+request may have arrived once the HTTP library has taken from its body, which it does after the
+connection, the TLS handshake and the head.
 
 **A call.** The body of a request and of a success is one line of compact JSON, a line feed, then
 the bytes of a file, if any, to the end. `Content-Length` is required both ways, so a cut transfer

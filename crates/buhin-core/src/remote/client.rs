@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
-use ureq::Agent;
+use ureq::{Agent, SendBody};
 
 use super::{CALL_MEDIA_TYPE, CALL_PATH, MAX_CALL_LINE, PROTOCOL};
 use crate::error::{Error, ErrorCode, Result, UnauthorizedReason, UnavailableReason};
@@ -31,7 +31,7 @@ const MAY_HAVE_HAPPENED: &str = "The call may have taken effect. Repeat it with 
 pub struct Remote {
     agent: Agent,
     url: String,
-    authorization: Option<String>,
+    token: Option<String>,
     max_answer: u64,
 }
 
@@ -54,6 +54,23 @@ struct Line<'a> {
     actor: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     idempotency_key: Option<&'a str>,
+}
+
+/// The body of a request, which knows whether the HTTP library took any of it.
+///
+/// The library does so after the connection, the TLS handshake and the head of the request, and
+/// before it sends what it took. So a body that was not used did not arrive; one that was used may
+/// have.
+struct Body<'a> {
+    line: &'a [u8],
+    is_used: bool,
+}
+
+impl Read for Body<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.is_used = true;
+        self.line.read(buffer)
+    }
 }
 
 /// Why a call has no output.
@@ -93,7 +110,7 @@ impl Remote {
         Ok(Self {
             agent: http::agent(&base_url, timeouts, true),
             url: base_url + CALL_PATH,
-            authorization: token.map(|token| format!("Bearer {token}")),
+            token: token.map(str::to_owned),
             max_answer: MAX_ANSWER,
         })
     }
@@ -138,16 +155,23 @@ impl Remote {
             .agent
             .post(&self.url)
             .header("Content-Type", CALL_MEDIA_TYPE)
+            .header("Content-Length", line.len())
             // A server that refuses the token, or is too old, answers without reading the body and
             // closes the connection, which can destroy its answer while the body is on its way.
             .header("Expect", "100-continue");
-        if let Some(authorization) = &self.authorization {
-            request = request.header("Authorization", authorization);
+        if let Some(token) = &self.token {
+            request = request.header("Authorization", format!("Bearer {token}"));
         }
-        let response = request.send(line).map_err(|error| Failure {
-            error: no_answer(http::transport_reason(&error)),
-            may_have_happened: !is_before_sending(&error),
-        })?;
+        let mut body = Body {
+            line,
+            is_used: false,
+        };
+        let response = request
+            .send(SendBody::from_reader(&mut body))
+            .map_err(|error| Failure {
+                error: no_answer(http::transport_reason(&error)),
+                may_have_happened: body.is_used,
+            })?;
 
         let status = response.status().as_u16();
         // With any other status somebody refused the call, or sent it elsewhere.
@@ -164,6 +188,10 @@ impl Remote {
                 )
                 .with_hint("Set BUHIN_TOKEN to the token that `buhin serve` uses."),
             ));
+        }
+        // Only a proxy answers so, never `buhin serve`. What it says is not the server's error.
+        if matches!(status, 502 | 504) {
+            return Err(fail(no_answer(UnavailableReason::Network)));
         }
         let header = |name| response.headers().get(name)?.to_str().ok();
         let length = header("content-length").and_then(|length| length.parse::<u64>().ok());
@@ -194,6 +222,14 @@ impl Remote {
             && let Ok(body) = serde_json::from_slice(&body)
             && let Some(error) = Error::from_wire(&body)
         {
+            // A token with a `"` or `\` is escaped in the text, so the decoded error is searched.
+            if self
+                .token
+                .as_deref()
+                .is_some_and(|token| contains(&body, token))
+            {
+                return Err(fail(unusable(status)));
+            }
             let is_address = error
                 .details()
                 .get("kind")
@@ -211,10 +247,13 @@ impl Remote {
                 may_have_happened: false,
             });
         }
-        Err(fail(if matches!(status, 502..=504) {
-            no_answer(UnavailableReason::Network)
-        } else {
-            unusable(status)
+        Err(fail(match status {
+            503 => no_answer(UnavailableReason::Network),
+            413 => unusable(status).with_hint(
+                "A proxy in front of `buhin serve` refuses a call of this size. Raise its limit for \
+                 the body of a request to 8 MiB, or split the call into smaller ones.",
+            ),
+            _ => unusable(status),
         }))
     }
 }
@@ -237,18 +276,15 @@ fn why_not(operation: &Operation) -> Option<&'static str> {
     }
 }
 
-/// Whether the error came before any byte of the request was sent.
-fn is_before_sending(error: &ureq::Error) -> bool {
-    use ureq::{Error, Timeout};
-
-    match error {
-        Error::HostNotFound
-        | Error::ConnectionFailed
-        | Error::ConnectProxyFailed(_)
-        | Error::BadUri(_)
-        | Error::Timeout(Timeout::Resolve | Timeout::Connect) => true,
-        Error::Io(error) => error.kind() == std::io::ErrorKind::ConnectionRefused,
-        _ => false,
+/// Whether the decoded JSON has `text` in a string or a key.
+fn contains(json: &Value, text: &str) -> bool {
+    match json {
+        Value::String(string) => string.contains(text),
+        Value::Array(items) => items.iter().any(|item| contains(item, text)),
+        Value::Object(members) => members
+            .iter()
+            .any(|(key, value)| key.contains(text) || contains(value, text)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
     }
 }
 

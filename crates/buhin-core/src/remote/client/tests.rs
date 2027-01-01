@@ -246,12 +246,16 @@ fn a_lost_or_unusable_answer_says_that_a_write_may_have_happened() {
     let no_length = b"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.buhin.call\r\n\
                       Connection: close\r\n\r\n{}\n";
     let html = |status| answer(status, "text/html", "<p>proxy</p>");
+    // `buhin serve` never answers with 502 or 504, so this is not its error.
+    let theirs = json!({"code": "busy", "message": "m", "hint": "h", "retryable": true});
     for (bytes, reason) in [
         (Vec::new(), "network"),
         (cut, "network"),
         (html("502 Bad Gateway"), "network"),
         (html("503 Service Unavailable"), "network"),
         (html("504 Gateway Timeout"), "network"),
+        (error("502 Bad Gateway", &theirs), "network"),
+        (error("504 Gateway Timeout", &theirs), "network"),
         (html("500 Internal Server Error"), "response"),
         (html("200 OK"), "response"),
         (answer("200 OK", "application/json", "{}\n"), "response"),
@@ -301,6 +305,11 @@ fn a_refused_call_had_no_effect() {
             "BUHIN_URL",
         ),
         (moved.into(), "unavailable", "BUHIN_URL"),
+        (
+            answer("413 Content Too Large", "text/html", "<p>proxy</p>"),
+            "unavailable",
+            "proxy in front of `buhin serve` refuses a call of this size",
+        ),
     ] {
         for error in errors(&bytes) {
             assert_eq!(error.code().as_str(), code);
@@ -319,6 +328,44 @@ fn a_refused_call_had_no_effect() {
     }
     let [read, _] = errors(&error("404 Not Found", &part));
     assert_eq!(Some(read), Error::from_wire(&part));
+}
+
+#[test]
+fn an_error_with_the_token_is_not_passed_on() {
+    let token = r#"0123456789"abcdef\0123456789abcdef"#;
+    let text = format!("Bearer {token}!");
+    let in_address = json!({"kind": "address", "id": text});
+    let error_with = |member: &str, value: Value| {
+        let mut error = json!({
+            "code": "not_found", "message": "m", "details": {"kind": "part"}, "retryable": false,
+        });
+        error[member] = value;
+        error
+    };
+    for (status, body) in [
+        ("404 Not Found", error_with("message", json!(text))),
+        ("404 Not Found", error_with("hint", json!(text))),
+        ("404 Not Found", error_with("details", in_address)),
+        (
+            "500 Internal Server Error",
+            error_with("details", json!({"a": [1, {"b": text}]})),
+        ),
+        (
+            "503 Service Unavailable",
+            error_with("details", json!({"a": {text.as_str(): null}})),
+        ),
+    ] {
+        let server = Server::new(vec![Act::SendAndClose(error(status, &body))]);
+        let remote = Remote::new(&server.url, Some(token)).unwrap();
+        let error = call(&remote, "stock_add").unwrap_err();
+        server.requests();
+        let status: u16 = status[..3].parse().unwrap();
+        let mut expected = unusable(status);
+        if status >= 500 {
+            expected = expected.with_hint(MAY_HAVE_HAPPENED);
+        }
+        assert_eq!(error, expected, "{body}");
+    }
 }
 
 #[test]
@@ -372,6 +419,52 @@ fn a_server_that_is_not_there_got_nothing() {
     assert!(error.retryable());
     assert!(!may_have_happened(&error));
     assert!(error.hint().unwrap().contains("BUHIN_URL"));
+}
+
+#[test]
+fn a_host_name_that_does_not_resolve_got_nothing() {
+    // No label is longer than 63 characters, so no name server has to be asked.
+    let url = format!("https://{}.example.com", "a".repeat(64));
+    let error = call(&Remote::new(&url, None).unwrap(), "stock_add").unwrap_err();
+    assert_eq!(error.details()["reason"], "network");
+    assert_eq!(error.hint(), Some(CHECK_ADDRESS));
+}
+
+#[test]
+fn only_a_body_that_was_taken_may_have_had_an_effect() {
+    let plain: &[u8] = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+    for (scheme, bytes, expected) in [
+        // The TLS handshake fails.
+        ("https", &b""[..], false),
+        ("https", plain, false),
+        // The server closes after the head.
+        ("http", b"", false),
+        // It asks for the body and does not say what became of it.
+        ("http", b"HTTP/1.1 100 Continue\r\n\r\n", true),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("{scheme}://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut received = Vec::new();
+            // All there is before the client waits: its first TLS message, or the head.
+            while !received.ends_with(b"\r\n\r\n") {
+                let mut buffer = [0; 4096];
+                let length = stream.read(&mut buffer).unwrap();
+                received.extend(&buffer[..length]);
+                if scheme == "https" {
+                    break;
+                }
+            }
+            send(&mut stream, bytes);
+        });
+        let error = call(&Remote::new(&url, None).unwrap(), "stock_add").unwrap_err();
+        server.join().unwrap();
+        let case = format!("{scheme} {}", String::from_utf8_lossy(bytes));
+        assert_eq!(error.code(), ErrorCode::Unavailable, "{case}");
+        assert_eq!(error.details()["reason"], "network", "{case}");
+        assert_eq!(may_have_happened(&error), expected, "{case}");
+    }
 }
 
 #[test]

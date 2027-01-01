@@ -198,8 +198,9 @@ One computer has the inventory and runs `buhin serve`. On the others, the comman
 v0.3.1; both sides need a build that has it.
 
 On the computer with the inventory, serve it behind a proxy that has a TLS certificate and
-passes the `Host` header on. Give it a token of at least 32 characters, such as the output of
-`openssl rand -hex 32`, in the variable `BUHIN_TOKEN`:
+passes the `Host` header on. The proxy must accept request bodies of 8 MiB, the largest call; some
+accept only 1 MiB unless you raise the limit. Give `buhin serve` a token of at least 32
+characters, such as the output of `openssl rand -hex 32`, in the variable `BUHIN_TOKEN`:
 
 ```sh
 buhin serve --bind 0.0.0.0:7341 --public-origin https://buhin.example.com
