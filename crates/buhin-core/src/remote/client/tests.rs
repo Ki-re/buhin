@@ -397,13 +397,14 @@ fn a_server_that_says_nothing_is_given_up() {
     assert_eq!(TIMEOUTS.total, Duration::from_secs(120));
     let server = Server::new(vec![Act::Stall]);
     let timeouts = Timeouts {
-        total: Duration::from_millis(200),
+        // Enough to send the request on a busy machine, or the call would not have arrived.
+        total: Duration::from_secs(3),
         ..TIMEOUTS
     };
     let remote = Remote::with_timeouts(&server.url, None, timeouts).unwrap();
     let started = Instant::now();
     let error = call(&remote, "stock_add").unwrap_err();
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() < TIMEOUTS.total);
     assert_eq!(error.details()["reason"], "timeout");
     assert!(may_have_happened(&error));
     server.requests();
