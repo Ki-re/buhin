@@ -112,7 +112,7 @@ impl Opened {
 /// Opens a package file at `path` and checks everything in it. Stores nothing.
 pub(super) fn open(env: &Env, path: &str) -> Result<Opened> {
     // The limits of the format are on what the file contains.
-    let file = files::open_source(env.home(), "path", path, |_, _| Ok(()))?;
+    let file = files::open_source(env, "path", path, |_, _| Ok(()))?;
     open_file(file)
 }
 

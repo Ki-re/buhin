@@ -130,6 +130,7 @@ fn meta(headers: &HeaderMap) -> Result<CallMeta> {
     Ok(CallMeta {
         actor: actor.to_owned(),
         idempotency_key,
+        stand_in: None,
     })
 }
 

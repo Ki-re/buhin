@@ -301,6 +301,7 @@ impl Server {
         let meta = CallMeta {
             actor: self.actor.clone().or(client_name).unwrap_or_default(),
             idempotency_key: None,
+            stand_in: None,
         };
         let (text, is_error) = match self.session.call(name, arguments, &meta) {
             Ok(result) => (result.to_string(), false),

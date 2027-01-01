@@ -52,6 +52,7 @@ pub fn while_busy<T>(site: &Site, act: impl FnOnce() -> T) -> T {
         let meta = CallMeta {
             actor: "test".into(),
             idempotency_key: None,
+            stand_in: None,
         };
         Buhin::open(&home)
             .unwrap()

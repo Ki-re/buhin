@@ -1,5 +1,7 @@
 //! Operations and the one way to call them (ARCHITECTURE section 5).
 
+use std::path::{Path, PathBuf};
+
 use rusqlite::{Connection, TransactionBehavior};
 use schemars::JsonSchema;
 use schemars::generate::{Contract, SchemaSettings};
@@ -85,11 +87,12 @@ pub trait Op: 'static {
     fn run(tx: &Tx<'_>, input: &Self::Input, prepared: Self::Prepared) -> Result<Self::Output>;
 }
 
-/// The files of the store.
-#[derive(Debug)]
+/// The files of the store, and the one that the call brings.
+#[derive(Debug, Clone)]
 pub struct Env {
     home: Home,
     blobs: BlobStore,
+    stand_in: Option<PathBuf>,
 }
 
 impl Env {
@@ -97,7 +100,21 @@ impl Env {
         Self {
             home: home.clone(),
             blobs: BlobStore::new(home),
+            stand_in: None,
         }
+    }
+
+    /// The same files for a call with this stand-in.
+    pub(crate) fn with_stand_in(&self, stand_in: Option<PathBuf>) -> Self {
+        Self {
+            stand_in,
+            ..self.clone()
+        }
+    }
+
+    /// The file to use instead of the path of the input. Only `ops/files.rs` asks for it.
+    pub(crate) fn stand_in(&self) -> Option<&Path> {
+        self.stand_in.as_deref()
     }
 
     /// The paths of the store.
@@ -166,6 +183,12 @@ pub struct CallMeta {
     pub actor: String,
     /// The idempotency key of a write, unless the input has it. A read ignores it.
     pub idempotency_key: Option<String>,
+    /// The file that an operation with a path reads or writes instead of the path of its input,
+    /// which is then neither opened nor judged. An operation without a path refuses it.
+    ///
+    /// It is trusted: no rule for paths is applied to it, and a write replaces what is there. Only
+    /// a transport sets it, to a file of its own, never to a path that came with a request.
+    pub stand_in: Option<PathBuf>,
 }
 
 /// The outcome of a call.
@@ -310,6 +333,13 @@ pub(crate) fn invoke<O: Op>(
     meta: &CallMeta,
 ) -> Result<Reply<O::Output>> {
     validate::line("actor", &meta.actor)?;
+    if meta.stand_in.is_some() && O::PATHS == Paths::None {
+        return Err(Error::invalid_input(
+            "file",
+            format!("`{}` takes no file, but the call has one", O::NAME),
+        )
+        .with_hint("Send the call without a file."));
+    }
     let Value::Object(mut fields) = input else {
         return Err(Error::invalid_input(
             "input",
@@ -341,7 +371,8 @@ pub(crate) fn invoke<O: Op>(
     {
         return Ok(reply);
     }
-    let prepared = match O::prepare(buhin.env(), &input) {
+    let env = buhin.env().with_stand_in(meta.stand_in.clone());
+    let prepared = match O::prepare(&env, &input) {
         Ok(prepared) => prepared,
         // The same call may have committed meanwhile and its caller removed the file. An error of
         // this lookup replaces that of `prepare`.
@@ -355,7 +386,7 @@ pub(crate) fn invoke<O: Op>(
 
     // Dropping the transaction on an error rolls everything back.
     let transaction = buhin.store().begin(behavior)?;
-    let tx = Tx::new(&transaction, buhin.env(), &meta.actor);
+    let tx = Tx::new(&transaction, &env, &meta.actor);
     if let Some(request) = &request
         && let Some(reply) = replay::<O>(&tx, request)?
     {

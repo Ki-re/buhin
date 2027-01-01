@@ -408,3 +408,21 @@ fn unknown_operations_and_bad_actors_are_errors() {
     }
     assert_store_consistent(home.home());
 }
+
+#[test]
+fn only_an_operation_with_a_path_takes_a_stand_in() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let meta = CallMeta {
+        idempotency_key: Some("k".to_owned()),
+        stand_in: Some(home.home().root().join("none")),
+        ..CallMeta::default()
+    };
+    for operation in Buhin::registry().iter() {
+        let error = buhin.call(operation.name, json!({}), &meta).unwrap_err();
+        let refused = error.details()["field"] == "file";
+        assert_eq!(refused, operation.paths == Paths::None, "{error}");
+        assert_eq!(error.code().as_str(), "invalid_input");
+    }
+    assert_store_consistent(home.home());
+}

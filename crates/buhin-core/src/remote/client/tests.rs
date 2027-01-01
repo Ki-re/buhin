@@ -152,6 +152,7 @@ fn a_call_is_one_line_and_so_is_its_output() {
     let meta = CallMeta {
         actor: "Zoë".to_owned(),
         idempotency_key: Some("k".to_owned()),
+        stand_in: None,
     };
     let operation = Buhin::registry().get("stock_add").unwrap();
     let input = json!({"note": "a\nb"});

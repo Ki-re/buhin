@@ -93,6 +93,7 @@ fn registry_set_list_remove_rules_and_secret_hygiene() {
     let meta = CallMeta {
         actor: "tester".to_owned(),
         idempotency_key: Some("reg-set-1".to_owned()),
+        stand_in: None,
     };
     let created = buhin
         .call(
@@ -1031,6 +1032,7 @@ fn registry_pull_matches_package_import_filters_parts_handles_hostile_packages_a
     let pull_meta = CallMeta {
         actor: "tester".to_owned(),
         idempotency_key: Some("pull-parity-1".to_owned()),
+        stand_in: None,
     };
     let pull_out = b_pull
         .call("registry_pull", json!({"digest": real_digest}), &pull_meta)
@@ -1460,6 +1462,7 @@ fn registry_push_strips_fields_checks_warnings_is_deterministic_handles_errors_a
     let push_meta = CallMeta {
         actor: "tester".to_owned(),
         idempotency_key: Some("push-stripped-1".to_owned()),
+        stand_in: None,
     };
     let out1 = buhin
         .call(

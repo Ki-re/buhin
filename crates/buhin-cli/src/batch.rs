@@ -48,6 +48,7 @@ fn call(line: &[u8], session: &mut Session, actor: &str) -> Result<Value> {
     let meta = CallMeta {
         actor: actor.to_owned(),
         idempotency_key: request.idempotency_key,
+        stand_in: None,
     };
     session.call(&request.op, Value::Object(request.input), &meta)
 }
