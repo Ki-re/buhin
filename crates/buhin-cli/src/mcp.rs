@@ -195,7 +195,7 @@ impl Server {
             ("server/discover", _) | (_, None) => {
                 return Err(RpcError::missing_meta(PROTOCOL_VERSION));
             }
-            ("tools/list", _) => json!({"tools": tools(params)?}),
+            ("tools/list", _) => json!({"tools": tools(params, &self.session)?}),
             ("tools/call", Some(legacy)) => {
                 let client_name = legacy.client_name.clone();
                 self.call_tool(params, client_name)?
@@ -238,7 +238,7 @@ impl Server {
                 "cacheScope": "public",
             }),
             "tools/list" => json!({
-                "tools": tools(params)?,
+                "tools": tools(params, &self.session)?,
                 "ttlMs": TTL_MS,
                 "cacheScope": "public",
             }),
@@ -349,15 +349,19 @@ fn usable_name(client_info: &Value) -> Option<String> {
     is_usable.then(|| name.to_owned())
 }
 
-/// Every operation as a tool, on one page.
-fn tools(params: &Value) -> Outcome<Vec<Value>> {
+/// Every operation of the store as a tool, on one page.
+fn tools(params: &Value, session: &Session) -> Outcome<Vec<Value>> {
     if params.get("cursor").is_some() {
         return Err(RpcError::new(
             INVALID_PARAMS,
             "Invalid params: unknown cursor; all tools are on the first page",
         ));
     }
-    Ok(Buhin::registry().iter().map(tool).collect())
+    let operations = Buhin::registry().iter();
+    Ok(operations
+        .filter(|operation| session.offers(operation))
+        .map(tool)
+        .collect())
 }
 
 fn tool(operation: &Operation) -> Value {

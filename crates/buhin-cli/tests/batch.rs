@@ -6,7 +6,9 @@ mod common;
 use buhin_core::testkit::TestHome;
 use serde_json::{Value, json};
 
-use common::{Conversation, assert_clean, batch_line, buhin, part_count, run_with_stdin};
+use common::{
+    Conversation, assert_clean, batch_line, buhin, is_remote, part_count, run_with_stdin,
+};
 
 fn part(name: &str) -> Value {
     json!({"name": name, "category": "other"})
@@ -122,6 +124,10 @@ fn the_store_is_created_by_the_first_call_of_a_known_operation() {
 
 #[test]
 fn an_unusable_store_is_the_error_of_each_line() {
+    if is_remote() {
+        // No server starts on such a store.
+        return;
+    }
     let test = TestHome::new();
     let text = "this is no database, but a text of some length";
     std::fs::write(test.home().database(), text).unwrap();

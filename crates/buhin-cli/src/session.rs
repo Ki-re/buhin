@@ -1,12 +1,16 @@
-//! Looking up operations, and a store that opens on the first call.
+//! Looking up operations, and the store of the process: a local one or that of a server.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use buhin_core::home::Home;
 use buhin_core::op::{CallMeta, Operation};
+use buhin_core::remote::Remote;
 use buhin_core::{Buhin, Error, Result};
 use serde_json::Value;
+
+use crate::args;
 
 /// How many operations a hint names.
 const MAX_SUGGESTIONS: usize = 3;
@@ -49,29 +53,91 @@ fn closest<'a>(name: &str, known: impl Iterator<Item = &'a str>) -> Vec<&'a str>
     scored.into_iter().map(|(_, name)| name).collect()
 }
 
-/// A store that is opened, and created, by the first call of a known operation.
+/// Where the store of this process is.
+#[derive(Debug, PartialEq, Eq)]
+enum Place {
+    /// In this directory, else in the default one.
+    Local(Option<PathBuf>),
+    /// Behind the `buhin serve` with this address.
+    Remote(String),
+}
+
+impl Place {
+    /// `--home`, else `BUHIN_URL`, else what `Home::resolve` chooses. An empty variable counts as
+    /// not given.
+    fn choose(home: Option<PathBuf>, url: Option<OsString>) -> Self {
+        match (home, url.filter(|url| !url.is_empty())) {
+            (None, Some(url)) => Self::Remote(url.to_string_lossy().into_owned()),
+            (home, _) => Self::Local(home),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Store {
+    Local(Buhin),
+    Remote(Remote),
+}
+
+/// The store of the process. It is opened, and a local one created, by the first call of a known
+/// operation. A remote one never opens a local one.
 #[derive(Debug)]
 pub struct Session {
-    home: Option<PathBuf>,
-    open: Option<Buhin>,
+    place: Place,
+    open: Option<Store>,
 }
 
 impl Session {
-    /// A session on this directory, else on the default one.
+    /// A session on this directory, else on the store that the environment names.
     pub fn new(home: Option<PathBuf>) -> Self {
-        Self { home, open: None }
+        Self {
+            place: Place::choose(home, std::env::var_os("BUHIN_URL")),
+            open: None,
+        }
+    }
+
+    /// Whether the store has this operation.
+    pub fn offers(&self, operation: &Operation) -> bool {
+        match self.place {
+            Place::Local(_) => true,
+            Place::Remote(_) => Remote::offers(operation),
+        }
+    }
+
+    /// The directory that `--out` must not write into: that of the local store, in use or not.
+    pub fn home(&self) -> Result<Home> {
+        Home::resolve(match &self.place {
+            Place::Local(home) => home.clone(),
+            Place::Remote(_) => None,
+        })
+    }
+
+    /// Opens the store, unless it is open. For a remote one this only checks the settings.
+    pub fn open(&mut self) -> Result<()> {
+        self.store().map(drop)
     }
 
     /// Calls an operation. A store that failed to open is tried again by the next call.
     pub fn call(&mut self, name: &str, input: Value, meta: &CallMeta) -> Result<Value> {
         let operation = operation(name)?;
-        let buhin = match &self.open {
-            Some(buhin) => buhin,
-            None => self
-                .open
-                .insert(Buhin::open(&Home::resolve(self.home.clone())?)?),
+        match self.store()? {
+            Store::Local(buhin) => buhin.call(operation.name, input, meta),
+            Store::Remote(remote) => remote.call(operation, &input, meta),
+        }
+    }
+
+    fn store(&mut self) -> Result<&Store> {
+        let store = match self.open.take() {
+            Some(store) => store,
+            None => match &self.place {
+                Place::Local(_) => Store::Local(Buhin::open(&self.home()?)?),
+                Place::Remote(url) => {
+                    let token = args::resolve_token(None, std::env::var_os("BUHIN_TOKEN"))?;
+                    Store::Remote(Remote::new(url, token.as_deref())?)
+                }
+            },
         };
-        buhin.call(operation.name, input, meta)
+        Ok(self.open.insert(store))
     }
 }
 
@@ -86,6 +152,21 @@ mod tests {
         "stock_remove",
         "project_create",
     ];
+
+    #[test]
+    fn the_flag_wins_over_the_address_and_an_empty_address_is_none() {
+        let url = "https://buhin.example.com";
+        for (home, variable, expected) in [
+            (None, None, Place::Local(None)),
+            (None, Some(""), Place::Local(None)),
+            (None, Some(url), Place::Remote(url.to_owned())),
+            (Some("a"), None, Place::Local(Some("a".into()))),
+            (Some("a"), Some(url), Place::Local(Some("a".into()))),
+        ] {
+            let chosen = Place::choose(home.map(PathBuf::from), variable.map(OsString::from));
+            assert_eq!(chosen, expected, "{home:?} {variable:?}");
+        }
+    }
 
     #[test]
     fn suggests_the_closest_names_first() {
