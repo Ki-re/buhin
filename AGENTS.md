@@ -96,6 +96,9 @@ reviewed by someone who did not write it and did not request it.
 - `main` holds releases. `develop` is the integration branch. Work happens on
   `feature/<slug>`, `fix/<slug>`, `docs/<slug>` or `chore/<slug>` cut from
   `develop`, and returns through a pull request into `develop`.
+- GitHub enforces part of this: `develop` and `main` change only through a pull
+  request whose `ci` check is green, and nobody can force-push to them, delete them,
+  or move a `v*` tag.
 - Releases: `release/<version>` from `develop`, merged into `main` with a merge
   commit, tagged `v<version>`, then merged back into `develop`.
 - Commits follow Conventional Commits (`feat(core): …`, `fix(cli): …`,
@@ -105,6 +108,8 @@ reviewed by someone who did not write it and did not request it.
   and are squash-merged once CI is green and the review verdict is `APPROVE`.
 - **No AI attribution anywhere**: no `Co-authored-by` trailers, no "generated
   with" lines, no tool or model names in commits, PRs, issues, comments or docs.
+  The general statement in `README.md` and `CONTRIBUTING.md` that coding agents help
+  build Buhin is the one exception.
 - **No secrets or private data**: no tokens, keys, real names, e-mail addresses,
   home-directory paths or machine names in the repository, in tests, in fixtures
   or in PR text. Use `example.com`, `~/.buhin` and invented data.
