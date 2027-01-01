@@ -12,7 +12,10 @@ use buhin_core::testkit::{TestHome, assert_store_consistent};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use common::{add_part, call, fails, keyed, link_directory, number, rejects, sql};
+use common::{
+    FOREIGN, add_part, call, fails, keyed, link_directory, names_only, number, rejects, sql,
+    standing_in,
+};
 
 const ROWS: &str = "SELECT count(*) FROM attachments";
 const UNKNOWN_ID: &str = "0193f1c0-0000-7000-8000-000000000001";
@@ -897,5 +900,109 @@ fn a_replay_does_not_need_the_file() {
     let error = remove(&json!(UNKNOWN_ID)).unwrap_err();
     assert_eq!(error.code().as_str(), "idempotency_conflict");
     assert_eq!(number(&setup.home, ROWS), 0);
+    setup.check();
+}
+
+#[test]
+fn a_stand_in_is_read_instead_of_the_path() {
+    let setup = Setup::new();
+    for (number, path) in FOREIGN.into_iter().enumerate() {
+        let content = format!("content {number}");
+        let stand_in = setup.file("stand-in", &content);
+        let part = add_part(&setup.buhin, &format!("part {number}"), 0);
+        let input = json!({"part_id": part, "path": path});
+        let add = |stand_in: &Path| {
+            let meta = standing_in(path, stand_in);
+            setup.buhin.call("attachment_add", input.clone(), &meta)
+        };
+        let first = add(&stand_in).unwrap();
+        assert_eq!(first["attachment"]["filename"], "a.step", "{path}");
+        assert_eq!(first["attachment"]["media_type"], "model/step");
+        let id = first["attachment"]["id"].as_str().unwrap();
+        let copy = setup.path("copy");
+        setup.export(id, &copy);
+        assert_eq!(fs::read_to_string(&copy).unwrap(), content);
+        fs::remove_file(copy).unwrap();
+
+        // The stand-in is no part of the request.
+        for other in [setup.file("other", "other"), setup.path("missing")] {
+            let mut again = add(&other).unwrap();
+            assert_eq!(again["replayed"].take(), true);
+            again.as_object_mut().unwrap().remove("replayed");
+            assert_eq!(again, first);
+        }
+    }
+    setup.check();
+}
+
+#[test]
+fn the_errors_of_a_stand_in_name_the_path() {
+    let setup = Setup::new();
+    let missing = setup.path("stand-in");
+    let large = setup.path("large");
+    let file = File::create(&large).unwrap();
+    file.set_len(256 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    for path in FOREIGN {
+        let add = |stand_in: &Path| {
+            let meta = standing_in("k", stand_in);
+            let input = setup.input(Path::new(path), json!({}));
+            setup.buhin.call("attachment_add", input, &meta)
+        };
+        for stand_in in [missing.as_path(), setup.dir.path()] {
+            let error = add(stand_in).unwrap_err();
+            assert_eq!(error.code().as_str(), "io");
+            names_only(&error, path, stand_in);
+        }
+        let error = add(&large).unwrap_err();
+        assert_eq!(error.code().as_str(), "invalid_input");
+        assert_eq!(error.details()["field"], "path");
+    }
+    assert_eq!(number(&setup.home, ROWS), 0);
+    setup.check();
+}
+
+#[test]
+fn an_export_writes_the_stand_in_instead_of_the_destination() {
+    let setup = Setup::new();
+    let id = setup.attach("a.step", "x");
+    // A row that another program changed has a name that is not safe.
+    sql(
+        &setup.home,
+        "UPDATE attachments SET filename = '../b:c.step'",
+    );
+    let existing = setup.path("existing");
+    fs::write(&existing, "longer than the content").unwrap();
+    let inside = setup.home.home().root().join("x");
+    for dest in FOREIGN.into_iter().chain([text(&inside), text(&existing)]) {
+        for stand_in in [setup.path("new"), existing.clone()] {
+            let input = json!({"attachment_id": id, "dest": dest});
+            let meta = standing_in("k", &stand_in);
+            let output = setup.buhin.call("attachment_export", input, &meta);
+            assert_eq!(output.unwrap()["path"], "b_c.step", "{dest}");
+            assert_eq!(fs::read_to_string(&stand_in).unwrap(), "x");
+            fs::remove_file(stand_in).unwrap();
+        }
+    }
+    assert!(!inside.exists());
+
+    let export = |stand_in: &Path| {
+        let input = json!({"attachment_id": id, "dest": FOREIGN[0]});
+        let meta = standing_in("k", stand_in);
+        let error = setup.buhin.call("attachment_export", input, &meta);
+        error.unwrap_err()
+    };
+    let stand_in = setup.path("none").join("stand-in");
+    let error = export(&stand_in);
+    assert_eq!(error.code().as_str(), "io");
+    names_only(&error, FOREIGN[0], &stand_in);
+
+    // After an error halfway nothing is left.
+    let blob = setup.blobs().remove(0);
+    fs::write(&blob, "y").unwrap();
+    export(&setup.path("stand-in"));
+    fs::write(&blob, "x").unwrap();
+    assert_eq!(setup.names(), ["a.step"]);
+    sql(&setup.home, "UPDATE attachments SET filename = 'a.step'");
     setup.check();
 }

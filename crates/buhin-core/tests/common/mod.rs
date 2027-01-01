@@ -1,7 +1,7 @@
 //! Helpers shared by the integration tests. Each test file uses only some of them.
 #![allow(dead_code, reason = "compiled once per test file")]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use buhin_core::op::CallMeta;
@@ -15,6 +15,36 @@ pub fn keyed(key: &str) -> CallMeta {
     CallMeta {
         actor: "tester".to_owned(),
         idempotency_key: Some(key.to_owned()),
+        stand_in: None,
+    }
+}
+
+/// A call with this idempotency key whose path stands for the file `stand_in`.
+pub fn standing_in(key: &str, stand_in: &Path) -> CallMeta {
+    CallMeta {
+        stand_in: Some(PathBuf::from(stand_in)),
+        ..keyed(key)
+    }
+}
+
+/// Paths that no call may judge when it has a stand-in: one of each system, a relative one and a
+/// share.
+pub const FOREIGN: [&str; 4] = [
+    r"C:\none\a.step",
+    "/none/a.step",
+    "a.step",
+    r"\\server\share\a.step",
+];
+
+/// Asserts that an error names the path of the input and nothing of the stand-in.
+#[track_caller]
+pub fn names_only(error: &Error, path: &str, stand_in: &Path) {
+    let directory = stand_in.parent().unwrap().to_str().unwrap();
+    // JSON doubles the separators of Windows.
+    let text = json!(error).to_string().replace(r"\\", r"\");
+    assert!(error.message().contains(path), "{text}");
+    for secret in [directory, stand_in.file_name().unwrap().to_str().unwrap()] {
+        assert!(!text.contains(secret), "{text}");
     }
 }
 

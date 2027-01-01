@@ -99,6 +99,7 @@ impl Call {
         let meta = CallMeta {
             actor: text(&mut fields, "actor")?.unwrap_or_default(),
             idempotency_key: text(&mut fields, "idempotency_key")?,
+            stand_in: None,
         };
         if let Some(name) = fields.keys().next() {
             let message = format!("a call has no field `{name}`");

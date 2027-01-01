@@ -325,7 +325,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Model | `model.rs` | The shared shapes (below), `serde` + `JsonSchema`, used with the same field names by every operation and by the package manifest |
 | `Patch<T>`, `non_null` | `patch.rs` | `Patch<T>`: three-state field for updates (absent = keep, `null` = clear, value = set) with its JSON Schema. `non_null`: deserializer for an optional update field that cannot be cleared (absent = keep, value = set, `null` = error) |
 | `Home` | `home.rs` | Resolves `BUHIN_HOME` to an absolute directory; knows every path in the store. Mode `0700` rules for a new home live in section 2 |
-| Paths of a caller | `ops/files.rs` | `open_source`, `write_dest` and, public, `write_out` (`--out`): the rules for a path in section 5, "Paths". A home that does not exist protects nothing but its own place, which is no destination and neither is a directory above it, and it is not created. Any other failure to resolve it for a destination is `io`. Windows reports a share or drive that cannot be reached as not found, so a home there counts as one that does not exist |
+| Paths of a caller | `ops/files.rs` | `open_source`, `write_dest` and, public, `write_out` (`--out`): the rules for a path in section 5, "Paths". `open_source` and `write_dest` take the `Env` and use the stand-in of the call (section 5) instead of the path of the input: they do not judge that path, their errors name it and never the stand-in, and `write_dest` replaces the stand-in and returns the file name for a directory. A home that does not exist protects nothing but its own place, which is no destination and neither is a directory above it, and it is not created. Any other failure to resolve it for a destination is `io`. Windows reports a share or drive that cannot be reached as not found, so a home there counts as one that does not exist |
 | `Database`, `Schema` | `database.rs` | Shared SQLite open protocol, migrations, busy retries, version check, `begin(behavior)` and `connection_mut()` (section 2) |
 | Store | `store/mod.rs` | Creates the store directories and delegates to `database.rs` (section 2) |
 | Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2). `retry_transient(access)`, public: repeats a file access that Windows denies for a moment |
@@ -467,7 +467,7 @@ pub trait Op: 'static {
 ```
 
 `Tx` gives an operation: the connection, `now()`, `actor()`, `new_id()`, and the
-`Env` (home paths, blob store). `Buhin` exposes:
+`Env` (home paths, blob store, the stand-in of the call). `Buhin` exposes:
 
 ```rust
 impl Buhin {
@@ -476,9 +476,14 @@ impl Buhin {
     pub fn call(&self, op: &str, input: serde_json::Value, meta: &CallMeta) -> Result<serde_json::Value>;
     pub fn run<O: Op>(&self, input: O::Input, meta: &CallMeta) -> Result<Reply<O::Output>>;
 }
-pub struct CallMeta { pub actor: String, pub idempotency_key: Option<String> }
+pub struct CallMeta { pub actor: String, pub idempotency_key: Option<String>, pub stand_in: Option<PathBuf> }
 pub struct Reply<T> { pub output: T, pub replayed: bool }
 ```
+
+`stand_in` is a file that an operation with a path uses instead of the path of its input. It is
+trusted: a transport sets it to a file of its own, never to a path that came with a request. It is
+no part of the request hash. With an operation whose `PATHS` is `None` it is `invalid_input` for
+the field `file`.
 
 What the registry does for every call, so operations do not:
 
@@ -901,9 +906,9 @@ does.
 
 ### Remote store (v0.4, `buhin_core::remote`)
 
-Operations without a file work (SPEC R45–R48, R50). What this section says about files (R49), from
-the stand-in to the limits of a transfer, is not implemented yet: until then an operation with a
-path is `unknown_op`, for the client before it sends anything and for the server, and bytes after
+Operations without a file work (SPEC R45–R48, R50). The core takes a stand-in, but what this
+section says about the transfer of files (R49) is not implemented yet: until then an operation with
+a path is `unknown_op`, for the client before it sends anything and for the server, and bytes after
 the line of a request are `invalid_input` for the field `file`.
 
 The storage is not abstracted: there is one store implementation, SQLite, and it runs on the
@@ -1003,10 +1008,8 @@ The size limits are those of the web view's uploads. The file is removed when th
 
 **Primitives this needs** (one primitive request):
 - `Error` from its wire form.
-- The stand-in: an optional path that the caller of `Buhin::call` gives, that `Env` carries to
-  `prepare` and `run`, and that `open_source` and `write_dest` use instead of the path of the input.
-  They then do not judge that path, which can have the form of another system.
-  An error names the path of the input, never the stand-in.
+- The stand-in: `CallMeta::stand_in` (section 5), which `open_source` and `write_dest` use instead
+  of the path of the input. That path can have the form of another system.
 - `open_source`, `write_dest` and `write_out` for a client: a home that does not exist protects
   nothing and is no error. `--out` needs it.
 - The shared parts of the HTTP client: the agent with its timeouts, the base URL, transport errors.

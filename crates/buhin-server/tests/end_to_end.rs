@@ -209,6 +209,7 @@ fn end_to_end_push_search_pull_versioning_replays_and_secret_audit() {
     let push_meta = CallMeta {
         actor: "alice".to_owned(),
         idempotency_key: Some("e2e-push-1".to_owned()),
+        stand_in: None,
     };
     let push_v1 = alice
         .call(
@@ -234,6 +235,7 @@ fn end_to_end_push_search_pull_versioning_replays_and_secret_audit() {
     let crash_retry_meta = CallMeta {
         actor: "alice".to_owned(),
         idempotency_key: Some("e2e-push-after-crash".to_owned()),
+        stand_in: None,
     };
     let push_v1_retry = alice
         .call(
@@ -272,6 +274,7 @@ fn end_to_end_push_search_pull_versioning_replays_and_secret_audit() {
     let pull_meta = CallMeta {
         actor: "bob".to_owned(),
         idempotency_key: Some("e2e-pull-1".to_owned()),
+        stand_in: None,
     };
     let pulled = bob
         .call("registry_pull", json!({"digest": d1}), &pull_meta)

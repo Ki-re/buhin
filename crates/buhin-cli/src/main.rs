@@ -104,6 +104,7 @@ fn call(outer: Global, argv: Vec<OsString>) -> Result<()> {
     let meta = CallMeta {
         actor: global.actor().unwrap_or_default(),
         idempotency_key: args.idempotency_key,
+        stand_in: None,
     };
     let mut session = Session::new(global.home);
     session.open()?;

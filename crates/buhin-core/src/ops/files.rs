@@ -8,9 +8,12 @@ use uuid::Uuid;
 
 use crate::error::{ConflictReason, Error, Result};
 use crate::home::Home;
+use crate::op::Env;
 use crate::store::blobs::retry_transient;
 
 const CHECK_SOURCE: &str = "Check that the path names an existing file that you may read.";
+const CHECK_STORE_DISK: &str =
+    "Check that the disk of the store works and has free space, then send the same call again.";
 const NO_DIRECTORY: &str = "Create the directory first, or choose an existing one.";
 const CHECK_DEST: &str =
     "Check that you may write to this directory and that no program has the file open.";
@@ -44,15 +47,21 @@ const COMMAND_LINE: Caller = Caller {
 
 /// Opens a regular file for reading, but none of the store's database.
 ///
-/// `check_size` is the rule for its size in bytes; its first argument is `field`.
+/// `check_size` is the rule for its size in bytes; its first argument is `field`. The stand-in of
+/// the call is opened instead of `path`, which is then not judged, but errors still name `path`.
 pub(super) fn open_source(
-    home: &Home,
+    env: &Env,
     field: &str,
     path: &str,
     check_size: impl FnOnce(&str, u64) -> Result<()>,
 ) -> Result<File> {
-    let source = absolute(home, field, Path::new(path))?;
-    let unreadable = |error: io::Error| failed("read", source, &error).with_hint(CHECK_SOURCE);
+    let home = env.home();
+    let source = match env.stand_in() {
+        Some(stand_in) => stand_in,
+        None => absolute(home, field, Path::new(path))?,
+    };
+    let unreadable =
+        |error: io::Error| failed("read", Path::new(path), &error).with_hint(CHECK_SOURCE);
     // Before it is opened, because opening or reading a pipe waits for its writer.
     let metadata = fs::metadata(source).map_err(unreadable)?;
     let canonical = source.canonicalize().map_err(unreadable)?;
@@ -76,14 +85,34 @@ pub(super) fn open_source(
 ///
 /// After an error there is no new file and an old one is unchanged. Returns the path, with the
 /// separators of the platform. `filename` is a safe file name.
+///
+/// The stand-in of the call is written instead, also when it exists. `dest` and `overwrite` are
+/// then not judged, because they are about a file of another machine, and `filename` is returned.
+/// After an error the stand-in is removed.
 pub(super) fn write_dest(
-    home: &Home,
+    env: &Env,
     dest: &str,
     filename: &str,
     overwrite: bool,
     write: impl FnOnce(&mut File) -> Result<()>,
 ) -> Result<PathBuf> {
     let dest = Path::new(dest);
+    if let Some(stand_in) = env.stand_in() {
+        let unwritable =
+            |error: io::Error| failed("write", dest, &error).with_hint(CHECK_STORE_DISK);
+        // The closure closes the file: Windows does not remove an open one.
+        let written = File::create(stand_in)
+            .map_err(unwritable)
+            .and_then(|mut file| {
+                write(&mut file)?;
+                file.sync_all().map_err(unwritable)
+            });
+        if written.is_err() {
+            remove(stand_in, |_| true);
+        }
+        return written.map(|()| filename.into());
+    }
+    let home = env.home();
     let path = write_file(home, &OPERATION, dest, Some(filename), overwrite, write)?;
     if cfg!(windows) {
         // Nothing is lost: `dest` and `filename` are text.
@@ -490,6 +519,17 @@ mod tests {
     #[cfg(windows)]
     use crate::store::before_retry;
 
+    /// A call without a stand-in.
+    fn write_dest(
+        home: &Home,
+        dest: &str,
+        filename: &str,
+        overwrite: bool,
+        write: impl FnOnce(&mut File) -> Result<()>,
+    ) -> Result<PathBuf> {
+        super::write_dest(&Env::new(home), dest, filename, overwrite, write)
+    }
+
     /// A home, and a directory beside it for the files of a caller.
     fn setup() -> (tempfile::TempDir, Home, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -608,7 +648,7 @@ mod tests {
         })
         .unwrap();
         let mut read = String::new();
-        open_source(&home, "path", text, |_, _| Ok(()))
+        open_source(&Env::new(&home), "path", text, |_, _| Ok(()))
             .unwrap()
             .read_to_string(&mut read)
             .unwrap();

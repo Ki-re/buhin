@@ -103,7 +103,7 @@ impl Op for AttachmentAdd {
             validate::name("media_type", media_type)?;
         }
         let source = Source {
-            reader: files::open_source(env.home(), "path", &input.path, validate::file_size)?,
+            reader: files::open_source(env, "path", &input.path, validate::file_size)?,
             path: &input.path,
         };
         env.blobs().put(source, "path").map_err(|error| {
@@ -220,7 +220,7 @@ impl Op for AttachmentExport {
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
         let (_, attachment) = attachments::find(tx, input.attachment_id)?;
         let path = files::write_dest(
-            tx.env().home(),
+            tx.env(),
             &input.dest,
             // The row may have been changed by another program.
             &safe_filename(&attachment.filename),

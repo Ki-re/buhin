@@ -121,7 +121,7 @@ impl Op for PackageExport {
 
         let (mut digest, mut size) = (String::new(), 0);
         let path = files::write_dest(
-            tx.env().home(),
+            tx.env(),
             &input.dest,
             &filename(&manifest.package.name),
             input.overwrite,
