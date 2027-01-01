@@ -939,7 +939,7 @@ function each, the HTTP agent, the rules for a base URL and the mapping of trans
 | Answer | Error |
 |---|---|
 | 401 | `unauthorized`, reason `token` |
-| 404 `not_found` of kind `address` | `unavailable`, reason `response`; the hint says to update the server |
+| 404 `not_found` of kind `address` | `unavailable`, reason `response`; the hint says to check the address or update the server |
 | An error object with a code of section 6 | That error, unchanged |
 | 502, 503 or 504 without one | `unavailable`, reason `network` |
 | Not reachable, or too late | `unavailable`, reason `network` or `timeout` |
