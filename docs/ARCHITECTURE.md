@@ -977,6 +977,7 @@ The size limits are those of the web view's uploads. The file is removed when th
 - The stand-in: an optional path that the caller of `Buhin::call` gives, that `Env` carries to
   `prepare` and `run`, and that `open_source` and `write_dest` use instead of the path of the input.
   They then do not judge that path, which can have the form of another system.
+  An error names the path of the input, never the stand-in.
 - `open_source`, `write_dest` and `write_out` for a client: a home that does not exist protects
   nothing and is no error. Today `write_out` fails with `io` there, and `--out` needs it.
 - The shared parts of the HTTP client: the agent with its timeouts, the base URL, transport errors.
