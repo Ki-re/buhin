@@ -22,7 +22,7 @@ jobs:
           (umask 077; printf 'BUHIN_TOKEN=%s\n' "$(openssl rand -hex 32)" > buhin.env)
           docker volume create buhin-data
           start() {
-            docker run -d --name buhin --env-file buhin.env -v buhin-data:/data -p 127.0.0.1:7341:7341 \
+            docker "$@" --name buhin --env-file buhin.env -v buhin-data:/data -p 127.0.0.1:7341:7341 \
               buhin serve --bind 0.0.0.0:7341 --public-origin http://127.0.0.1:7341
           }
           # The client is the same image on the network of the machine, without a volume of the store.
@@ -34,17 +34,18 @@ jobs:
           }
           move() {
             docker run --rm --user root --entrypoint sh \
-              -v buhin-data:/data -v "$PWD/buhin-copy:/from:ro" buhin \
+              -v buhin-data:/data --mount "type=bind,source=$PWD/buhin-copy,target=/from,readonly" buhin \
               -c 'test -f /from/buhin.db && find /data -mindepth 1 -delete && cp -R /from/. /data && chown -R buhin /data'
           }
 
-          start
+          start run -d
           ready
           client part_create name=New category=other initial_stock=2 --idempotency-key new
 
-          # A wrong directory changes nothing.
-          mkdir buhin-copy && chmod 777 buhin-copy
+          # A missing or wrong directory changes nothing.
           stop
+          if move; then exit 1; fi
+          mkdir buhin-copy && chmod 777 buhin-copy
           if move; then exit 1; fi
           docker start buhin
           ready
@@ -69,8 +70,12 @@ jobs:
           ready
           client part_create name=Later category=other --idempotency-key later
 
-          sudo rm -r buhin-copy
-          mkdir -m 700 buhin-copy && tar -xzf backup.tar.gz -C buhin-copy
+          # Go back to the image and the backup from before an update.
+          docker tag buhin buhin:previous
+          stop && docker rm buhin && docker tag buhin:previous buhin
+          start create
+          sudo chown -R "$(id -u)" buhin-copy
+          rm -rf buhin-copy && mkdir -m 700 buhin-copy && tar -xzf backup.tar.gz -C buhin-copy
           stop
           move
           docker start buhin

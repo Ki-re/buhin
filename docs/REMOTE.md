@@ -83,7 +83,7 @@ its whole directory, `~/.buhin`, to the server as `~/buhin-server/buhin-copy`, s
 ```sh
 docker stop -t 30 buhin &&
 docker run --rm --user root --entrypoint sh \
-  -v buhin-data:/data -v "$PWD/buhin-copy:/from:ro" buhin \
+  -v buhin-data:/data --mount "type=bind,source=$PWD/buhin-copy,target=/from,readonly" buhin \
   -c 'test -f /from/buhin.db && find /data -mindepth 1 -delete && cp -R /from/. /data && chown -R buhin /data' &&
 docker run --rm -v buhin-data:/data buhin store_check &&
 docker run --rm -v buhin-data:/data buhin store_info &&
@@ -92,7 +92,7 @@ docker start buhin
 
 If `buhin-copy/buhin.db` does not exist, this stops before it deletes anything; `docker start buhin`
 starts the server as it was. Otherwise `store_check` has to answer `"ok":true`, and the counts have to
-be those you noted. Keep the old directory as a backup, but do not work with it any more: the two are
+be those you noted. Then delete `buhin-copy` on the server. Keep the old directory as a backup, but do not work with it any more: the two are
 not kept in step.
 
 The copy includes the registries you configured and their tokens. `registry_*` operations run on
@@ -115,7 +115,7 @@ Set two variables, for your user or in the configuration of the MCP client:
 | `unauthorized` | The token is not that of the server |
 | `unavailable` | The address, the certificate, and whether the server runs |
 | `invalid_input` for the field `host` | `--public-origin` is not the address in `BUHIN_URL`, or the proxy does not pass `Host` on |
-| `unknown_op` | The operation is not offered for an inventory on a server, see below |
+| `unknown_op` | The operation works with a local file, see below, or is a `registry_*` operation, see section 3 |
 
 `--home <dir>` uses a local inventory for one call.
 
@@ -125,7 +125,8 @@ the address of the server to upload and download files.
 
 ## 5. Back up and update
 
-Back up with the server stopped, so that the copy is complete:
+Back up with the server stopped, so that the copy is complete. Note the counts of `buhin store_info`
+with it, to compare them after a restore:
 
 ```sh
 docker stop -t 30 buhin
@@ -134,11 +135,11 @@ docker stop -t 30 buhin
 docker start buhin
 ```
 
-The archive has the tokens of your registries, so keep it private. To restore it, unpack it into an
-empty directory `buhin-copy` and follow section 3:
+The archive has the tokens of your registries, so keep it private. To restore it, unpack it as
+`buhin-copy`, in place of any earlier one, and run the commands of section 3:
 
 ```sh
-mkdir -m 700 buhin-copy && tar -xzf buhin-<time>.tar.gz -C buhin-copy
+rm -rf buhin-copy && mkdir -m 700 buhin-copy && tar -xzf buhin-<time>.tar.gz -C buhin-copy
 ```
 
 To update, make a backup, keep the old image with `docker tag buhin buhin:previous`, and build the new
@@ -146,7 +147,14 @@ one. Then run `docker stop -t 30 buhin && docker rm buhin` and start the server 
 creating the volume again. Update the server before the computers.
 
 A store of an older version is upgraded when it is opened, and the older version cannot open it
-afterwards. To go back, restore the backup and start `buhin:previous`; what was written since the
-backup is lost.
+afterwards. To go back, put the old image in place first, because the commands of section 3 open the
+store with the image `buhin`:
+
+```sh
+docker stop -t 30 buhin && docker rm buhin && docker tag buhin:previous buhin
+```
+
+Then run the `docker run` command of section 1 with `docker create` in place of `docker run -d`, and
+restore the backup as above. What was written since the backup is lost.
 
 To change the token, write a new `buhin.env` and start a new container the same way.
