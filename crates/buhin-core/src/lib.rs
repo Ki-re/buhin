@@ -18,6 +18,7 @@ pub mod package;
 pub mod params;
 pub mod patch;
 pub mod registry;
+pub mod remote;
 mod store;
 #[cfg(any(test, feature = "testkit"))]
 #[allow(

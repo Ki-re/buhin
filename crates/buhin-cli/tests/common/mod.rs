@@ -1,6 +1,9 @@
 //! Runs the real binary. Each test file uses only some of the helpers.
 #![allow(dead_code, reason = "compiled once per test file")]
 
+#[cfg(feature = "web")]
+pub mod server;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -15,13 +18,38 @@ use serde_json::{Value, json};
 /// Far more than any answer takes, even on a machine that is busy with other work.
 const DEADLINE: Duration = Duration::from_secs(120);
 
+/// Whether the store of the commands is behind a `buhin serve`: `remote_suites.rs` runs the tests
+/// of other files so.
+pub fn is_remote() -> bool {
+    env!("CARGO_CRATE_NAME") == "remote_suites"
+}
+
 /// The binary on the store in `home`, with no actor in its environment.
 pub fn buhin(home: &Path) -> Command {
+    #[cfg(feature = "web")]
+    if is_remote() {
+        return server::connect(home);
+    }
+    local(home)
+}
+
+/// Allows that the next command creates the store in `home`. A remote one exists by then.
+pub fn expect_store(home: &Path) {
+    #[cfg(feature = "web")]
+    if is_remote() {
+        server::serve(home);
+    }
+    let _ = home;
+}
+
+/// The binary on the local store in `home`.
+pub fn local(home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_buhin"));
     command
         .env("BUHIN_HOME", home)
         .env_remove("BUHIN_ACTOR")
         .env_remove("BUHIN_TOKEN")
+        .env_remove("BUHIN_URL")
         .stdin(Stdio::null());
     command
 }
@@ -154,6 +182,10 @@ pub fn assert_clean(home: &Home) {
     let report = run(home.root(), &["store_check", "verify_hashes=true"]).json();
     assert_eq!(report["ok"], true, "{report}");
     assert_store_consistent(home);
+    #[cfg(feature = "web")]
+    if is_remote() {
+        server::assert_no_local_store();
+    }
 }
 
 /// A running `buhin batch` or `buhin mcp`. Dropping it stops exactly this process.

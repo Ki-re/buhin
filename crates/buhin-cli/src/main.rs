@@ -15,7 +15,7 @@ use std::process::ExitCode;
 
 use buhin_core::home::Home;
 use buhin_core::op::{CallMeta, OpKind};
-use buhin_core::{Buhin, Error, Result};
+use buhin_core::{Error, Result};
 use clap::CommandFactory;
 use serde_json::json;
 
@@ -105,11 +105,13 @@ fn call(outer: Global, argv: Vec<OsString>) -> Result<()> {
         actor: global.actor().unwrap_or_default(),
         idempotency_key: args.idempotency_key,
     };
-    let home = Home::resolve(global.home)?;
-    let buhin = Buhin::open(&home)?;
-    let out = out.as_deref().map(|path| (&home, path, args.force));
+    let mut session = Session::new(global.home);
+    session.open()?;
+    let home = out.as_ref().map(|_| session.home()).transpose()?;
+    let out = home.as_ref().zip(out.as_deref());
+    let out = out.map(|(home, path)| (home, path, args.force));
     deliver(out, operation.kind != OpKind::Read, || {
-        let result = buhin.call(operation.name, input, &meta)?;
+        let result = session.call(operation.name, input, &meta)?;
         match &args.raw {
             Some(field) => output::raw(&result, field),
             None => Ok(ascii_json(&result, args.pretty)? + "\n"),

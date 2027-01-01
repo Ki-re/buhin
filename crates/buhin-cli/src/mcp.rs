@@ -36,7 +36,7 @@ const UNSUPPORTED_PROTOCOL_VERSION: i32 = -32022;
 
 /// The longest input line in bytes, without its newline.
 const MAX_LINE: u64 = 8 * 1024 * 1024;
-/// How long a client may keep the answers that are fixed when the binary is built.
+/// How long a client may keep the answers that do not change while the process runs.
 const TTL_MS: u32 = 3_600_000;
 
 /// Answers the messages on `input` until it ends. `actor` wins over the name of the client.
@@ -195,7 +195,7 @@ impl Server {
             ("server/discover", _) | (_, None) => {
                 return Err(RpcError::missing_meta(PROTOCOL_VERSION));
             }
-            ("tools/list", _) => json!({"tools": tools(params)?}),
+            ("tools/list", _) => json!({"tools": tools(params, &self.session)?}),
             ("tools/call", Some(legacy)) => {
                 let client_name = legacy.client_name.clone();
                 self.call_tool(params, client_name)?
@@ -238,12 +238,14 @@ impl Server {
                 "cacheScope": "public",
             }),
             "tools/list" => json!({
-                "tools": tools(params)?,
+                "tools": tools(params, &self.session)?,
                 "ttlMs": TTL_MS,
-                "cacheScope": "public",
+                // A remote store offers fewer tools, so its list is not for users of another store.
+                "cacheScope": if self.session.is_remote() { "private" } else { "public" },
             }),
             "tools/call" => self.call_tool(params, usable_name(&meta[CLIENT_INFO]))?,
-            // The list of tools never changes, so the subscription stays silent.
+            // `BUHIN_URL` is read once, at the start. So the list of tools does not change while the
+            // process runs, and the subscription stays silent.
             "subscriptions/listen" if params["notifications"].is_object() => {
                 return Ok(Reply::Acknowledgement);
             }
@@ -349,15 +351,19 @@ fn usable_name(client_info: &Value) -> Option<String> {
     is_usable.then(|| name.to_owned())
 }
 
-/// Every operation as a tool, on one page.
-fn tools(params: &Value) -> Outcome<Vec<Value>> {
+/// Every operation of the store as a tool, on one page.
+fn tools(params: &Value, session: &Session) -> Outcome<Vec<Value>> {
     if params.get("cursor").is_some() {
         return Err(RpcError::new(
             INVALID_PARAMS,
             "Invalid params: unknown cursor; all tools are on the first page",
         ));
     }
-    Ok(Buhin::registry().iter().map(tool).collect())
+    let operations = Buhin::registry().iter();
+    Ok(operations
+        .filter(|operation| session.offers(operation))
+        .map(tool)
+        .collect())
 }
 
 fn tool(operation: &Operation) -> Value {

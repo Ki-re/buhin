@@ -11,7 +11,7 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 /// Flags accepted before and after the command.
 #[derive(Debug, Default, Args)]
 pub struct Global {
-    /// Directory of the store [default: BUHIN_HOME, else ~/.buhin]
+    /// Directory of a local store [default: the server BUHIN_URL, else BUHIN_HOME, else ~/.buhin]
     #[arg(long, value_name = "DIR", global = true)]
     pub home: Option<PathBuf>,
     /// Who makes the calls, recorded in the stock ledger [default: BUHIN_ACTOR]
@@ -173,8 +173,7 @@ pub fn parse<T: FromArgMatches>(
 }
 
 /// The `--token` flag, else `BUHIN_TOKEN`. An empty environment variable counts as not given; an
-/// explicit flag is kept verbatim so `buhin-web` rejects an empty `--token`.
-#[cfg(feature = "web")]
+/// explicit flag is kept verbatim so that an empty `--token` is refused.
 pub fn resolve_token(
     explicit: Option<String>,
     variable: Option<OsString>,

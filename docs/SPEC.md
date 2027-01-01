@@ -304,8 +304,9 @@ Each requirement is verified by an automated test unless marked (manual).
 ### Remote store (v0.4)
 - R45. With `BUHIN_URL` set to the address of a `buhin serve`, and `BUHIN_TOKEN` to its token,
   `buhin <op>`, `buhin batch` and `buhin mcp` use the store of that server. Inputs, outputs,
-  errors and exit codes are those of a local store, with two kinds of exception: what R46 to
-  R50 name, and an output of more than 64 MiB, which the client refuses with `unavailable`.
+  errors and exit codes are those of a local store, except for what R46 to R50 name and for
+  two limits: a call of more than 8 MiB is refused with `invalid_input` before it is sent, and
+  an output of more than 64 MiB with `unavailable`.
   A server that is too old for the client is refused before the call has an effect.
 - R46. While a remote store is selected, no call opens, creates or changes a local store; a
   destination inside one is still refused. When
@@ -313,12 +314,15 @@ Each requirement is verified by an automated test unless marked (manual).
   back. `--home` selects a local store for one call and wins over `BUHIN_URL`, which wins over
   `BUHIN_HOME`.
 - R47. The token travels only over TLS or to the same machine, is never sent to another
-  address by a redirect, and appears in no output, error or log.
+  address by a redirect, and Buhin writes it in no output, error or log. An error of the server
+  that contains it is refused. The result of an operation is passed on as it is, because it is
+  stored data: somebody who saves the token in a note gets it back.
 - R48. A call is sent at most once. When its answer is lost the error says that it may have
   taken effect. Repeating it with its idempotency key has no second effect (R33).
 - R49. Operations that take a path work with the files of the caller's machine: the client
   sends the file, or writes the one it receives, under the rules of R27. The server never
-  opens a path that a client named.
+  opens a path that a client named. (Still to come: until then these operations are `unknown_op`
+  with a remote store, and the server answers the same.)
 - R50. `registry_*` operations are not offered with a remote store, because addresses and
   tokens of registries belong to the machine that has the store. Run them there.
 

@@ -8,11 +8,11 @@ use std::process::Command;
 
 use buhin_core::Buhin;
 use buhin_core::home::Home;
-use buhin_core::op::{OpKind, Paths};
+use buhin_core::op::{OpKind, Operation, Paths};
 use buhin_core::testkit::TestHome;
 use serde_json::{Value, json};
 
-use common::{Conversation, add_part, assert_clean, buhin, on_hand, part_count};
+use common::{Conversation, add_part, assert_clean, buhin, is_remote, on_hand, part_count};
 
 const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
@@ -135,9 +135,9 @@ fn assert_modern(result: &Value) {
 }
 
 #[track_caller]
-fn assert_cacheable(result: &Value) {
+fn assert_cacheable(result: &Value, scope: &str) {
     assert!(result["ttlMs"].as_i64().unwrap() > 0);
-    assert_eq!(result["cacheScope"], "public");
+    assert_eq!(result["cacheScope"], scope);
 }
 
 /// The rules of SPEC R37 that have to be in the instructions.
@@ -158,7 +158,7 @@ fn discovery_describes_the_server_and_touches_no_file() {
 
     let result = mcp.ask_modern("server/discover", json!({}))["result"].take();
     assert_modern(&result);
-    assert_cacheable(&result);
+    assert_cacheable(&result, "public");
     assert_instructions(&result);
     assert_eq!(result["supportedVersions"], json!(["2026-07-28"]));
     assert_eq!(result["capabilities"], json!({"tools": {}}));
@@ -173,6 +173,10 @@ fn discovery_describes_the_server_and_touches_no_file() {
 
 #[test]
 fn the_legacy_form_touches_no_file_before_a_call() {
+    if is_remote() {
+        // The server has made the store before the client starts.
+        return;
+    }
     let test = TestHome::new();
     let store = Home::resolve(Some(test.home().root().join("none"))).unwrap();
     let mut mcp = Mcp::legacy(store.root(), "tester");
@@ -224,22 +228,25 @@ fn every_input_schema_is_small_and_has_plain_names() {
 }
 
 #[test]
-fn the_list_has_every_operation_as_a_tool() {
+fn the_list_has_every_operation_of_the_store_as_a_tool() {
     let test = TestHome::new();
     let home = test.home().root();
     let mut mcp = Mcp::start(home);
     // The very first message, without discovery.
     let result = mcp.ask_modern("tools/list", json!({}))["result"].take();
     assert_modern(&result);
-    assert_cacheable(&result);
+    // The list of a remote store is a shorter one.
+    assert_cacheable(&result, if is_remote() { "private" } else { "public" });
     assert!(result.get("nextCursor").is_none());
     assert_eq!(mcp.ask_modern("tools/list", json!({}))["result"], result);
 
     let tools = result["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    let expected: Vec<_> = Buhin::registry().iter().map(|op| op.name).collect();
+    let is_offered = |op: &&Operation| !is_remote() || op.paths == Paths::None && !op.network;
+    let offered: Vec<_> = Buhin::registry().iter().filter(is_offered).collect();
+    let expected: Vec<_> = offered.iter().map(|op| op.name).collect();
     assert_eq!(names, expected);
-    for (tool, operation) in tools.iter().zip(Buhin::registry().iter()) {
+    for (tool, operation) in tools.iter().zip(offered) {
         let name = operation.name;
         assert_eq!(tool["description"], operation.description);
         assert!(operation.description.chars().count() < 2000, "{name}");

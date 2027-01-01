@@ -16,7 +16,8 @@ use buhin_core::testkit::TestHome;
 use serde_json::{Value, json};
 
 use common::{
-    add_part, assert_clean, buhin, collect, finish, on_hand, part_count, run, run_with_stdin,
+    add_part, assert_clean, buhin, collect, expect_store, finish, is_remote, on_hand, part_count,
+    run, run_with_stdin,
 };
 
 /// The arguments of a `part_create`, followed by `more`.
@@ -151,6 +152,10 @@ fn every_class_of_error_has_its_exit_code() {
     assert_eq!(part_count(home), 2);
     assert_clean(test.home());
 
+    if is_remote() {
+        // No server starts on such a store.
+        return;
+    }
     let foreign = TestHome::new();
     fs::write(
         foreign.home().database(),
@@ -188,6 +193,7 @@ fn raw_prints_the_text_of_a_field() {
     let test = TestHome::new();
     let store = Home::resolve(Some(test.home().root().join("Ωµ"))).unwrap();
     let home = store.root();
+    expect_store(home);
     let raw = run(home, &["store_info", "--raw", "home"]);
     assert_eq!(
         (raw.exit, raw.stdout),
@@ -254,6 +260,10 @@ fn out_writes_a_file_and_replaces_none_unasked() {
 
 #[test]
 fn out_does_not_write_into_the_store() {
+    if is_remote() {
+        // The store is on another machine; `remote.rs` has the test for a local one beside it.
+        return;
+    }
     let test = TestHome::new();
     let home = test.home().root();
     let part = add_part(home, "Relay", 1);
@@ -378,6 +388,7 @@ fn a_relative_out_belongs_to_the_working_directory() {
     fs::create_dir(&sub).unwrap();
     // The first call creates the store as well.
     let store = Home::resolve(Some(test.home().root().join("new"))).unwrap();
+    expect_store(store.root());
     for path in ["a.json", "../b.json"] {
         let mut command = buhin(store.root());
         command.args(["store_info", "--out", path]);
@@ -620,6 +631,7 @@ fn flags_win_over_the_environment_and_the_later_flag_over_the_earlier() {
         let result = run(Path::new(&variable), arguments).json();
         result["home"].as_str().unwrap().to_owned()
     };
+    expect_store(Path::new(&variable));
     assert_eq!(store(&["store_info"]), variable);
     assert_eq!(store(&["--home", &before, "store_info"]), before);
     assert_eq!(store(&["store_info", "--home", &after]), after);
