@@ -1,0 +1,50 @@
+name: Container image
+
+# Follows docs/REMOTE.md with the image: serve, move an inventory in, back it up.
+on:
+  pull_request:
+    paths: [crates/buhin-cli/Dockerfile, docs/REMOTE.md, .github/workflows/image.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build -f crates/buhin-cli/Dockerfile -t buhin .
+      - name: Serve, move an inventory and back it up
+        run: |
+          set -eux
+          (umask 077; printf 'BUHIN_TOKEN=%s\n' "$(openssl rand -hex 32)" > buhin.env)
+          docker volume create buhin-data
+          start() {
+            docker run -d --name buhin --env-file buhin.env -v buhin-data:/data -p 127.0.0.1:7341:7341 \
+              buhin serve --bind 0.0.0.0:7341 --public-origin http://127.0.0.1:7341
+          }
+          # The client is the same image on the network of the machine, without a volume of the store.
+          client() { docker run --rm --network host --env-file buhin.env -e BUHIN_URL=http://127.0.0.1:7341 buhin "$@"; }
+          start
+          for _ in $(seq 20); do client store_info && break; sleep 1; done
+          client part_create name=New category=other initial_stock=2 --idempotency-key new
+
+          # An inventory made elsewhere, by another user.
+          mkdir buhin-copy && chmod 777 buhin-copy
+          docker run --rm -v "$PWD/buhin-copy:/data" buhin part_create name=Moved category=other initial_stock=7 --idempotency-key old
+          sudo chown -R root buhin-copy
+          docker stop buhin
+          docker run --rm --user root --entrypoint sh \
+            -v buhin-data:/data -v "$PWD/buhin-copy:/from:ro" buhin \
+            -c 'rm -rf /data/* && cp -R /from/. /data && chown -R buhin /data'
+          docker run --rm -v buhin-data:/data buhin store_check | grep '"ok":true'
+          docker start buhin
+          for _ in $(seq 20); do client store_info && break; sleep 1; done
+          client part_search query=Moved | grep '"on_hand":7'
+          client part_search query=New | grep '"total":0'
+
+          docker stop buhin
+          docker run --rm --user root --entrypoint tar -v buhin-data:/data:ro -v "$PWD:/backup" buhin \
+            -czf /backup/buhin-backup.tar.gz -C /data .
+          tar -tzf buhin-backup.tar.gz | grep buhin.db

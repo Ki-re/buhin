@@ -195,7 +195,8 @@ download instead. Full details are in
 
 One computer has the inventory and runs `buhin serve`. On the others, the command line,
 `buhin batch` and `buhin mcp` use it instead of an inventory of their own. This is newer than
-v0.3.1; both sides need a build that has it.
+v0.3.1; both sides need a build that has it. [docs/REMOTE.md](docs/REMOTE.md) has every step,
+with Docker, a proxy, and how to move the inventory you have.
 
 On the computer with the inventory, serve it behind a proxy that has a TLS certificate and
 passes the `Host` header on. The proxy must accept request bodies of 8 MiB, the largest call; some
@@ -320,6 +321,7 @@ These operations exist today:
 - [Architecture](docs/ARCHITECTURE.md) — primitives, schema, operations
 - [`.buhin` format](docs/FORMAT.md) — the sharing file format
 - [Registry server](docs/SERVER.md) — specification of the v0.3 marketplace
+- [Remote inventory](docs/REMOTE.md) — running `buhin serve` on a server and moving your inventory to it
 - [Operator guide](docs/OPERATOR.md) — deploying, securing, backing up, and upgrading `buhin-server`
 - [Design system](docs/DESIGN.md) — components and rules of the web view
 - [Contributing](CONTRIBUTING.md) — how to set up, find a task and send a change
