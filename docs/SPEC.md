@@ -32,7 +32,8 @@ memory: one local inventory that any agent can search, extend and draw stock fro
 - No currency conversion. Costs are totalled per currency.
 - No reservations: allocating to a project removes the stock from the shelf.
 - No multi-location stock: a part has one storage location string.
-- No real-time sync of a personal inventory between machines (use `.buhin` files).
+- No sync between inventories and no offline copy of a remote one. Several machines share an
+  inventory by using one store on a server (R45).
 - No CAD features: 3D models are stored and handed out, not edited or rendered.
 - No merging of duplicate parts (candidate for a later version).
 
@@ -44,6 +45,10 @@ inputs, outputs and errors. Two exceptions. Operations that take a filesystem pa
 filesystem, that is the CLI and the MCP stdio server. Over HTTP the web view
 offers upload and download for the same purpose. Operations that reach another machine,
 or manage which ones are reached, are not offered over HTTP either.
+
+With a remote store (R45) the CLI and the MCP server call the operations of a server
+instead of a local store. A path still names a file of the machine the caller is on: the
+client and the server exchange the file, and the path itself is never opened by the server.
 
 | Interface | Use |
 |---|---|
@@ -296,6 +301,27 @@ Each requirement is verified by an automated test unless marked (manual).
   revision, after v0.2 ships.
   The detailed requirements (R44.1 and on) are in [SERVER.md](SERVER.md).
 
+### Remote store (v0.4)
+- R45. With `BUHIN_URL` set to the address of a `buhin serve`, and `BUHIN_TOKEN` to its token,
+  `buhin <op>`, `buhin batch` and `buhin mcp` use the store of that server. Inputs, outputs,
+  errors and exit codes are those of a local store, with two kinds of exception: what R46 to
+  R50 name, and an output of more than 64 MiB, which the client refuses with `unavailable`.
+  A server that is too old for the client is refused before the call has an effect.
+- R46. While a remote store is selected, no call opens, creates or changes a local store; a
+  destination inside one is still refused. When
+  the server cannot be used the call fails with `unavailable` or `unauthorized`; it never falls
+  back. `--home` selects a local store for one call and wins over `BUHIN_URL`, which wins over
+  `BUHIN_HOME`.
+- R47. The token travels only over TLS or to the same machine, is never sent to another
+  address by a redirect, and appears in no output, error or log.
+- R48. A call is sent at most once. When its answer is lost the error says that it may have
+  taken effect. Repeating it with its idempotency key has no second effect (R33).
+- R49. Operations that take a path work with the files of the caller's machine: the client
+  sends the file, or writes the one it receives, under the rules of R27. The server never
+  opens a path that a client named.
+- R50. `registry_*` operations are not offered with a remote store, because addresses and
+  tokens of registries belong to the machine that has the store. Run them there.
+
 ## 6. Operations
 
 Names are final. Exact inputs and outputs are the JSON Schemas the binary prints
@@ -406,6 +432,7 @@ unit price `0.12`.
 | v0.1 | Local core, CLI, MCP, `.buhin` sharing, BOM export | R1–R40, concurrency suite green on Windows and Linux |
 | v0.2 | Web view and HTTP API | R41–R43 |
 | v0.3 | Server and marketplace | R44 |
+| v0.4 | Remote store | R45–R50 |
 
 ## Appendix A. Catalog
 
