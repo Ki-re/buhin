@@ -67,7 +67,8 @@ If the client does not find `buhin`, write its full path.
 
 Releases after v0.3.0 have binaries for Linux, Windows and macOS on the
 [releases page](https://github.com/Ki-re/buhin/releases), with their checksums in
-`SHA256SUMS`. Linux needs glibc 2.34 or later, so not Alpine. They are not signed, so Windows and macOS may ask before they run one.
+`SHA256SUMS`. Linux needs glibc 2.34 or later, so not Alpine. The binaries are not signed, so
+Windows and macOS may ask before they run one.
 
 To build from source, install Rust with [rustup](https://rustup.rs) and a C compiler; the
 toolchain is pinned in `rust-toolchain.toml`:
@@ -239,9 +240,8 @@ To restore it, stop everything again and move the present directory away. Then p
 its place and run `buhin store_check`. Never copy over a directory that exists: changes left in
 its `buhin.db-wal` would be applied to the restored inventory, and no check would notice.
 
-Do not copy only `buhin.db`: recent
-changes can be in the files next to it, and attachments are in `blobs/`. The copy also has the
-tokens of your registries, so keep it private.
+Do not copy only `buhin.db`: recent changes can be in the files next to it, and attachments are
+in `blobs/`. The copy also has the tokens of your registries, so keep it private.
 
 ## How it works
 
@@ -252,7 +252,7 @@ they never drift apart. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Status
 
-`v0.3.0` is released. Further work is tracked in [docs/SPEC.md](docs/SPEC.md)
+`v0.3.1` is released. Further work is tracked in [docs/SPEC.md](docs/SPEC.md)
 and GitHub issues.
 
 | Milestone | Scope | State |
