@@ -314,7 +314,9 @@ Each requirement is verified by an automated test unless marked (manual).
   back. `--home` selects a local store for one call and wins over `BUHIN_URL`, which wins over
   `BUHIN_HOME`.
 - R47. The token travels only over TLS or to the same machine, is never sent to another
-  address by a redirect, and appears in no output, error or log.
+  address by a redirect, and Buhin writes it in no output, error or log. An error of the server
+  that contains it is refused. The result of an operation is passed on as it is, because it is
+  stored data: somebody who saves the token in a note gets it back.
 - R48. A call is sent at most once. When its answer is lost the error says that it may have
   taken effect. Repeating it with its idempotency key has no second effect (R33).
 - R49. Operations that take a path work with the files of the caller's machine: the client
