@@ -34,6 +34,8 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       ARCHIVE: buhin-${{ matrix.name }}
+      # Windows does not come with the Visual C++ runtime.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
     steps:
       # No build cache: what is published is built from the sources of the tag alone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,6 +47,7 @@ jobs:
           cp README.md LICENSE "$ARCHIVE"
           if [ "$RUNNER_OS" = Windows ]; then
             cp "target/$TARGET/release/"{buhin,buhin-server}.exe "$ARCHIVE"
+            if grep -qi vcruntime140 "$ARCHIVE"/*.exe; then echo "needs the Visual C++ runtime"; exit 1; fi
             7z a "$ARCHIVE.zip" "$ARCHIVE"
           else
             cp "target/$TARGET/release/"{buhin,buhin-server} "$ARCHIVE"
@@ -73,7 +76,7 @@ jobs:
         with:
           path: assets
           merge-multiple: true
-      - run: sha256sum -- * > SHA256SUMS && gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" -- *
+      - run: sha256sum -- * > SHA256SUMS && gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber -- *
         working-directory: assets
         env:
           GH_TOKEN: ${{ github.token }}

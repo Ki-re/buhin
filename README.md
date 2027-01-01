@@ -20,7 +20,7 @@ Buhin is the shared memory. An agent that is handed a component stores it once:
 specs, dimensions, prices, suppliers, stock and 3D model. Every other agent, in
 every later session, finds it there.
 
-It is one binary: no database server, no web stack and no account. Stock stays right when
+The inventory is one program: no database server, no web stack and no account. Stock stays right when
 several agents write at once or repeat a call, and a 3D model comes back as a plain file that
 the next tool can open.
 
@@ -67,7 +67,7 @@ If the client does not find `buhin`, write its full path.
 
 Releases after v0.3.0 have binaries for Linux, Windows and macOS on the
 [releases page](https://github.com/Ki-re/buhin/releases), with their checksums in
-`SHA256SUMS`. They are not signed, so Windows and macOS may ask before they run one.
+`SHA256SUMS`. Linux needs glibc 2.34 or later, so not Alpine. They are not signed, so Windows and macOS may ask before they run one.
 
 To build from source, install Rust with [rustup](https://rustup.rs) and a C compiler; the
 toolchain is pinned in `rust-toolchain.toml`:
@@ -233,8 +233,13 @@ reverse-proxy setup, Docker deployment, backups, and upgrades, and
 ## Back up your inventory
 
 Everything is in one directory, `~/.buhin` or what `BUHIN_HOME` names. Stop everything that
-uses it, agents and `buhin serve` included, then copy the whole directory. To restore it, put
-the copy in the same place and run `buhin store_check`. Do not copy only `buhin.db`: recent
+uses it, agents and `buhin serve` included, then copy the whole directory.
+
+To restore it, stop everything again and move the present directory away. Then put the copy in
+its place and run `buhin store_check`. Never copy over a directory that exists: changes left in
+its `buhin.db-wal` would be applied to the restored inventory, and no check would notice.
+
+Do not copy only `buhin.db`: recent
 changes can be in the files next to it, and attachments are in `blobs/`. The copy also has the
 tokens of your registries, so keep it private.
 
