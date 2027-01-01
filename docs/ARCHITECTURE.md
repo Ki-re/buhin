@@ -921,7 +921,8 @@ schemas of the client; the server alone validates it.
 **Client.** It is blocking, sits next to the registry client and shares with it, through one
 function each, the HTTP agent, the rules for a base URL and the mapping of transport errors.
 - `https`, or `http` to a loopback host. No redirects. Connect within 10 seconds; a JSON call
-  ends within 120 seconds. An answer of more than 64 MiB of JSON is refused.
+  ends within 120 seconds. An answer of more than 64 MiB of JSON is
+  refused, so that a broken server cannot fill the memory (SPEC R45).
 - A file transfer has no total limit, because a slow line may need long for 256 MiB. It fails
   after 30 seconds in which no byte moves. That limit does not run while the server works: between
   the last byte of the request and the first of the answer, 10 minutes are allowed.
@@ -970,8 +971,9 @@ never the cookie. An error is an ordinary JSON error with the status of the API 
   source. The server stores the bytes in `tmp/upload-<random>`, the *stand-in*, and gives it to
   the call beside the input. The operation reads the stand-in, and uses `path` only for the
   default name and for the request hash. So a repeated call has the same hash, and R33 holds. If
-  the file is gone and the call has a key, the client sends the line alone. The stand-in is then
-  a path where nothing exists, never none: the server answers a recorded call, else `io`.
+  the file of a write is gone and the call has a key, the client sends the line alone. The stand-in is then
+  a path where nothing exists, never none: the server answers a recorded call, else `io`. For
+  `package_inspect`, a read that nothing records, a missing file is `io` without a request.
 - *Writes* (`attachment_export`, `package_export`). The client checks `dest` first. The server
   lets the operation write to a stand-in and answers with the output and the file. With a
   stand-in, `path` in the output is the name that the file gets in a directory, which only the
