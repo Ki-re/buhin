@@ -1,9 +1,9 @@
 name: Container image
 
-# Follows docs/REMOTE.md with the image: serve, move an inventory in, back it up.
+# Follows docs/REMOTE.md with the image: serve, move an inventory in, back it up and restore it.
 on:
   pull_request:
-    paths: [crates/buhin-cli/Dockerfile, docs/REMOTE.md, .github/workflows/image.yml]
+    paths: [crates/buhin-cli/Dockerfile, docs/REMOTE.md, .github/workflows/image.yml, 'assets/**', Cargo.toml, Cargo.lock, rust-toolchain.toml]
 
 permissions:
   contents: read
@@ -15,9 +15,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker build -f crates/buhin-cli/Dockerfile -t buhin .
-      - name: Serve, move an inventory and back it up
+      - name: Serve, move an inventory, back it up and restore it
         run: |
           set -eux
+          docker run --rm --entrypoint test buhin -s /etc/ssl/certs/ca-certificates.crt
           (umask 077; printf 'BUHIN_TOKEN=%s\n' "$(openssl rand -hex 32)" > buhin.env)
           docker volume create buhin-data
           start() {
@@ -26,25 +27,53 @@ jobs:
           }
           # The client is the same image on the network of the machine, without a volume of the store.
           client() { docker run --rm --network host --env-file buhin.env -e BUHIN_URL=http://127.0.0.1:7341 buhin "$@"; }
+          ready() { for _ in $(seq 20); do client store_info && return; sleep 1; done; return 1; }
+          stop() {
+            docker stop -t 30 buhin
+            test "$(docker inspect -f '{{.State.ExitCode}}' buhin)" = 0
+          }
+          move() {
+            docker run --rm --user root --entrypoint sh \
+              -v buhin-data:/data -v "$PWD/buhin-copy:/from:ro" buhin \
+              -c 'test -f /from/buhin.db && find /data -mindepth 1 -delete && cp -R /from/. /data && chown -R buhin /data'
+          }
+
           start
-          for _ in $(seq 20); do client store_info && break; sleep 1; done
+          ready
           client part_create name=New category=other initial_stock=2 --idempotency-key new
 
-          # An inventory made elsewhere, by another user.
+          # A wrong directory changes nothing.
           mkdir buhin-copy && chmod 777 buhin-copy
+          stop
+          if move; then exit 1; fi
+          docker start buhin
+          ready
+          client part_search query=New | grep '"total":1'
+
+          # An inventory made elsewhere, by another user.
           docker run --rm -v "$PWD/buhin-copy:/data" buhin part_create name=Moved category=other initial_stock=7 --idempotency-key old
           sudo chown -R root buhin-copy
-          docker stop buhin
-          docker run --rm --user root --entrypoint sh \
-            -v buhin-data:/data -v "$PWD/buhin-copy:/from:ro" buhin \
-            -c 'rm -rf /data/* && cp -R /from/. /data && chown -R buhin /data'
+          stop
+          move
           docker run --rm -v buhin-data:/data buhin store_check | grep '"ok":true'
           docker start buhin
-          for _ in $(seq 20); do client store_info && break; sleep 1; done
+          ready
           client part_search query=Moved | grep '"on_hand":7'
           client part_search query=New | grep '"total":0'
 
-          docker stop buhin
-          docker run --rm --user root --entrypoint tar -v buhin-data:/data:ro -v "$PWD:/backup" buhin \
-            -czf /backup/buhin-backup.tar.gz -C /data .
-          tar -tzf buhin-backup.tar.gz | grep buhin.db
+          stop
+          (umask 077; docker run --rm --user root --entrypoint tar -v buhin-data:/data:ro buhin \
+            -czf - -C /data . > backup.tar.gz)
+          test "$(stat -c %a backup.tar.gz)" = 600
+          docker start buhin
+          ready
+          client part_create name=Later category=other --idempotency-key later
+
+          sudo rm -r buhin-copy
+          mkdir -m 700 buhin-copy && tar -xzf backup.tar.gz -C buhin-copy
+          stop
+          move
+          docker start buhin
+          ready
+          client part_search query=Moved | grep '"on_hand":7'
+          client part_search query=Later | grep '"total":0'

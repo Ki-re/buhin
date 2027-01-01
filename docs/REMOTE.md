@@ -10,19 +10,24 @@ proxy. Everybody who has the token can read and change everything.
 
 ## 1. Start the server
 
-Make a token and keep it in a file that only you can read. Do not put it in a command line, where
-other users and the history of the shell can see it:
-
-```sh
-umask 077
-printf 'BUHIN_TOKEN=%s\n' "$(openssl rand -hex 32)" > buhin.env
-```
-
-Build the image from the root of the repository and start it. It listens on the machine itself
-only; the proxy is what others reach:
+Build the image from the root of the repository:
 
 ```sh
 docker build -f crates/buhin-cli/Dockerfile -t buhin .
+```
+
+Run everything else in this guide from a directory outside the repository that only you can read,
+because the token, the copy of your inventory and the backups go there. Make the token in a file, not
+in a command line, where other users and the history of the shell can see it:
+
+```sh
+mkdir -m 700 ~/buhin-server && cd ~/buhin-server
+(umask 077; printf 'BUHIN_TOKEN=%s\n' "$(openssl rand -hex 32)" > buhin.env)
+```
+
+Start the server. It is published on the machine itself only; the proxy is what others reach:
+
+```sh
 docker volume create buhin-data
 docker run -d --name buhin --restart unless-stopped \
   --env-file buhin.env -v buhin-data:/data -p 127.0.0.1:7341:7341 \
@@ -32,8 +37,9 @@ docker run -d --name buhin --restart unless-stopped \
 `--public-origin` is the address that computers and browsers use, exactly. A request for any other
 host is refused.
 
-Without Docker, run the binary with the same `serve` arguments, `--bind 127.0.0.1:7341`, and
-`BUHIN_TOKEN` in its environment.
+Without Docker, run the binary with the same `serve` arguments and `BUHIN_TOKEN` in its environment.
+`--public-origin` is refused together with `--bind 127.0.0.1:7341`, so the port is open to the
+network: close it to everybody but the proxy with a firewall.
 
 ## 2. Put TLS in front of it
 
@@ -69,24 +75,29 @@ server {
 
 ## 3. Move your inventory
 
-Skip this for a new inventory. Stop everything that uses the old one, agents included, and copy
-its whole directory, `~/.buhin`, to the server, here as `buhin-copy`. Then put it in the volume
-while the server is stopped:
+Skip this for a new inventory. **It replaces everything that is on the server.** Stop everything that
+uses the old inventory, agents included, and run `buhin store_info` there to note its counts. Copy
+its whole directory, `~/.buhin`, to the server as `~/buhin-server/buhin-copy`, so that
+`buhin-copy/buhin.db` exists. Then put it in the volume while the server is stopped:
 
 ```sh
-docker stop buhin
+docker stop -t 30 buhin &&
 docker run --rm --user root --entrypoint sh \
   -v buhin-data:/data -v "$PWD/buhin-copy:/from:ro" buhin \
-  -c 'rm -rf /data/* && cp -R /from/. /data && chown -R buhin /data'
-docker run --rm -v buhin-data:/data buhin store_check
+  -c 'test -f /from/buhin.db && find /data -mindepth 1 -delete && cp -R /from/. /data && chown -R buhin /data' &&
+docker run --rm -v buhin-data:/data buhin store_check &&
+docker run --rm -v buhin-data:/data buhin store_info &&
 docker start buhin
 ```
 
-This replaces what is in the volume. `store_check` has to answer `"ok":true`. Keep the old
-directory as a backup, but do not work with it any more: the two are not kept in step.
+If `buhin-copy/buhin.db` does not exist, this stops before it deletes anything; `docker start buhin`
+starts the server as it was. Otherwise `store_check` has to answer `"ok":true`, and the counts have to
+be those you noted. Keep the old directory as a backup, but do not work with it any more: the two are
+not kept in step.
 
 The copy includes the registries you configured and their tokens. `registry_*` operations run on
-the server from now on, for example `docker exec buhin buhin registry_list`.
+the server from now on, for example `docker exec buhin buhin registry_list`. There, `127.0.0.1`
+is the container: a registry on the same machine needs an address that the container can reach.
 
 ## 4. Connect a computer
 
@@ -104,25 +115,38 @@ Set two variables, for your user or in the configuration of the MCP client:
 | `unauthorized` | The token is not that of the server |
 | `unavailable` | The address, the certificate, and whether the server runs |
 | `invalid_input` for the field `host` | `--public-origin` is not the address in `BUHIN_URL`, or the proxy does not pass `Host` on |
+| `unknown_op` | The operation is not offered for an inventory on a server, see below |
 
 `--home <dir>` uses a local inventory for one call.
+
+Operations with a local file do not work from a connected computer yet: `attachment_add`,
+`attachment_export`, `package_export`, `package_inspect` and `package_import`. Use the web view at
+the address of the server to upload and download files.
 
 ## 5. Back up and update
 
 Back up with the server stopped, so that the copy is complete:
 
 ```sh
-docker stop buhin
-docker run --rm --user root --entrypoint tar -v buhin-data:/data:ro -v "$PWD:/backup" buhin \
-  -czf /backup/buhin-backup.tar.gz -C /data .
+docker stop -t 30 buhin
+(umask 077; docker run --rm --user root --entrypoint tar -v buhin-data:/data:ro buhin \
+  -czf - -C /data . > "buhin-$(date +%Y%m%d-%H%M%S).tar.gz")
 docker start buhin
 ```
 
 The archive has the tokens of your registries, so keep it private. To restore it, unpack it into an
-empty directory `buhin-copy` and follow section 3.
+empty directory `buhin-copy` and follow section 3:
 
-To update, make a backup, build the image again, remove the container with `docker rm -f buhin`
-and start it as in section 1. Update the server before the computers. The volume stays, and a store of an
-older version is upgraded when it is opened. An older version cannot open it afterwards.
+```sh
+mkdir -m 700 buhin-copy && tar -xzf buhin-<time>.tar.gz -C buhin-copy
+```
+
+To update, make a backup, keep the old image with `docker tag buhin buhin:previous`, and build the new
+one. Then run `docker stop -t 30 buhin && docker rm buhin` and start the server as in section 1, without
+creating the volume again. Update the server before the computers.
+
+A store of an older version is upgraded when it is opened, and the older version cannot open it
+afterwards. To go back, restore the backup and start `buhin:previous`; what was written since the
+backup is lost.
 
 To change the token, write a new `buhin.env` and start a new container the same way.
