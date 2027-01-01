@@ -36,7 +36,7 @@ pub(crate) fn is_api(path: &str) -> bool {
 
 /// An operation with a path would give a client the files of this machine, and one that uses the
 /// network would let a page make requests to other machines.
-fn served(operation: &Operation) -> bool {
+pub(crate) fn served(operation: &Operation) -> bool {
     match operation.paths {
         Paths::None => !operation.network,
         Paths::Reads | Paths::Writes => false,
@@ -68,7 +68,7 @@ fn describe(operation: &Operation) -> Value {
 }
 
 async fn call(State(app): State<App>, request: Request) -> Response {
-    if !is_json(request.headers()) {
+    if !has_type(request.headers(), "application/json") {
         let error = Error::invalid_input("content-type", "the body must be application/json")
             .with_hint("Send the header Content-Type: application/json.");
         return error_response(StatusCode::UNSUPPORTED_MEDIA_TYPE, &error);
@@ -85,7 +85,7 @@ async fn call(State(app): State<App>, request: Request) -> Response {
     };
     let body = match Bytes::from_request(request, &()).await {
         Ok(body) => body,
-        Err(rejection) => return unreadable(rejection.status()),
+        Err(rejection) => return unreadable(rejection.status(), MAX_CALL),
     };
     let name = operation.name;
     answer(move || {
@@ -108,10 +108,10 @@ async fn answer(work: impl FnOnce() -> Result<Value> + Send + 'static) -> Respon
 }
 
 /// Another content type is one that a page of another site can send without asking first.
-fn is_json(headers: &HeaderMap) -> bool {
+pub(crate) fn has_type(headers: &HeaderMap, expected: &str) -> bool {
     only(headers, &CONTENT_TYPE)
         .and_then(|value| value.split(';').next())
-        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("application/json"))
+        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case(expected))
 }
 
 fn meta(headers: &HeaderMap) -> Result<CallMeta> {
@@ -133,16 +133,16 @@ fn meta(headers: &HeaderMap) -> Result<CallMeta> {
     })
 }
 
-fn unreadable(status: StatusCode) -> Response {
+pub(crate) fn unreadable(status: StatusCode, limit: usize) -> Response {
     let message = if status == StatusCode::PAYLOAD_TOO_LARGE {
-        format!("the body is larger than {} MiB", MAX_CALL / (1024 * 1024))
+        format!("the body is larger than {} MiB", limit / (1024 * 1024))
     } else {
         "the body could not be read".to_owned()
     };
     error_response(status, &Error::invalid_input("input", message))
 }
 
-fn status(code: ErrorCode) -> StatusCode {
+pub(crate) fn status(code: ErrorCode) -> StatusCode {
     match code {
         ErrorCode::InvalidInput | ErrorCode::IdempotencyKeyRequired => StatusCode::BAD_REQUEST,
         ErrorCode::UnknownOp | ErrorCode::NotFound => StatusCode::NOT_FOUND,

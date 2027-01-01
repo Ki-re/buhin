@@ -11,13 +11,10 @@ use buhin_core::home::Home;
 use buhin_core::{Error, Result, validate};
 use tokio::task::spawn_blocking;
 
-use crate::{api, assets, guard, login, pages};
+use crate::{api, assets, call, guard, login, pages};
 
 /// The largest form body, and the largest sum of the texts of an upload form.
 pub(crate) const MAX_BODY: usize = 8 * 1024 * 1024;
-
-/// A token of hexadecimal digits has 128 bits from this length on.
-const MIN_TOKEN: usize = 32;
 
 /// How to serve a store.
 // No `Debug`, which would print the token.
@@ -81,7 +78,10 @@ impl App {
             Some(origin) => vec![Origin::parse(origin)?],
         };
         let token = match &config.token {
-            Some(token) => Some(check_token(token)?.to_owned()),
+            Some(token) => {
+                validate::access_token("token", token)?;
+                Some(token.clone())
+            }
             None if loopback => None,
             None => Some(random_hex()?),
         };
@@ -210,19 +210,6 @@ fn loopback_origins(bound: SocketAddr) -> Vec<Origin> {
         .collect()
 }
 
-fn check_token(token: &str) -> Result<&str> {
-    if token.len() < MIN_TOKEN || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return Err(Error::invalid_input(
-            "token",
-            format!(
-                "the token must be at least {MIN_TOKEN} printable ASCII characters without spaces"
-            ),
-        )
-        .with_hint("Generate a random one, for example with `openssl rand -hex 32`."));
-    }
-    Ok(token)
-}
-
 /// 256 random bits.
 pub(crate) fn random_hex() -> Result<String> {
     let mut bytes = [0; 32];
@@ -258,6 +245,7 @@ pub fn router(app: App) -> Router {
     protect(
         Router::new()
             .merge(api::routes())
+            .merge(call::routes())
             .merge(assets::routes())
             .merge(login::routes())
             .merge(pages::dashboard::routes())

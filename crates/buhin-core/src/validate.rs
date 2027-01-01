@@ -21,6 +21,8 @@ const MAX_EXTRA_LEVELS: usize = 32;
 const MAX_URL: usize = 2_000;
 const MAX_QUANTITY: i64 = 1_000_000_000;
 const MAX_IDEMPOTENCY_KEY: usize = 128;
+/// A token of hexadecimal digits has 128 bits from this length on.
+const MIN_ACCESS_TOKEN: usize = 32;
 const MAX_QUERY: usize = 500;
 const MAX_QUERY_TERMS: usize = 20;
 
@@ -170,6 +172,21 @@ pub fn url(field: &str, url: &str) -> Result<()> {
         .with_hint("Leave the port out, or write it as in `https://example.com:8080/item/1`."));
     }
     Ok(())
+}
+
+/// The access token of `buhin serve`: at least 32 printable ASCII characters. The error does not
+/// repeat it.
+pub fn access_token(field: &str, token: &str) -> Result<()> {
+    if token.len() >= MIN_ACCESS_TOKEN && token.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Ok(());
+    }
+    Err(Error::invalid_input(
+        field,
+        format!(
+            "the token must be at least {MIN_ACCESS_TOKEN} printable ASCII characters without spaces"
+        ),
+    )
+    .with_hint("Generate a random one, for example with `openssl rand -hex 32`."))
 }
 
 /// At most 100 offers per part.
