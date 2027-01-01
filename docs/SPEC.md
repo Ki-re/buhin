@@ -318,7 +318,8 @@ Each requirement is verified by an automated test unless marked (manual).
   taken effect. Repeating it with its idempotency key has no second effect (R33).
 - R49. Operations that take a path work with the files of the caller's machine: the client
   sends the file, or writes the one it receives, under the rules of R27. The server never
-  opens a path that a client named.
+  opens a path that a client named. (Still to come: until then these operations are `unknown_op`
+  with a remote store, and the server answers the same.)
 - R50. `registry_*` operations are not offered with a remote store, because addresses and
   tokens of registries belong to the machine that has the store. Run them there.
 

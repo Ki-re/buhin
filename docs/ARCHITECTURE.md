@@ -321,11 +321,11 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | `Quantity` | `units.rs` | Parse and format electronics notation to SI. The SI value is built from one decimal conversion of mantissa digits and exponent (never by multiplying floats), so equal quantities are equal numbers; the canonical text re-parses to the same number; total, never panics |
 | Catalog, `UnitKind` | `catalog.rs` | SPEC Appendix A and B as static data: categories with identity parameter, stock units, parameter keys with kind and aliases |
 | Normalization | `normalize.rs` | The only place keys are computed (table below) |
-| Validation | `validate.rs` | Field limits (table below) and URL rules, used by operation input and by package import alike |
+| Validation | `validate.rs` | Field limits (table below) and URL rules, used by operation input and by package import alike; the rule for the access token of `buhin serve`, used by it and by the client of a remote store |
 | Model | `model.rs` | The shared shapes (below), `serde` + `JsonSchema`, used with the same field names by every operation and by the package manifest |
 | `Patch<T>`, `non_null` | `patch.rs` | `Patch<T>`: three-state field for updates (absent = keep, `null` = clear, value = set) with its JSON Schema. `non_null`: deserializer for an optional update field that cannot be cleared (absent = keep, value = set, `null` = error) |
 | `Home` | `home.rs` | Resolves `BUHIN_HOME` to an absolute directory; knows every path in the store. Mode `0700` rules for a new home live in section 2 |
-| Paths of a caller | `ops/files.rs` | `open_source`, `write_dest` and, public, `write_out` (`--out`): the rules for a path in section 5, "Paths". A home that does not exist protects nothing and is not created; any other failure to resolve it for a destination is `io` |
+| Paths of a caller | `ops/files.rs` | `open_source`, `write_dest` and, public, `write_out` (`--out`): the rules for a path in section 5, "Paths". A home that does not exist protects nothing but its own place, which is no destination and neither is a directory above it, and it is not created. Any other failure to resolve it for a destination is `io`. Windows reports a share or drive that cannot be reached as not found, so a home there counts as one that does not exist |
 | `Database`, `Schema` | `database.rs` | Shared SQLite open protocol, migrations, busy retries, version check, `begin(behavior)` and `connection_mut()` (section 2) |
 | Store | `store/mod.rs` | Creates the store directories and delegates to `database.rs` (section 2) |
 | Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2). `retry_transient(access)`, public: repeats a file access that Windows denies for a moment |
@@ -340,6 +340,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | `Buhin` | `buhin.rs` | The public facade: `open`, `registry`, `call`, `run`. `Send`, not `Sync`: one handle per thread |
 | HTTP client | `http.rs` (feature `registry`) | `agent(base_url, timeouts, keep_connections)`: TLS, no redirects, and plain HTTP without a proxy to a loopback host only. `check_base_url`: the address without slashes at the end, or the rule it breaks. `transport_reason` and `read_reason`: a transport error as an `UnavailableReason`. The client that calls them writes the messages |
 | Registry | `registry/` | Wire types of SERVER section 5, the stranger-text notice, and search/limit checks (always compiled). Behind the optional `registry` cargo feature (enabled by `buhin-cli`, off in `buhin-server`): `registries.json` configuration, secret token handling, and the blocking client on `http.rs` (`ureq` 3 + `rustls` with `ring` and `platform-verifier`) |
+| Remote store | `remote/` | What a client and `buhin serve` send each other (section 7): address, type, protocol and limit of a call, always compiled. Behind the feature `registry`: `Remote::new(url, token)`, `offers(operation)` and `call(operation, input, meta)`, which sends a request at most once |
 | `testkit` | `testkit.rs` (feature `testkit`) | `TestHome`, `assert_store_consistent` (every violation `store_check` reports; orphan blobs are not violations) |
 
 Row writers that more than one group needs live in `store/` beside the loaders
@@ -643,7 +644,7 @@ buhin guide               how an agent should use Buhin
 
 - Global: `--home <dir>` (or `BUHIN_HOME`), `--actor <name>` (or `BUHIN_ACTOR`),
   before or after the command; the later one wins. An empty actor counts as not
-  given.
+  given. Without `--home`, `BUHIN_URL` selects the store of a server ("Remote store" below).
 - `key=value` is split at the first `=` and merged over `--json`. The value is
   taken verbatim when the operation's input schema accepts a string for that key
   (so `mpn=7805` stays a string, and `mpn=null` is the text `null`); otherwise it
@@ -899,7 +900,10 @@ does.
 
 ### Remote store (v0.4, `buhin_core::remote`)
 
-Not implemented yet; this section is its specification (SPEC R45–R50).
+Operations without a file work (SPEC R45–R48, R50). What this section says about files (R49), from
+the stand-in to the limits of a transfer, is not implemented yet: until then an operation with a
+path is `unknown_op`, for the client before it sends anything and for the server, and bytes after
+the line of a request are `invalid_input` for the field `file`.
 
 The storage is not abstracted: there is one store implementation, SQLite, and it runs on the
 server. What moves over the network is the *operation*, which already has one name, schema and
@@ -922,7 +926,7 @@ schemas of the client; the server alone validates it.
 
 **Client.** It is blocking, sits next to the registry client and shares with it, through one
 function each, the HTTP agent, the rules for a base URL and the mapping of transport errors.
-- `https`, or `http` to a loopback host. No redirects. Connect within 10 seconds; a JSON call
+- `https`, or `http` to a loopback host, which gets no proxy. No redirects. Connect within 10 seconds; a JSON call
   ends within 120 seconds. An answer of more than 64 MiB of JSON is
   refused, so that a broken server cannot fill the memory (SPEC R45).
 - A file transfer has no total limit, because a slow line may need long for 256 MiB. It fails
@@ -931,6 +935,10 @@ function each, the HTTP agent, the rules for a base URL and the mapping of trans
 - One agent per process that keeps its connection, so that `batch` and `mcp` reuse it; the one
   of the registry client keeps none. A request is never sent again by the client, on a
   connection that the server closed either.
+- Every call has `Expect: 100-continue`. A server that refuses the token, or that does not have the
+  route, answers without reading the body and closes the connection; if the body were on its way,
+  that answer could be lost.
+- A call whose line is over 8 MiB is `invalid_input` for the field `input` and is not sent.
 - The token follows the rule of `buhin serve` (at least 32 printable ASCII characters), not that
   of a registry token. Without `BUHIN_TOKEN` no header is sent, which a loopback server accepts.
 - The actor and the idempotency key go in the call, not in headers, which cannot carry every
@@ -950,6 +958,7 @@ function each, the HTTP agent, the rules for a base URL and the mapping of trans
 
 When the request of a write may have arrived and no answer did, the hint says that the call may
 have taken effect, and to repeat it with the same idempotency key or else to read the state first.
+An answer that cannot be used counts as none when its status is 2xx or 5xx.
 
 **A call.** The body of a request and of a success is one line of compact JSON, a line feed, then
 the bytes of a file, if any, to the end. `Content-Length` is required both ways, so a cut transfer
@@ -961,10 +970,9 @@ never the cookie. An error is an ordinary JSON error with the status of the API 
 - The line of a request is `{"protocol": 1, "op", "input", "actor"?, "idempotency_key"?}`, at most
   8 MiB, the longest line of the MCP server. Another `protocol` is
   `invalid_input` for the field `protocol`, with a hint to update the older side, and so is an
-  unknown field of the line for that field. The line of an answer is the
-  output of the operation.
-- A request with a file has `Expect: 100-continue`, so that a wrong token is answered before the
-  file is sent.
+  unknown field of the line for that field. A line that is no JSON object or has no line feed is
+  `invalid_input` for the field `line`, and a request without `Content-Length` for the field
+  `content-length`, both with 400. The line of an answer is the output of the operation.
 - Operations with `NETWORK` are `unknown_op`. One with a path is served only as follows; a file
   with any other operation is `invalid_input`.
 
