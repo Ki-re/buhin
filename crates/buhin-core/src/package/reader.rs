@@ -172,9 +172,22 @@ fn find_entry<R: Read + Seek>(
         return Err(invalid("must not be encrypted"));
     }
     match entry.compression() {
-        CompressionMethod::Stored | CompressionMethod::Deflated => Ok(index),
-        _ => Err(invalid("must be stored or deflated")),
+        CompressionMethod::Stored => {}
+        CompressionMethod::Deflated => {
+            // Refuse deflated entries whose compressed stream exceeds their declared size plus a
+            // small allowance (such as megabytes of empty deflate blocks), which no writer makes.
+            if entry.compressed_size() > max_compressed_size(entry.size()) {
+                return Err(invalid("has more compressed bytes than its size allows"));
+            }
+        }
+        _ => return Err(invalid("must be stored or deflated")),
     }
+    Ok(index)
+}
+
+/// Upper bound on compressed bytes for an entry of `size` uncompressed bytes.
+fn max_compressed_size(size: u64) -> u64 {
+    size.saturating_add(size / 1024).saturating_add(64)
 }
 
 fn invalid(message: impl Into<String>) -> Error {

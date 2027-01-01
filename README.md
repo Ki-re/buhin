@@ -20,6 +20,10 @@ Buhin is the shared memory. An agent that is handed a component stores it once:
 specs, dimensions, prices, suppliers, stock and 3D model. Every other agent, in
 every later session, finds it there.
 
+The inventory is one program: no database server, no web stack and no account. Stock stays right when
+several agents write at once or repeat a call, and a 3D model comes back as a plain file that
+the next tool can open.
+
 ## What it does
 
 - **Parts with real structure.** Categories, typed parameters (`4k7`, `100nF`,
@@ -51,16 +55,31 @@ The same operations are available three ways:
 `buhin ops` lists every operation and `buhin schema <op>` prints its input and
 output schema.
 
+Most MCP clients take this entry in their configuration:
+
+```json
+{ "mcpServers": { "buhin": { "command": "buhin", "args": ["mcp"] } } }
+```
+
+If the client does not find `buhin`, write its full path.
+
 ## Quick start
 
-Build it from source; the toolchain is pinned in `rust-toolchain.toml`:
+Releases after v0.3.0 have binaries for Linux, Windows and macOS on the
+[releases page](https://github.com/Ki-re/buhin/releases), with their checksums in
+`SHA256SUMS`. Linux needs glibc 2.34 or later, so not Alpine. The binaries are not signed, so
+Windows and macOS may ask before they run one.
+
+To build from source, install Rust with [rustup](https://rustup.rs) and a C compiler; the
+toolchain is pinned in `rust-toolchain.toml`:
 
 ```sh
 cargo build --release
 ```
 
-The binary is `target/release/buhin` (`buhin.exe` on Windows). Put it on your
-`PATH`, then list the operations and read how agents are meant to use them:
+The binary is then `target/release/buhin` (`buhin.exe` on Windows).
+
+Put the binary on your `PATH`, then list the operations and read how agents are meant to use them:
 
 ```sh
 buhin ops
@@ -191,11 +210,17 @@ buhin-server token add alice --scope publish
 buhin-server serve --bind 127.0.0.1:8780
 ```
 
-Configure a registry on the client with `--json -` (so the token stays out of shell
-history and agent transcripts), then push, search, and pull:
+Write the registry to a file, here `registry.json`, so that the token stays out of shell
+history and agent transcripts:
+
+```json
+{ "name": "workshop", "base_url": "http://127.0.0.1:8780", "token": "<token>", "default": true }
+```
+
+Configure it, delete the file, then push, search, and pull:
 
 ```sh
-'{"name": "workshop", "base_url": "http://127.0.0.1:8780", "token": "<token>", "default": true}' | buhin registry_set --json -
+buhin registry_set --json-file registry.json
 buhin registry_push all=true name="Starter passives" acknowledge_warnings=true
 buhin registry_search query="10k"
 buhin registry_pull digest=<digest>
@@ -206,6 +231,18 @@ over the local `buhin serve` HTTP API. See [docs/OPERATOR.md](docs/OPERATOR.md) 
 reverse-proxy setup, Docker deployment, backups, and upgrades, and
 [docs/SERVER.md](docs/SERVER.md) for the full specification.
 
+## Back up your inventory
+
+Everything is in one directory, `~/.buhin` or what `BUHIN_HOME` names. Stop everything that
+uses it, agents and `buhin serve` included, then copy the whole directory.
+
+To restore it, stop everything again and move the present directory away. Then put the copy in
+its place and run `buhin store_check`. Never copy over a directory that exists: changes left in
+its `buhin.db-wal` would be applied to the restored inventory, and no check would notice.
+
+Do not copy only `buhin.db`: recent changes can be in the files next to it, and attachments are
+in `blobs/`. The copy also has the tokens of your registries, so keep it private.
+
 ## How it works
 
 A single Rust binary over a local SQLite store in `~/.buhin` (override with
@@ -215,8 +252,8 @@ they never drift apart. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Status
 
-`v0.3.0` is released. Further hardening work is tracked in [docs/SPEC.md](docs/SPEC.md)
-and GitHub issue #64.
+`v0.3.1` is released. Further work is tracked in [docs/SPEC.md](docs/SPEC.md)
+and GitHub issues.
 
 | Milestone | Scope | State |
 |---|---|---|
@@ -247,4 +284,9 @@ These operations exist today:
 - [Registry server](docs/SERVER.md) — specification of the v0.3 marketplace
 - [Operator guide](docs/OPERATOR.md) — deploying, securing, backing up, and upgrading `buhin-server`
 - [Design system](docs/DESIGN.md) — components and rules of the web view
-- [Contributing](AGENTS.md) — rules for contributors and agents
+- [Contributing](CONTRIBUTING.md) — how to set up, find a task and send a change
+- [Rules](AGENTS.md) — architecture, engineering and review rules for people and agents
+
+## License
+
+[MIT](LICENSE). Buhin is built with the help of coding agents.

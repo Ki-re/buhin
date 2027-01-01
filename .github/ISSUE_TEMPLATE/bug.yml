@@ -1,0 +1,33 @@
+name: Bug report
+description: Something does not work as the documentation says
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you expected, and what happened instead. Paste the whole error object.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce it
+      description: The exact commands, starting from an empty store (`--home <new directory>`) if possible. Remove tokens and private data.
+    validations:
+      required: true
+  - type: dropdown
+    id: interface
+    attributes:
+      label: Interface
+      options: [Command line, MCP server, Web view, HTTP API, Registry server]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version and operating system
+      description: The output of `buhin --version`, and your system.
+      placeholder: buhin 0.3.0, Windows 11
+    validations:
+      required: true
