@@ -78,7 +78,7 @@ with registry_push only when the user asked for it.
 
 One inventory on several computers
 
-With BUHIN_URL set to the address of a `buhin serve`, and BUHIN_TOKEN to its token, every call \
+With BUHIN_URL set to the address of a Buhin web server, and BUHIN_TOKEN to its token, every call \
 uses the store of that server, and none on this machine. --home selects a local store for one \
 call. Operations with a local file (marked `paths` below) do not work this way yet, and \
 registry_list and the other registry operations have to run on the machine with the store. When \
@@ -197,7 +197,7 @@ mod tests {
     fn the_guide_says_how_to_use_the_store_of_a_server() {
         let guide = guide();
         for rule in [
-            "With BUHIN_URL set to the address of a `buhin serve`",
+            "With BUHIN_URL set to the address of a Buhin web server",
             "do not work this way yet",
         ] {
             assert!(guide.contains(rule), "{rule}");
