@@ -173,8 +173,7 @@ pub fn parse<T: FromArgMatches>(
 }
 
 /// The `--token` flag, else `BUHIN_TOKEN`. An empty environment variable counts as not given; an
-/// explicit flag is kept verbatim so that an empty `--token` is
-/// refused.
+/// explicit flag is kept verbatim so that an empty `--token` is refused.
 pub fn resolve_token(
     explicit: Option<String>,
     variable: Option<OsString>,
