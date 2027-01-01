@@ -304,8 +304,9 @@ Each requirement is verified by an automated test unless marked (manual).
 ### Remote store (v0.4)
 - R45. With `BUHIN_URL` set to the address of a `buhin serve`, and `BUHIN_TOKEN` to its token,
   `buhin <op>`, `buhin batch` and `buhin mcp` use the store of that server. Inputs, outputs,
-  errors and exit codes are those of a local store, with two kinds of exception: what R46 to
-  R50 name, and an output of more than 64 MiB, which the client refuses with `unavailable`.
+  errors and exit codes are those of a local store, except for what R46 to R50 name and for
+  two limits: a call of more than 8 MiB is refused with `invalid_input` before it is sent, and
+  an output of more than 64 MiB with `unavailable`.
   A server that is too old for the client is refused before the call has an effect.
 - R46. While a remote store is selected, no call opens, creates or changes a local store; a
   destination inside one is still refused. When
