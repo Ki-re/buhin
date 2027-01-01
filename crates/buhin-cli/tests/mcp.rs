@@ -135,9 +135,9 @@ fn assert_modern(result: &Value) {
 }
 
 #[track_caller]
-fn assert_cacheable(result: &Value) {
+fn assert_cacheable(result: &Value, scope: &str) {
     assert!(result["ttlMs"].as_i64().unwrap() > 0);
-    assert_eq!(result["cacheScope"], "public");
+    assert_eq!(result["cacheScope"], scope);
 }
 
 /// The rules of SPEC R37 that have to be in the instructions.
@@ -158,7 +158,7 @@ fn discovery_describes_the_server_and_touches_no_file() {
 
     let result = mcp.ask_modern("server/discover", json!({}))["result"].take();
     assert_modern(&result);
-    assert_cacheable(&result);
+    assert_cacheable(&result, "public");
     assert_instructions(&result);
     assert_eq!(result["supportedVersions"], json!(["2026-07-28"]));
     assert_eq!(result["capabilities"], json!({"tools": {}}));
@@ -235,7 +235,8 @@ fn the_list_has_every_operation_of_the_store_as_a_tool() {
     // The very first message, without discovery.
     let result = mcp.ask_modern("tools/list", json!({}))["result"].take();
     assert_modern(&result);
-    assert_cacheable(&result);
+    // The list of a remote store is a shorter one.
+    assert_cacheable(&result, if is_remote() { "private" } else { "public" });
     assert!(result.get("nextCursor").is_none());
     assert_eq!(mcp.ask_modern("tools/list", json!({}))["result"], result);
 

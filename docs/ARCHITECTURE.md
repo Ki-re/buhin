@@ -703,12 +703,13 @@ either form:
   `_meta["io.modelcontextprotocol/serverInfo"]`. The `server/discover` result
   has `supportedVersions: ["2026-07-28"]`, `capabilities: { "tools": {} }` and
   `instructions`; it and the `tools/list` result also have `ttlMs` and
-  `cacheScope: "public"`. Any other version is `-32022` with `data.supported:
-  ["2026-07-28"]` and `data.requested`. `subscriptions/listen` is answered with
+  `cacheScope`. That is `"public"`, but `"private"` for the tools of a remote
+  store, because they depend on `BUHIN_URL`. Any other version is `-32022` with
+  `data.supported: ["2026-07-28"]` and `data.requested`. `subscriptions/listen` is answered with
   the notification `notifications/subscriptions/acknowledged` (`notifications:
   {}`, `_meta["io.modelcontextprotocol/subscriptionId"]` = the request's id)
-  and no result: the list of tools never changes. There is no `ping` and no
-  `initialize` in this form.
+  and no result: the list of tools does not change while the process runs.
+  There is no `ping` and no `initialize` in this form.
 - **Legacy** (`2025-11-25`, `2025-06-18`): `initialize` answers with the
   requested revision when it is one of these two, else with `2025-11-25` (never
   an error); then `notifications/initialized`, `ping`, `tools/list`,

@@ -96,6 +96,11 @@ impl Session {
         }
     }
 
+    /// Whether the store is that of a server.
+    pub fn is_remote(&self) -> bool {
+        matches!(self.place, Place::Remote(_))
+    }
+
     /// Whether the store has this operation.
     pub fn offers(&self, operation: &Operation) -> bool {
         match self.place {
