@@ -2,6 +2,7 @@ FROM rust:1.100.1-slim-bookworm AS builder
 
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY assets ./assets
 COPY crates ./crates
 
 RUN cargo build --release --locked -p buhin-cli
