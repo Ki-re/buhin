@@ -14,5 +14,5 @@ Say which version and interface is affected (command line, MCP server, `buhin se
 real tokens.
 
 Most useful are reports about `.buhin` packages that harm the one who imports them, access to
-`buhin serve` or `buhin-server` without the right token, operations that reach files they
-should not, and tokens that leak into output or logs.
+`buhin serve` or `buhin-server` without the right token where one is required, operations that
+reach files they should not, and tokens that leak into output or logs.
