@@ -145,6 +145,26 @@ impl Error {
         }
     }
 
+    /// Reads the error object that another Buhin wrote. `None` when it is not one of a known code.
+    ///
+    /// `retryable` has to be there, but follows from the code and the details as for any error.
+    pub fn from_wire(wire: &Value) -> Option<Self> {
+        let wire = wire.as_object()?;
+        wire.get("retryable")?.as_bool()?;
+        Some(Self {
+            code: ErrorCode::from_name(wire.get("code")?.as_str()?)?,
+            message: wire.get("message")?.as_str()?.to_owned(),
+            hint: match wire.get("hint") {
+                Some(hint) => Some(hint.as_str()?.to_owned()),
+                None => None,
+            },
+            details: match wire.get("details") {
+                Some(details) => details.as_object()?.clone(),
+                None => Map::new(),
+            },
+        })
+    }
+
     /// The value of the input field `field` breaks a rule.
     pub fn invalid_input(field: &str, message: impl Into<String>) -> Self {
         Self::new(ErrorCode::InvalidInput, message).with_detail("field", field)
@@ -528,6 +548,58 @@ mod tests {
                 "retryable": false,
             })
         );
+    }
+
+    #[test]
+    fn reads_back_every_error_it_writes() {
+        for code in ErrorCode::ALL {
+            let bare = Error::new(*code, "m");
+            let full = bare
+                .clone()
+                .with_hint("h")
+                .with_detail("reason", "response")
+                .with_detail("ids", ["a"]);
+            for error in [bare, full] {
+                assert_eq!(Error::from_wire(&json!(error)), Some(error));
+            }
+        }
+    }
+
+    #[test]
+    fn retryable_is_not_taken_from_the_wire() {
+        for (code, expected) in [("busy", true), ("io", false)] {
+            let wire = json!({"code": code, "message": "m", "retryable": !expected});
+            assert_eq!(Error::from_wire(&wire).unwrap().retryable(), expected);
+        }
+    }
+
+    #[test]
+    fn what_is_not_an_error_object_gives_no_error() {
+        let valid = json!({
+            "code": "io", "message": "m", "hint": "h", "details": {}, "retryable": false,
+        });
+        assert!(Error::from_wire(&valid).is_some());
+        for (field, wrong) in [
+            ("code", json!("new_code")),
+            ("code", json!("IO")),
+            ("code", json!(1)),
+            ("message", json!(null)),
+            ("hint", json!(["h"])),
+            ("details", json!([])),
+            ("retryable", json!("no")),
+        ] {
+            let mut wire = valid.clone();
+            wire[field] = wrong;
+            assert_eq!(Error::from_wire(&wire), None, "{wire}");
+        }
+        for field in ["code", "message", "retryable"] {
+            let mut wire = valid.clone();
+            wire.as_object_mut().unwrap().remove(field);
+            assert_eq!(Error::from_wire(&wire), None, "{wire}");
+        }
+        for wire in [json!(null), json!("io"), json!(["io", "m", "h", {}, false])] {
+            assert_eq!(Error::from_wire(&wire), None, "{wire}");
+        }
     }
 
     #[test]

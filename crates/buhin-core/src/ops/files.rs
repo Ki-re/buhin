@@ -148,13 +148,18 @@ fn write_file(
     if !parent.join("").is_dir() {
         return Err(no_directory(home, caller, parent));
     }
-    let root = home.root().canonicalize().map_err(unwritable)?;
+    // A client of a remote store has no store that this could protect.
+    let root = match home.root().canonicalize() {
+        Ok(root) => Some(root),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(unwritable(error)),
+    };
     let directory = parent.canonicalize().map_err(unwritable)?;
     // The web view exports to a file of its own, which it removes when it was sent.
     let is_download = caller.downloads
         && name.starts_with(DOWNLOAD)
         && home.tmp().canonicalize().is_ok_and(|tmp| tmp == directory);
-    if directory.starts_with(root) && !is_download {
+    if root.is_some_and(|root| directory.starts_with(root)) && !is_download {
         return Err(inside_store(caller));
     }
     refuse_non_file(caller, &target)?;
@@ -584,6 +589,52 @@ mod tests {
             );
         }
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_home_that_does_not_exist_protects_nothing() {
+        use std::io::{Read, Write};
+
+        let (dir, _, folder) = setup();
+        let home = Home::resolve(Some(dir.path().join("none"))).unwrap();
+        let path = folder.join("a");
+        let text = path.to_str().unwrap();
+        write_out(&home, &path, false, |file| {
+            file.write_all(b"out").map_err(|e| Error::io(e.to_string()))
+        })
+        .unwrap();
+        let mut read = String::new();
+        open_source(&home, "path", text, |_, _| Ok(()))
+            .unwrap()
+            .read_to_string(&mut read)
+            .unwrap();
+        assert_eq!(read, "out");
+        write_dest(&home, text, "", true, |_| Ok(())).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"");
+
+        // The directory of a destination is not created, not even the home.
+        let inside = home.root().join("a");
+        let error = write_out(&home, &inside, false, |_| panic!("called")).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Io);
+        assert!(!home.root().exists());
+    }
+
+    #[test]
+    fn a_home_that_cannot_be_looked_up_is_an_error() {
+        let (dir, _, folder) = setup();
+        // A name that is too long is another error than one that is not there.
+        let home = Home::resolve(Some(dir.path().join("x".repeat(300)))).unwrap();
+        let path = folder.join("a");
+        for error in [
+            write_out(&home, &path, false, |_| panic!("called")).unwrap_err(),
+            write_dest(&home, path.to_str().unwrap(), "", false, |_| {
+                panic!("called")
+            })
+            .unwrap_err(),
+        ] {
+            assert_eq!(error.code(), ErrorCode::Io);
+        }
+        assert!(!path.exists());
     }
 
     #[test]

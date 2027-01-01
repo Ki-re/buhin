@@ -314,7 +314,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 
 | Primitive | File | Contract |
 |---|---|---|
-| `Error`, `ErrorCode`, `Result` | `error.rs` | Stable codes (section 6); `message`, `hint`, `details`, `retryable` |
+| `Error`, `ErrorCode`, `Result` | `error.rs` | Stable codes (section 6); `message`, `hint`, `details`, `retryable`. `Error::from_wire(json) → Option<Error>` reads the error object back: an unknown code or another shape gives `None`, and `retryable` follows from the code and `details.reason`, not from the JSON |
 | Typed ids | `id.rs` | `PartId`, `OfferId`, `SupplierId`, `ProjectId`, `AttachmentId`, `MovementId`; UUIDv7; the ids of one transaction (`Tx::new_id`) rise in the order they were made; a malformed id is `invalid_input` |
 | `Timestamp` | `time.rs` | RFC 3339 UTC, millisecond precision; supplied by the transaction, never read from the clock inside an operation |
 | `Money`, `Currency` | `money.rs` | `i64` micro-units; decimal string in JSON; a JSON number is accepted through its shortest decimal text; more than six fractional digits or overflow is `invalid_input`; checked arithmetic; half-up rounding helper for derived values; every amount, given or computed, stays within the amount limit: arithmetic whose result exceeds it is an error, except in BOM costing, which leaves the amount out with a warning (SPEC section 7); so any amount that was written can be read back |
@@ -325,6 +325,7 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Model | `model.rs` | The shared shapes (below), `serde` + `JsonSchema`, used with the same field names by every operation and by the package manifest |
 | `Patch<T>`, `non_null` | `patch.rs` | `Patch<T>`: three-state field for updates (absent = keep, `null` = clear, value = set) with its JSON Schema. `non_null`: deserializer for an optional update field that cannot be cleared (absent = keep, value = set, `null` = error) |
 | `Home` | `home.rs` | Resolves `BUHIN_HOME` to an absolute directory; knows every path in the store. Mode `0700` rules for a new home live in section 2 |
+| Paths of a caller | `ops/files.rs` | `open_source`, `write_dest` and, public, `write_out` (`--out`): the rules for a path in section 5, "Paths". A home that does not exist protects nothing and is not created; any other failure to resolve it for a destination is `io` |
 | `Database`, `Schema` | `database.rs` | Shared SQLite open protocol, migrations, busy retries, version check, `begin(behavior)` and `connection_mut()` (section 2) |
 | Store | `store/mod.rs` | Creates the store directories and delegates to `database.rs` (section 2) |
 | Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2). `retry_transient(access)`, public: repeats a file access that Windows denies for a moment |
@@ -337,7 +338,8 @@ Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
 | Idempotency | `store/idempotency.rs` | Applied by the registry to every mutating operation; operations never implement it themselves |
 | `Op`, `Tx`, `Env`, `Registry` | `op.rs` | Section 5 |
 | `Buhin` | `buhin.rs` | The public facade: `open`, `registry`, `call`, `run`. `Send`, not `Sync`: one handle per thread |
-| Registry | `registry/` | Wire types of SERVER section 5, the stranger-text notice, and search/limit checks (always compiled). Behind the optional `registry` cargo feature (enabled by `buhin-cli`, off in `buhin-server`): `registries.json` configuration, secret token handling, and blocking HTTP transport (`ureq` 3 + `rustls` with `ring` and `platform-verifier`) |
+| HTTP client | `http.rs` (feature `registry`) | `agent(base_url, timeouts, keep_connections)`: TLS, no redirects, and plain HTTP without a proxy to a loopback host only. `check_base_url`: the address without slashes at the end, or the rule it breaks. `transport_reason` and `read_reason`: a transport error as an `UnavailableReason`. The client that calls them writes the messages |
+| Registry | `registry/` | Wire types of SERVER section 5, the stranger-text notice, and search/limit checks (always compiled). Behind the optional `registry` cargo feature (enabled by `buhin-cli`, off in `buhin-server`): `registries.json` configuration, secret token handling, and the blocking client on `http.rs` (`ureq` 3 + `rustls` with `ring` and `platform-verifier`) |
 | `testkit` | `testkit.rs` (feature `testkit`) | `TestHome`, `assert_store_consistent` (every violation `store_check` reports; orphan blobs are not violations) |
 
 Row writers that more than one group needs live in `store/` beside the loaders
@@ -989,7 +991,7 @@ The size limits are those of the web view's uploads. The file is removed when th
   They then do not judge that path, which can have the form of another system.
   An error names the path of the input, never the stand-in.
 - `open_source`, `write_dest` and `write_out` for a client: a home that does not exist protects
-  nothing and is no error. Today `write_out` fails with `io` there, and `--out` needs it.
+  nothing and is no error. `--out` needs it.
 - The shared parts of the HTTP client: the agent with its timeouts, the base URL, transport errors.
 
 The client is part of the cargo feature `registry`, which has the HTTP library. No schema
