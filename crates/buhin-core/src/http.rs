@@ -204,6 +204,59 @@ mod tests {
         assert_eq!(connections(false), 2);
     }
 
+    /// Runs itself again with a proxy in the environment, which a test cannot change for itself.
+    #[test]
+    fn only_another_machine_needs_tls_and_gets_the_proxy() {
+        const PROXY: &str = "ALL_PROXY";
+        const MARK: &str = "BUHIN_TEST_WITH_PROXY";
+        if std::env::var_os(MARK).is_none() {
+            let test = "http::tests::only_another_machine_needs_tls_and_gets_the_proxy";
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test])
+                .env(PROXY, "http://proxy.example.com:3128")
+                .env_remove("NO_PROXY")
+                .env_remove("no_proxy")
+                .env(MARK, "1")
+                .output()
+                .unwrap();
+            let output = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                run.status.success() && output.contains("1 passed"),
+                "{output}"
+            );
+            return;
+        }
+        let seconds = Duration::from_secs;
+        let timeouts = Timeouts {
+            connect: seconds(1),
+            total: seconds(2),
+            per_read: Some(seconds(3)),
+            per_write: Some(seconds(4)),
+        };
+        for (url, is_other) in [
+            ("https://buhin.example.com", true),
+            ("http://127.0.0.1:7341", false),
+            ("http://localhost:7341", false),
+            ("http://[::1]:7341", false),
+        ] {
+            let agent = agent(url, timeouts, true);
+            let config = agent.config();
+            assert_eq!(config.https_only(), is_other, "{url}");
+            assert_eq!(config.proxy().is_some(), is_other, "{url}");
+            // A redirect is an answer, and nothing is sent to where it points.
+            assert_eq!(config.max_redirects(), 0);
+            assert!(!config.max_redirects_will_error());
+            let set = config.timeouts();
+            assert_eq!(set.connect, Some(seconds(1)));
+            assert_eq!(set.global, Some(seconds(2)));
+            assert_eq!(config.timeout_per_read(), Some(seconds(3)));
+            assert_eq!(config.timeout_per_write(), Some(seconds(4)));
+        }
+        let agent = agent("https://buhin.example.com", timeouts, true);
+        let refused = agent.get("http://buhin.example.com").call().unwrap_err();
+        assert!(matches!(refused, ureq::Error::RequireHttpsOnly(_)));
+    }
+
     #[test]
     fn transport_errors_have_the_reason_a_caller_can_act_on() {
         let io = |kind: io::ErrorKind| ureq::Error::Io(kind.into());

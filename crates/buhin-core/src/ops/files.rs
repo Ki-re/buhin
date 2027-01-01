@@ -151,6 +151,10 @@ fn write_file(
     // A client of a remote store has no store that this could protect.
     let root = match home.root().canonicalize() {
         Ok(root) => Some(root),
+        // A file at the place of the home, or above it, would be in the way of a later store.
+        Err(error) if error.kind() == ErrorKind::NotFound && home.root().starts_with(&target) => {
+            return Err(inside_store(caller));
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => return Err(unwritable(error)),
     };
@@ -617,6 +621,33 @@ mod tests {
         let error = write_out(&home, &inside, false, |_| panic!("called")).unwrap_err();
         assert_eq!(error.code(), ErrorCode::Io);
         assert!(!home.root().exists());
+    }
+
+    #[test]
+    fn the_place_of_a_home_that_does_not_exist_is_kept_free() {
+        let (dir, _, _) = setup();
+        let above = dir.path().join("gone");
+        let home = Home::resolve(Some(above.join("home"))).unwrap();
+        let direct = Home::resolve(Some(above.clone())).unwrap();
+        for home in [&home, &direct] {
+            for force in [false, true] {
+                let text = above.to_str().unwrap();
+                for (error, field) in [
+                    (write_out(home, &above, force, |_| panic!("called")), "out"),
+                    (
+                        write_dest(home, text, "", force, |_| panic!("called")).map(drop),
+                        "dest",
+                    ),
+                ] {
+                    let error = error.unwrap_err();
+                    assert_eq!(error.code(), ErrorCode::InvalidInput);
+                    assert_eq!(error.details()["field"], field);
+                }
+            }
+        }
+        assert!(!above.exists());
+        // A name that only begins the same is another place.
+        write_out(&home, &dir.path().join("go"), false, |_| Ok(())).unwrap();
     }
 
     #[test]
