@@ -614,8 +614,8 @@ Every interface returns the same error object:
 | `idempotency_conflict` | Key reused with a different input | 4 |
 | `insufficient_stock` | `details.shortages`: `part_id`, `requested`, `on_hand` and `shortage` of each short part; from `bom_allocate` also `name` and `stock_unit` | 4 |
 | `busy` | Store locked for too long; retryable | 5 |
-| `unavailable` | A registry cannot be reached, gives no usable answer or limits requests; `details.reason` is `network`, `response`, `timeout`, `rate` or `busy`; `details.retry_after_s` when known; retryable, except with the reason `response` | 5 |
-| `unauthorized` | A registry needs a token, or refuses this one; `details.reason` is `token`, `scope` or `owner` | 1 |
+| `unavailable` | A registry or the server of a remote store cannot be reached, gives no usable answer or limits requests; `details.reason` is `network`, `response`, `timeout`, `rate` or `busy`; `details.retry_after_s` when known; retryable, except with the reason `response` | 5 |
+| `unauthorized` | A registry or the server of a remote store needs a token, or refuses this one; `details.reason` is `token`, `scope` or `owner` | 1 |
 | `package_invalid` | Malformed or oversized `.buhin`; `details.pointer`; when the manifest is too large or has too many parts, also `details.limit` and `details.max` | 1 |
 | `io` | A path given by the caller, or a file of the store, could not be read or written | 1 |
 | `store` | The store cannot be used; `details.reason` is `not_a_buhin_store`, `too_new`, `upgraded` or `corrupt` | 1 |
@@ -895,6 +895,86 @@ The server sets no time limit for request headers, for the body of an API call a
 download that nobody reads, so a server that others can reach belongs behind a proxy that
 does.
 
+### Remote store (v0.4, `buhin_core::remote`)
+
+Not implemented yet; this section is its specification (SPEC R45–R50).
+
+The storage is not abstracted: there is one store implementation, SQLite, and it runs on the
+server. What moves over the network is the *operation*, which already has one name, schema and
+error form in every interface. `buhin serve` is the server; there is no second one.
+
+**Selection.** The CLI decides once per process: `--home`, else `BUHIN_URL`, else
+`BUHIN_HOME`, else the default. An empty variable counts as not given. There is no flag for the
+address or the token. `buhin serve` ignores `BUHIN_URL`: it always serves a local store. `ops`,
+`schema` and `guide` answer from the registry of the binary and contact nobody. The `tools/list`
+of `buhin mcp` leaves out what the remote store does not offer.
+
+**One seam.** `Session` has a local or a remote store, and single calls, `batch` and `mcp` all
+call through it. Nothing above `Session` knows which one it is. Input is still read with the
+schemas of the client; the server alone validates it.
+
+**Client.** It is blocking, sits next to the registry client and shares with it, through one
+function each, the HTTP agent, the rules for a base URL and the mapping of transport errors.
+- `https`, or `http` to a loopback host. No redirects. Connect within 10 seconds; a JSON call
+  ends within 120 seconds; a file transfer within 10 minutes, and it fails after 30 seconds
+  without progress. An answer of more than 64 MiB of JSON is refused.
+- One agent per process, so that `batch` and `mcp` reuse a connection. A request is never sent
+  again by the client, on a connection that the server closed either.
+- The token follows the rule of `buhin serve` (at least 32 printable ASCII characters), not that
+  of a registry token. Without `BUHIN_TOKEN` no header is sent, which a loopback server accepts.
+- The actor goes in `X-Buhin-Actor` as UTF-8, which the server has to accept beyond ASCII. An
+  empty one is not sent and the server records `http`. The idempotency key of a write goes into
+  the input, because a header cannot carry every valid key; a key that is in both places and
+  differs is `invalid_input`, as with a local store.
+
+**Errors**, in this order:
+
+| Answer | Error |
+|---|---|
+| 401 | `unauthorized`, reason `token` |
+| An error object with a code of section 6 | That error, unchanged |
+| 502, 503 or 504 without one | `unavailable`, reason `network` |
+| Not reachable, or too late | `unavailable`, reason `network` or `timeout` |
+| Anything else, redirects and success that is not JSON included | `unavailable`, reason `response` |
+
+When the request of a write may have arrived and no answer did, the hint says that the call may
+have taken effect, and to repeat it with the same idempotency key or else to read the state first.
+
+**Size of a call.** The limit of `POST /api/v1/ops/<op>` rises from 1 MiB to 8 MiB, the longest
+line of the MCP server, so that every call that fits there fits here.
+
+**Files.** `POST /api/v1/files/<op>` serves the operations with `PATHS != None`, under rules 1,
+2 and 6 and with the bearer token only, never the cookie. The body of a request and of a success
+is one line of compact JSON, a line feed, then the bytes of the file, if any, to the end;
+`Content-Length` is required both ways, so a cut transfer is noticed. Its type is
+`application/vnd.buhin.call`, which a page of another site cannot send without asking first. An
+error is an ordinary JSON error.
+
+- *Reads* (`attachment_add`, `package_inspect`, `package_import`). The line is the input as the
+  caller gave it, `path` included. The client checks and opens the path under the rules for a
+  source. The server stores the bytes in `tmp/upload-<random>` and gives that file to the call
+  beside the input. The operation reads the file, and uses `path` only for the default name and for the
+  request hash. So a repeated call has the same hash, and R33 holds.
+  If the file is gone and the call has a key, the client sends the line alone: the server answers
+  a recorded call, else `io`.
+- *Writes* (`attachment_export`, `package_export`). The client checks `dest` first. The server
+  lets the operation write to `tmp/upload-<random>` and answers with the output and the file. The
+  client writes the file through the writer for a destination and puts the local path in the
+  output.
+
+The size limits are those of the web view's uploads. The file is removed when the call ends.
+
+**Primitives this needs** (one primitive request): a constructor of `Error` from its wire form;
+`CallMeta` with an optional file that stands for the path of the input; `write_dest` and
+`open_source` for the client; the shared parts of the HTTP client. No schema change, dependency
+or error code.
+
+**Tests.** The suites of the CLI for single calls, `batch` and `mcp` also run against a real
+`buhin serve`. In addition: no local store appears; no server, a wrong token, a redirect, an
+answer that is cut, endless or not JSON; an answer lost after the commit, then the same key;
+two clients that take the last piece of stock; each file operation with a path that exists only
+on the client.
+
 ## 8. Testing strategy
 
 | Level | Where | What |
@@ -935,4 +1015,5 @@ schema version against a migrated store. Every such test ends with
 | Read operations may write files in `run` | Simpler than a third phase; a WAL reader blocks nobody |
 | Server-rendered web view | One binary, no JS build step, types shared with the core |
 | No FX conversion | Rates are outside the store; totals per currency are exact |
+| A remote store moves operations, not SQL or files | Invariants, search and retries stay in one implementation. A database server would need a second store and still leave the attachments; SQLite in WAL mode does not work on a network share |
 | Archive instead of delete | The ledger must stay attributable |
