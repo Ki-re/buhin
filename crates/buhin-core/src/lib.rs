@@ -6,6 +6,8 @@ pub mod catalog;
 pub mod database;
 pub mod error;
 pub mod home;
+#[cfg(feature = "registry")]
+mod http;
 pub mod id;
 pub mod model;
 pub mod money;

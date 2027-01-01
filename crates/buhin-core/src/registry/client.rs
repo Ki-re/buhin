@@ -3,17 +3,16 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-use ureq::{Agent, Proxy, SendBody};
+use ureq::{Agent, SendBody};
 
-use super::config::{ResolvedRegistry, is_loopback_base_url};
+use super::config::ResolvedRegistry;
 use super::{NOTICE, Published, SearchRequest, SearchResults};
 use crate::error::{ConflictReason, Error, Result, UnauthorizedReason, UnavailableReason};
+use crate::http::{self, Timeouts};
 use crate::model::{Dimensions, PartSummary};
 use crate::normalize;
 use crate::validate;
@@ -244,34 +243,14 @@ impl RegistryClient {
         per_read: Option<Duration>,
         per_write: Option<Duration>,
     ) -> Agent {
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::Rustls)
-            .root_certs(RootCerts::PlatformVerifier)
-            .unversioned_rustls_crypto_provider(crypto_provider())
-            .build();
-
-        let proxy = if is_loopback_base_url(&self.registry.base_url) {
-            None
-        } else {
-            Proxy::try_from_env()
+        let timeouts = Timeouts {
+            connect: self.timeouts.connect,
+            total: global_timeout,
+            per_read,
+            per_write,
         };
-
-        let mut builder = Agent::config_builder()
-            .tls_config(tls)
-            .proxy(proxy)
-            .https_only(!is_loopback_base_url(&self.registry.base_url))
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .http_status_as_error(false)
-            .user_agent(format!("buhin/{}", env!("CARGO_PKG_VERSION")))
-            .timeout_connect(Some(self.timeouts.connect))
-            .timeout_global(Some(global_timeout))
-            .timeout_per_read(per_read)
-            .timeout_per_write(per_write);
-
-        // Keep idle pool small; each client call creates its own short-lived agent.
-        builder = builder.max_idle_connections(0);
-        builder.build().new_agent()
+        // Each client call creates its own short-lived agent.
+        http::agent(&self.registry.base_url, timeouts, false)
     }
 
     fn read_bounded_bytes(&self, body: ureq::Body, max_bytes: u64, status: u16) -> Result<Vec<u8>> {
@@ -295,25 +274,14 @@ impl RegistryClient {
 
     /// Maps transport/TLS/timeout errors without ever copying text from `ureq` or the server.
     fn map_transport_error(&self, error: ureq::Error) -> Error {
-        match error {
-            ureq::Error::Timeout(_) => Error::unavailable(
+        match http::transport_reason(&error) {
+            UnavailableReason::Timeout => Error::unavailable(
                 UnavailableReason::Timeout,
                 format!("the request to registry `{}` timed out", self.registry.name),
             )
             .with_detail("registry", &self.registry.name)
             .with_hint("Check network connectivity and try again."),
-            ureq::Error::TooManyRedirects | ureq::Error::RedirectFailed => self.bad_response(None),
-            ureq::Error::Io(io_err) if is_timeout_io(&io_err) => Error::unavailable(
-                UnavailableReason::Timeout,
-                format!("the request to registry `{}` timed out", self.registry.name),
-            )
-            .with_detail("registry", &self.registry.name)
-            .with_hint("Check network connectivity and try again."),
-            ureq::Error::HostNotFound
-            | ureq::Error::ConnectionFailed
-            | ureq::Error::Tls(_)
-            | ureq::Error::Io(_)
-            | ureq::Error::ConnectProxyFailed(_) => Error::unavailable(
+            UnavailableReason::Network => Error::unavailable(
                 UnavailableReason::Network,
                 format!("cannot reach registry `{}`", self.registry.name),
             )
@@ -324,7 +292,7 @@ impl RegistryClient {
     }
 
     fn map_io_read_error(&self, error: io::Error) -> Error {
-        if is_timeout_io(&error) {
+        if http::read_reason(&error) == UnavailableReason::Timeout {
             Error::unavailable(
                 UnavailableReason::Timeout,
                 format!("reading from registry `{}` timed out", self.registry.name),
@@ -596,15 +564,6 @@ struct WireError {
     details: Option<Value>,
 }
 
-#[allow(
-    deprecated,
-    reason = "SERVER.md section 6.7 selects rustls with the ring provider to avoid aws-lc-rs"
-)]
-fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    static PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
-    Arc::clone(PROVIDER.get_or_init(|| Arc::new(rustls::crypto::ring::default_provider())))
-}
-
 fn is_json_response<B>(response: &ureq::http::Response<B>) -> bool {
     response
         .headers()
@@ -612,19 +571,6 @@ fn is_json_response<B>(response: &ureq::http::Response<B>) -> bool {
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.split(';').next())
         .is_some_and(|ct| ct.trim().eq_ignore_ascii_case("application/json"))
-}
-
-fn is_timeout_io(error: &io::Error) -> bool {
-    if matches!(
-        error.kind(),
-        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-    ) {
-        return true;
-    }
-    error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<ureq::Error>())
-        .is_some_and(|e| matches!(e, ureq::Error::Timeout(_)))
 }
 
 /// Returns true if a dotted/bracketed path like `params.resistance.min` or `tags[0]` addresses a

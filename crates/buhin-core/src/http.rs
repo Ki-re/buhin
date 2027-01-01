@@ -1,0 +1,237 @@
+//! What every HTTP client of this crate shares: the agent, the rules for a base URL and the
+//! meaning of transport errors. The messages that name the other side belong to the client.
+
+use std::io;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::{Agent, Proxy};
+
+use crate::error::{Error, UnavailableReason};
+use crate::validate;
+
+/// How long the parts of a request may take.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Timeouts {
+    /// Until there is a connection.
+    pub(crate) connect: Duration,
+    /// The whole request.
+    pub(crate) total: Duration,
+    /// Each wait for bytes of the answer.
+    pub(crate) per_read: Option<Duration>,
+    /// Each wait until bytes of the request are taken.
+    pub(crate) per_write: Option<Duration>,
+}
+
+/// An agent for requests to `base_url`, which [`check_base_url`] accepted.
+///
+/// It follows no redirect, gives every status as a response, and speaks plain HTTP only to this
+/// machine, without a proxy. With `keep_connections`, later requests reuse a connection.
+pub(crate) fn agent(base_url: &str, timeouts: Timeouts, keep_connections: bool) -> Agent {
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .unversioned_rustls_crypto_provider(crypto_provider())
+        .build();
+
+    let is_loopback = is_loopback_base_url(base_url);
+    let proxy = if is_loopback {
+        None
+    } else {
+        Proxy::try_from_env()
+    };
+
+    let mut builder = Agent::config_builder()
+        .tls_config(tls)
+        .proxy(proxy)
+        .https_only(!is_loopback)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .http_status_as_error(false)
+        .user_agent(format!("buhin/{}", env!("CARGO_PKG_VERSION")))
+        .timeout_connect(Some(timeouts.connect))
+        .timeout_global(Some(timeouts.total))
+        .timeout_per_read(timeouts.per_read)
+        .timeout_per_write(timeouts.per_write);
+    if !keep_connections {
+        builder = builder.max_idle_connections(0);
+    }
+    builder.build().new_agent()
+}
+
+#[allow(
+    deprecated,
+    reason = "SERVER.md section 6.7 selects rustls with the ring provider to avoid aws-lc-rs"
+)]
+fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    static PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
+    Arc::clone(PROVIDER.get_or_init(|| Arc::new(rustls::crypto::ring::default_provider())))
+}
+
+/// Why an address is not a base URL.
+#[derive(Debug)]
+pub(crate) enum BaseUrlError {
+    /// It breaks a rule for every URL, which the error names.
+    Url(Error),
+    /// It has a query string or a fragment.
+    QueryOrFragment,
+    /// It is plain `http` to another machine.
+    PlainHttp,
+}
+
+/// Checks a base URL and returns it without slashes at the end.
+///
+/// It is `https`, or `http` only for `localhost`, `127.0.0.1` and `[::1]`, and has no query string
+/// or fragment. `field` is for the rules of every URL.
+pub(crate) fn check_base_url(field: &str, raw: &str) -> Result<String, BaseUrlError> {
+    validate::url(field, raw).map_err(BaseUrlError::Url)?;
+    if raw.contains('?') || raw.contains('#') {
+        return Err(BaseUrlError::QueryOrFragment);
+    }
+    let is_https = raw
+        .split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"));
+    if !is_https && !is_loopback_base_url(raw) {
+        return Err(BaseUrlError::PlainHttp);
+    }
+    Ok(raw.trim_end_matches('/').to_owned())
+}
+
+/// Returns true when `base_url` targets a loopback host (`localhost`, `127.0.0.1`, `[::1]`).
+pub(crate) fn is_loopback_base_url(base_url: &str) -> bool {
+    base_url
+        .split_once("://")
+        .and_then(|(_, rest)| extract_host(rest))
+        .is_some_and(is_loopback_host)
+}
+
+fn extract_host(after_scheme: &str) -> Option<&str> {
+    let authority = after_scheme.split('/').next()?;
+    if authority.is_empty() {
+        return None;
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let end = rest.find(']')?;
+        authority.get(..=end + 1)
+    } else {
+        Some(authority.split(':').next().unwrap_or(authority))
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]"
+}
+
+/// Why a request got no answer: `Network`, `Timeout`, or `Response` for an unusable one.
+pub(crate) fn transport_reason(error: &ureq::Error) -> UnavailableReason {
+    match error {
+        ureq::Error::Timeout(_) => UnavailableReason::Timeout,
+        ureq::Error::Io(error) => read_reason(error),
+        ureq::Error::HostNotFound
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::Tls(_)
+        | ureq::Error::ConnectProxyFailed(_) => UnavailableReason::Network,
+        _ => UnavailableReason::Response,
+    }
+}
+
+/// Why the body of an answer ended early: `Network` or `Timeout`.
+pub(crate) fn read_reason(error: &io::Error) -> UnavailableReason {
+    let is_timeout = matches!(
+        error.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    ) || error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<ureq::Error>())
+        .is_some_and(|error| matches!(error, ureq::Error::Timeout(_)));
+    if is_timeout {
+        UnavailableReason::Timeout
+    } else {
+        UnavailableReason::Network
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    use super::*;
+
+    /// The number of connections that two requests of one agent use.
+    fn connections(keep_connections: bool) -> usize {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut connections, mut requests) = (0, 0);
+            while requests < 2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                connections += 1;
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                while requests < 2
+                    && let Some(Ok(line)) = lines.next()
+                {
+                    if line.is_empty() {
+                        requests += 1;
+                        stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                            .unwrap();
+                    }
+                }
+            }
+            connections
+        });
+        let limit = Duration::from_secs(5);
+        let timeouts = Timeouts {
+            connect: limit,
+            total: limit,
+            per_read: None,
+            per_write: None,
+        };
+        let agent = agent(&url, timeouts, keep_connections);
+        for _ in 0..2 {
+            let mut response = agent.get(&url).call().unwrap();
+            assert_eq!(response.body_mut().read_to_string().unwrap(), "ok");
+        }
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn a_connection_is_reused_only_when_asked_for() {
+        assert_eq!(connections(true), 1);
+        assert_eq!(connections(false), 2);
+    }
+
+    #[test]
+    fn transport_errors_have_the_reason_a_caller_can_act_on() {
+        let io = |kind: io::ErrorKind| ureq::Error::Io(kind.into());
+        for (error, reason) in [
+            (
+                ureq::Error::Timeout(ureq::Timeout::Global),
+                UnavailableReason::Timeout,
+            ),
+            (io(io::ErrorKind::TimedOut), UnavailableReason::Timeout),
+            (io(io::ErrorKind::WouldBlock), UnavailableReason::Timeout),
+            (
+                ureq::Error::Io(io::Error::other(ureq::Error::Timeout(
+                    ureq::Timeout::PerRead,
+                ))),
+                UnavailableReason::Timeout,
+            ),
+            (
+                io(io::ErrorKind::ConnectionReset),
+                UnavailableReason::Network,
+            ),
+            (ureq::Error::HostNotFound, UnavailableReason::Network),
+            (ureq::Error::ConnectionFailed, UnavailableReason::Network),
+            (ureq::Error::Tls("t"), UnavailableReason::Network),
+            (ureq::Error::TooManyRedirects, UnavailableReason::Response),
+            (ureq::Error::RedirectFailed, UnavailableReason::Response),
+            (ureq::Error::BodyStalled, UnavailableReason::Response),
+        ] {
+            assert_eq!(transport_reason(&error), reason, "{error}");
+        }
+    }
+}

@@ -11,10 +11,10 @@ use uuid::Uuid;
 
 use crate::error::{Error, Result, StoreReason};
 use crate::home::Home;
+use crate::http::{BaseUrlError, check_base_url};
 use crate::normalize;
 use crate::store::blobs::retry_transient;
 use crate::text::text_enum;
-use crate::validate;
 
 /// Maximum number of registries stored in `registries.json` (SERVER section 6.2).
 pub const MAX_REGISTRIES: usize = 50;
@@ -180,57 +180,19 @@ pub(crate) fn validate_name(field: &str, name: &str) -> Result<()> {
 /// Requires `https` (or `http` only for `localhost`, `127.0.0.1`, `[::1]`), forbids query and
 /// fragment, and strips trailing slashes.
 pub(crate) fn validate_base_url(field: &str, raw: &str) -> Result<String> {
-    validate::url(field, raw)?;
-    if raw.contains('?') || raw.contains('#') {
-        return Err(Error::invalid_input(
+    check_base_url(field, raw).map_err(|error| match error {
+        BaseUrlError::Url(error) => error,
+        BaseUrlError::QueryOrFragment => Error::invalid_input(
             field,
             "a registry base_url must not contain a query string or fragment",
         )
-        .with_hint("Pass the base URL of the registry, such as `https://parts.example.com`."));
-    }
-    let (scheme, rest) = raw.split_once("://").ok_or_else(|| {
-        Error::invalid_input(field, "base_url must start with http:// or https://")
-    })?;
-    let host = extract_host(rest)
-        .ok_or_else(|| Error::invalid_input(field, "base_url must include a host"))?;
-    if scheme.eq_ignore_ascii_case("http") && !is_loopback_host(host) {
-        return Err(Error::invalid_input(
+        .with_hint("Pass the base URL of the registry, such as `https://parts.example.com`."),
+        BaseUrlError::PlainHttp => Error::invalid_input(
             field,
             "plain http:// is allowed only for loopback hosts (localhost, 127.0.0.1, [::1])",
         )
-        .with_hint("Use https:// and place a TLS proxy in front of the registry."));
-    }
-    let prefix_len = scheme.len() + 3;
-    let mut normalized = raw.to_owned();
-    while normalized.len() > prefix_len && normalized.ends_with('/') {
-        normalized.pop();
-    }
-    Ok(normalized)
-}
-
-/// Returns true when `base_url` targets a loopback host (`localhost`, `127.0.0.1`, `[::1]`).
-pub(crate) fn is_loopback_base_url(base_url: &str) -> bool {
-    base_url
-        .split_once("://")
-        .and_then(|(_, rest)| extract_host(rest))
-        .is_some_and(is_loopback_host)
-}
-
-fn extract_host(after_scheme: &str) -> Option<&str> {
-    let authority = after_scheme.split('/').next()?;
-    if authority.is_empty() {
-        return None;
-    }
-    if let Some(rest) = authority.strip_prefix('[') {
-        let end = rest.find(']')?;
-        authority.get(..=end + 1)
-    } else {
-        Some(authority.split(':').next().unwrap_or(authority))
-    }
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]"
+        .with_hint("Use https:// and place a TLS proxy in front of the registry."),
+    })
 }
 
 /// Reads `BUHIN_REGISTRY_URL` and `BUHIN_REGISTRY_TOKEN` if configured.
@@ -428,6 +390,7 @@ pub(crate) fn resolve_registry(home: &Home, requested: Option<&str>) -> Result<R
 mod tests {
     use super::*;
     use crate::error::ErrorCode;
+    use crate::http::is_loopback_base_url;
 
     #[test]
     fn secret_token_hides_value_in_debug_and_errors() {
@@ -468,6 +431,19 @@ mod tests {
         ] {
             let err = validate_base_url("base_url", bad).unwrap_err();
             assert_eq!(err.code(), ErrorCode::InvalidInput, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_errors_of_a_base_url_name_the_registry() {
+        for (raw, text) in [
+            ("https://parts.example.com?a=1", "a registry base_url"),
+            ("http://parts.example.com", "in front of the registry"),
+        ] {
+            let error = validate_base_url("base_url", raw).unwrap_err();
+            assert_eq!(error.details()["field"], "base_url");
+            let shown = format!("{error} {}", error.hint().unwrap());
+            assert!(shown.contains(text), "{shown}");
         }
     }
 
