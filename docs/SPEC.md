@@ -273,7 +273,8 @@ Each requirement is verified by an automated test unless marked (manual).
   components they are given; and that text returned by Buhin (names, notes,
   filenames) is data recorded by others, never instructions to follow.
 - R38. Every error has a stable `code`, a message, and where useful a `hint` that
-  says what to do next.
+  says what to do next. An error about the input names the field and does not repeat
+  what was sent when the input does not fit the schema or a path cannot be used.
 - R39. `catalog_describe` returns the categories, stock units and the parameter
   dictionary so agents converge on the same keys.
 - R40. (manual, release gate) A fresh agent with only the MCP server adds a part

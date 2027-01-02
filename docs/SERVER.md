@@ -959,7 +959,7 @@ What is sent:
 
 1. Find the registry. Without a token: `unauthorized`, `token`, before anything is
    built.
-2. Open a second handle with `Buhin::open(env.home())` and build the manifest in one
+2. Open a second handle with `buhin_core::open(env.home())` and build the manifest in one
    read transaction, with the function that `package_export` uses. An empty selection is
    `invalid_input`. Strip it as the table says. End the transaction.
 3. Set the package block so that the same content gives the same bytes: parts ordered by
