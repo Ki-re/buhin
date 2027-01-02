@@ -245,7 +245,8 @@ impl RegistryClient {
     ) -> Agent {
         let timeouts = Timeouts {
             connect: self.timeouts.connect,
-            total: global_timeout,
+            total: Some(global_timeout),
+            answer: None,
             per_read,
             per_write,
         };

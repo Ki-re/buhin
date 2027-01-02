@@ -13,7 +13,7 @@ use buhin_core::testkit::TestHome;
 use dodai::testkit::process::Conversation;
 use serde_json::{Value, json};
 
-use common::{add_part, assert_clean, buhin, is_remote, on_hand, part_count};
+use common::{add_part, assert_clean, buhin, exchange_files, is_remote, on_hand, part_count};
 
 const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
@@ -243,7 +243,7 @@ fn the_list_has_every_operation_of_the_store_as_a_tool() {
 
     let tools = result["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    let is_offered = |op: &&Operation<Env>| !is_remote() || op.paths == Paths::None && !op.network;
+    let is_offered = |op: &&Operation<Env>| !is_remote() || !op.network;
     let offered: Vec<_> = buhin_core::ops::registry()
         .iter()
         .filter(is_offered)
@@ -596,5 +596,17 @@ fn the_ledger_records_the_client_as_the_actor() {
     mcp.close();
 
     assert_eq!(on_hand(home, &part), 10);
+    assert_clean(test.home());
+}
+
+#[test]
+fn files_go_in_and_out() {
+    let test = TestHome::new();
+    let mut mcp = Mcp::start(test.home().root());
+    exchange_files(|op, input| {
+        let params = json!({"name": op, "arguments": input});
+        content(&mcp.ask_modern("tools/call", params), false)
+    });
+    mcp.close();
     assert_clean(test.home());
 }

@@ -3,9 +3,14 @@
 
 mod support;
 
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
 use axum::body::Body;
 use axum::http::{Method, Request};
-use buhin_core::op::Paths;
+use buhin_core::home;
+use buhin_core::testkit::TestHome;
 use serde_json::{Value, json};
 
 use support::http::{Answer, Reach, Site, TOKEN, set};
@@ -114,6 +119,9 @@ fn a_malformed_call_names_what_is_wrong() {
         call.as_object_mut().unwrap().remove(name);
         line(&call)
     };
+    let export = json!({
+        "protocol": 1, "op": "package_export", "input": {"all": true, "dest": ""}, "file": true,
+    });
     let newer = json!({"protocol": 2, "op": "store_info", "input": {}, "stream": true});
     for (body, field) in [
         (String::new(), "line"),
@@ -131,6 +139,11 @@ fn a_malformed_call_names_what_is_wrong() {
         (changed("idempotency_key", json!(null)), "idempotency_key"),
         (line(&info()) + "x", "file"),
         (line(&info()) + "\n", "file"),
+        (changed("file", json!(1)), "file"),
+        (changed("file", json!(["a", "b"])), "file"),
+        (changed("file", json!(true)), "file"),
+        (changed("file", json!(true)) + "x", "file"),
+        (line(&export) + "x", "file"),
     ] {
         let error = site
             .send(request(&site, body.clone()))
@@ -143,10 +156,10 @@ fn a_malformed_call_names_what_is_wrong() {
 }
 
 #[test]
-fn an_operation_with_a_path_or_the_network_is_unknown() {
+fn an_operation_with_the_network_is_unknown() {
     let site = Site::new();
     for operation in buhin_core::ops::registry().iter() {
-        if operation.paths == Paths::None && !operation.network {
+        if !operation.network {
             continue;
         }
         let call = json!({"protocol": 1, "op": operation.name, "input": {}});
@@ -221,4 +234,155 @@ fn the_rules_of_the_server_hold() {
         // The cookie of the web view opens the pages only.
         with("cookie", cookie).error(401, "invalid_input");
     }
+}
+
+/// The files of requests, of which none may stay.
+#[track_caller]
+fn assert_no_upload(site: &Site) {
+    let left: Vec<_> = fs::read_dir(home::tmp(site.home()))
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+fn add_part(site: &Site) -> String {
+    let call = json!({
+        "protocol": 1, "op": "part_create", "idempotency_key": "part",
+        "input": {"name": "Relay", "category": "other"},
+    });
+    let part = output(&send(site, &call))["part"].take();
+    part["id"].as_str().unwrap().to_owned()
+}
+
+/// A call that brings a file, or says so.
+fn attach(part: &str, path: &str, key: &str) -> Value {
+    json!({
+        "protocol": 1, "op": "attachment_add", "idempotency_key": key, "file": true,
+        "input": {"part_id": part, "path": path},
+    })
+}
+
+#[test]
+fn a_path_of_the_caller_is_never_opened() {
+    let site = Site::new();
+    let part = add_part(&site);
+    let dir = TestHome::new();
+    let secret = dir.home().root().join("secret.txt");
+    fs::write(&secret, "secret").unwrap();
+    let path = secret.to_str().unwrap();
+    let name = |error: &Value| {
+        let text = error.to_string();
+        for hidden in ["secret", "upload-", "tmp"] {
+            assert!(!text.contains(hidden), "{text}");
+        }
+        assert!(text.contains("`path`"), "{text}");
+    };
+
+    // No file came.
+    let mut call = attach(&part, path, "a");
+    call.as_object_mut().unwrap().remove("file");
+    name(&send(&site, &call).error(500, "io"));
+    for op in ["package_import", "package_inspect"] {
+        let call = json!({"protocol": 1, "op": op, "input": {"path": path}});
+        name(&send(&site, &call).error(500, "io"));
+    }
+    // One came, and it is the content.
+    let call = attach(&part, path, "b");
+    let added = output(&site.send(request(&site, line(&call) + "sent\nfile")));
+    assert_eq!(added["attachment"]["filename"], "secret.txt");
+    assert_eq!(added["attachment"]["size"], 9);
+    // One came with a call that fails.
+    for op in ["package_import", "package_inspect"] {
+        let call = json!({"protocol": 1, "op": op, "input": {"path": path}, "file": true});
+        let answer = site.send(request(&site, line(&call) + "no package"));
+        let error = answer.error(422, "package_invalid").to_string();
+        assert!(!error.contains("secret") && !error.contains("upload-"));
+    }
+
+    // A destination is not written to.
+    let id = &added["attachment"]["id"];
+    for (op, input) in [
+        ("attachment_export", json!({"attachment_id": id})),
+        ("package_export", json!({"all": true})),
+    ] {
+        for dest in [dir.home().root(), &secret, Path::new("relative")] {
+            let mut input = input.clone();
+            input["dest"] = dest.to_str().unwrap().into();
+            input["overwrite"] = true.into();
+            let answer = send(&site, &json!({"protocol": 1, "op": op, "input": input}));
+            assert_eq!(answer.status, 200);
+            assert_eq!(answer.header("content-type"), MEDIA_TYPE);
+            assert_eq!(
+                answer.header("content-length"),
+                answer.body.len().to_string()
+            );
+            let end = answer.body.iter().position(|byte| *byte == b'\n').unwrap();
+            let output: Value = serde_json::from_slice(&answer.body[..end]).unwrap();
+            let file = &answer.body[end + 1..];
+            assert_eq!(output["size"], file.len());
+            if op == "attachment_export" {
+                assert_eq!(output["path"], "secret.txt");
+                assert_eq!(file, b"sent\nfile");
+            } else {
+                assert_eq!(output["path"], "Buhin parts.buhin");
+                assert!(file.starts_with(b"PK"));
+            }
+        }
+    }
+    assert_eq!(fs::read(&secret).unwrap(), b"secret");
+    assert_eq!(fs::read_dir(dir.home().root()).unwrap().count(), 1);
+    // The last piece was taken, so the task that sent it ends.
+    site.runtime
+        .block_on(async { tokio::time::sleep(Duration::from_millis(200)).await });
+    assert_no_upload(&site);
+    site.assert_consistent();
+}
+
+#[test]
+fn a_remembered_call_needs_no_file() {
+    let site = Site::new();
+    let part = add_part(&site);
+    let mut call = attach(&part, "/b/a.step", "k");
+    // A file can be empty.
+    let first = output(&send(&site, &call));
+    assert_eq!(first["attachment"]["size"], 0);
+    assert_eq!(output(&send(&site, &call))["replayed"], true);
+    call.as_object_mut().unwrap().remove("file");
+    assert_eq!(output(&send(&site, &call))["replayed"], true);
+    call["input"]["path"] = "/c/a.step".into();
+    send(&site, &call).error(409, "idempotency_conflict");
+    assert_no_upload(&site);
+    site.assert_consistent();
+}
+
+#[test]
+fn a_file_has_a_limit_and_has_to_arrive() {
+    let site = Site::new();
+    let part = add_part(&site);
+    let line = line(&attach(&part, "/a.step", "k"));
+    let with_length = |length: usize| {
+        let mut request = request(&site, line.clone() + "start");
+        set(&mut request, "content-length", &length.to_string());
+        request
+    };
+    let largest = 256 * 1024 * 1024;
+    let error = site
+        .send(with_length(line.len() + largest + 1))
+        .error(413, "invalid_input");
+    assert_eq!(error["details"]["field"], "file");
+    assert!(error["message"].as_str().unwrap().contains("256 MiB"));
+
+    let start = (line.clone() + "start").into_bytes();
+    let (answer, waited) = site.send_and_stall(with_length(line.len() + largest), start);
+    answer.error(408, "invalid_input");
+    assert_eq!(waited.as_secs(), 60);
+    assert_no_upload(&site);
+    let parts = output(&send(
+        &site,
+        &json!({"protocol": 1, "op": "part_get", "input": {"part_id": part}}),
+    ));
+    assert!(parts["part"].get("attachments").is_none(), "{parts}");
+    site.assert_consistent();
 }
