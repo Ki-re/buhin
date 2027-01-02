@@ -320,13 +320,15 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            let limit = Some(Duration::from_secs(10));
+            stream.set_read_timeout(limit).unwrap();
             let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
             while !lines.next().unwrap().unwrap().is_empty() {}
             thread::sleep(Duration::from_millis(1500));
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\no")
                 .unwrap();
-            // Until the client gives up.
+            // Until the client gives up. If it does not, the end of the connection is another error.
             let _ = lines.next();
         });
         let timeouts = Timeouts {
