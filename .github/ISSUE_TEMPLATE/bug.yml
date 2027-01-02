@@ -28,6 +28,6 @@ body:
     attributes:
       label: Version and operating system
       description: The output of `buhin --version`, and your system.
-      placeholder: buhin 0.3.0, Windows 11
+      placeholder: buhin 0.4.0, Windows 11
     validations:
       required: true

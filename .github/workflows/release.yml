@@ -1,12 +1,12 @@
 name: Release binaries
 
 # Publishing a release builds the binaries and attaches them to it. A pull request that changes
-# this file builds them too, without publishing.
+# this file or the dependencies builds them too, without publishing.
 on:
   release:
     types: [published]
   pull_request:
-    paths: [.github/workflows/release.yml]
+    paths: [.github/workflows/release.yml, Cargo.lock]
 
 permissions:
   contents: read
