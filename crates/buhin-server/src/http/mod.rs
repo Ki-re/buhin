@@ -269,7 +269,7 @@ impl HttpError {
         )
     }
 
-    /// Marks the response to close the connection without waiting for more body bytes.
+    /// Marks the response to close the connection instead of keeping it for another request.
     pub fn closing(mut self) -> Self {
         self.close_connection = true;
         self

@@ -364,6 +364,132 @@ fn publish_consequence_table_and_withdraw_rules() {
     assert_server_consistent(home.home());
 }
 
+/// A raw upload request head; `extra` holds the framing headers.
+fn upload_head(server: &RunningServer, auth: &str, extra: &str) -> String {
+    format!(
+        "POST /api/v1/packages HTTP/1.1\r\nHost: {}\r\nAuthorization: {auth}\r\n\
+         Content-Type: {PKG_CT}\r\nConnection: close\r\n{extra}\r\n\r\n",
+        server.addr
+    )
+}
+
+/// One HTTP chunk of `len` bytes.
+fn chunk(len: usize) -> Vec<u8> {
+    let mut chunk = format!("{len:x}\r\n").into_bytes();
+    chunk.resize(chunk.len() + len, b'A');
+    chunk.extend_from_slice(b"\r\n");
+    chunk
+}
+
+#[test]
+fn refused_upload_answers_a_client_that_sends_everything_before_it_reads() {
+    let home = TestServerHome::new();
+    let (alice_pub, _, _) = setup_accounts(&home);
+    let alice_auth = format!("Bearer {alice_pub}");
+    let server = RunningServer::start_with_args(home.home(), |args| args.max_package_mib = 1);
+    let body = vec![b'A'; 4 * 1024 * 1024];
+
+    // Refused before the body is touched.
+    for (auth, status) in [(alice_auth.as_str(), 413), ("Bearer wrong", 401)] {
+        let resp = send_http(
+            server.addr,
+            "POST",
+            "/api/v1/packages",
+            &[("Authorization", auth), ("Content-Type", PKG_CT)],
+            &body,
+        );
+        assert_eq!(resp.status, status);
+    }
+
+    // Refused in the middle of the body.
+    let mut stream = TcpStream::connect(server.addr).unwrap();
+    let head = upload_head(&server, &alice_auth, "Transfer-Encoding: chunked");
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.write_all(&chunk(4 * 1024 * 1024)).unwrap();
+    stream.write_all(b"0\r\n\r\n").unwrap();
+    let mut text = String::new();
+    stream.read_to_string(&mut text).unwrap();
+    assert!(text.starts_with("HTTP/1.1 413"), "{text}");
+
+    server.stop();
+    assert_server_consistent(home.home());
+}
+
+#[test]
+fn refused_upload_is_not_asked_to_continue() {
+    let home = TestServerHome::new();
+    let (alice_pub, _, _) = setup_accounts(&home);
+    let alice_auth = format!("Bearer {alice_pub}");
+    let server = RunningServer::start_with_args(home.home(), |args| args.max_package_mib = 1);
+
+    for (auth, status) in [(alice_auth.as_str(), "413"), ("Bearer wrong", "401")] {
+        let mut stream = TcpStream::connect(server.addr).unwrap();
+        let head = upload_head(
+            &server,
+            auth,
+            "Expect: 100-continue\r\nContent-Length: 4194304",
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        // Far less than the 30 s for which a server that reads the body would wait.
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).unwrap();
+        assert!(text.starts_with(&format!("HTTP/1.1 {status}")), "{text}");
+    }
+    server.stop();
+}
+
+#[test]
+fn draining_a_refused_upload_is_bounded_and_holds_no_permit() {
+    let home = TestServerHome::new();
+    let (alice_pub, _, _) = setup_accounts(&home);
+    let alice_auth = format!("Bearer {alice_pub}");
+    let args = ServeArgs {
+        max_package_mib: 1,
+        max_uploads: 1,
+        ..ServeArgs::default()
+    };
+    let mut settings = Settings::from_args(args).unwrap();
+    settings.upload_pause = Duration::from_secs(2);
+    let server = RunningServer::start(home.home(), settings);
+    let head = upload_head(&server, &alice_auth, "Transfer-Encoding: chunked");
+
+    // Refused in the middle of the body and still open: the only permit is free again.
+    let mut open = TcpStream::connect(server.addr).unwrap();
+    open.write_all(head.as_bytes()).unwrap();
+    open.write_all(&chunk(2 * 1024 * 1024)).unwrap();
+    let mut status = [0u8; 12];
+    open.read_exact(&mut status).unwrap();
+    assert_eq!(&status, b"HTTP/1.1 413");
+    let (pkg, _) = build_package_bytes("Free", vec![make_part(600, "free")]);
+    let resp = send_http(
+        server.addr,
+        "POST",
+        "/api/v1/packages",
+        &[("Authorization", &alice_auth), ("Content-Type", PKG_CT)],
+        &pkg,
+    );
+    assert_eq!(resp.status, 201);
+
+    // A client that never stops sending small pieces is cut off by the total time.
+    let started = std::time::Instant::now();
+    while open.write_all(&chunk(16)).is_ok() {
+        assert!(started.elapsed() < Duration::from_secs(20), "never cut off");
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    // A client that sends far more than the limit is cut off by the byte bound.
+    let mut flood = TcpStream::connect(server.addr).unwrap();
+    flood.write_all(head.as_bytes()).unwrap();
+    let piece = chunk(1024 * 1024);
+    assert!((0..256).any(|_| flood.write_all(&piece).is_err()));
+
+    server.stop();
+    assert_server_consistent(home.home());
+}
+
 #[test]
 fn publish_rejects_stock_oversized_summary_corrupt_blob_and_limits() {
     let home = TestServerHome::new();
