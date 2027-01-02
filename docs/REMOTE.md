@@ -44,7 +44,7 @@ network: close it to everybody but the proxy with a firewall.
 ## 2. Put TLS in front of it
 
 `buhin serve` speaks plain HTTP. The proxy has to have a certificate, pass the `Host` header on,
-accept bodies of 8 MiB or more, and not log the `Authorization` header. With Caddy, which gets the
+accept bodies of 300 MiB, and not log the `Authorization` header. With Caddy, which gets the
 certificate by itself, this is the whole configuration:
 
 ```caddyfile
@@ -62,7 +62,7 @@ server {
     # ssl_certificate / ssl_certificate_key ...
 
     client_max_body_size 300m;
-    proxy_read_timeout 150s;
+    proxy_read_timeout 600s;
 
     location / {
         proxy_pass http://127.0.0.1:7341;
@@ -71,7 +71,8 @@ server {
 }
 ```
 
-300 MiB leaves room for an attachment that is uploaded in the web view.
+300 MiB leaves room for a file of 256 MiB, the largest. The server can need minutes for a large
+package before it answers.
 
 ## 3. Move your inventory
 
@@ -92,8 +93,8 @@ docker start buhin
 
 If `buhin-copy/buhin.db` does not exist, this stops before it deletes anything; `docker start buhin`
 starts the server as it was. Otherwise `store_check` has to answer `"ok":true`, and the counts have to
-be those you noted. Then delete `buhin-copy` on the server. Keep the old directory as a backup, but do not work with it any more: the two are
-not kept in step.
+be those you noted. Then delete `buhin-copy` on the server. Keep the old directory as a backup, but do
+not work with it any more: the two are not kept in step.
 
 The copy includes the registries you configured and their tokens. `registry_*` operations run on
 the server from now on, for example `docker exec buhin buhin registry_list`. There, `127.0.0.1`
@@ -115,13 +116,14 @@ Set two variables, for your user or in the configuration of the MCP client:
 | `unauthorized` | The token is not that of the server |
 | `unavailable` | The address, the certificate, and whether the server runs |
 | `invalid_input` for the field `host` | `--public-origin` is not the address in `BUHIN_URL`, or the proxy does not pass `Host` on |
-| `unknown_op` | The operation works with a local file, see below, or is a `registry_*` operation, see section 3 |
+| `unknown_op` | The operation is a `registry_*` operation, see section 3 |
 
 `--home <dir>` uses a local inventory for one call.
 
-Operations with a local file do not work from a connected computer yet: `attachment_add`,
-`attachment_export`, `package_export`, `package_inspect` and `package_import`. Use the web view at
-the address of the server to upload and download files.
+Paths are those of the computer you work on. `attachment_add`, `package_inspect` and
+`package_import` send the file to the server, at most 256 MiB; `attachment_export` and
+`package_export` write the file they receive. If an export fails, there is no file, and you can
+repeat it.
 
 ## 5. Back up and update
 

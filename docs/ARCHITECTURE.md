@@ -900,7 +900,8 @@ Rules:
    has the exception for htmx), an API request without the bearer token is 401. A wrong
    token at the login is answered after one second.
    Non-loopback serving is plain HTTP and belongs behind a TLS proxy.
-7. Uploads are streamed to `tmp/upload-<server id>` with a hard size cap, passed
+7. Uploads are streamed to `tmp/upload-<server id>`, readable on Unix for the user of
+   the server only, with a hard size cap, passed
    to the path operation in-process, and removed when the call returns.
    - The client's filename goes through `safe_filename`.
    - Upload calls carry no idempotency key: `attachment_add` and `package_import` are
@@ -929,16 +930,13 @@ Rules:
 9. Stored text is always escaped by the templates; no raw-HTML insertion of
    stored data.
 
-The server sets no time limit for request headers, for the body of an API call and for a
+The server sets no time limit for request headers, for the body of a call of `/api/v1/ops` and for a
 download that nobody reads, so a server that others can reach belongs behind a proxy that
 does.
 
 ### Remote store (v0.4, `buhin_core::remote`)
 
-Operations without a file work (SPEC R45–R48, R50). The core takes a stand-in, but what this
-section says about the transfer of files (R49) is not implemented yet: until then an operation with
-a path is `unknown_op`, for the client before it sends anything and for the server, and bytes after
-the line of a request are `invalid_input` for the field `file`.
+Every operation works (SPEC R45–R49), except those with `NETWORK` (R50).
 
 The storage is not abstracted: there is one store implementation, SQLite, and it runs on the
 server. What moves over the network is the *operation*, which already has one name, schema and
@@ -964,10 +962,13 @@ function each, the HTTP agent, the rules for a base URL and the mapping of trans
 - `https`, or `http` to a loopback host, which gets no proxy. No redirects. Connect within 10 seconds; a JSON call
   ends within 120 seconds. An answer of more than 64 MiB of JSON is
   refused, so that a broken server cannot fill the memory (SPEC R45).
-- A file transfer has no total limit, because a slow line may need long for 256 MiB. It fails
-  after 30 seconds in which no byte moves. That limit does not run while the server works: between
-  the last byte of the request and the first of the answer, 10 minutes are allowed.
-- One agent per process that keeps its connection, so that `batch` and `mcp` reuse it; the one
+- A call of an operation with a path has no total limit, because a slow line may need long for
+  256 MiB. It fails after 30 seconds in which no byte moves. That limit does not run while the
+  server works: from the last byte of the request to the end of the head of the answer, 10 minutes
+  are allowed. The HTTP library has no setting for the difference, so `http::agent` puts a thin
+  layer on its connection, through the part of its interface that it may change in any release.
+- Two agents per process that keep their connections, so that `batch` and `mcp` reuse them: one for
+  calls with a path, one for the others. The one
   of the registry client keeps none. A request is never sent again by the client, on a
   connection that the server closed either.
 - Every call has `Expect: 100-continue`. A server that refuses the token, or that does not have the
@@ -990,7 +991,7 @@ function each, the HTTP agent, the rules for a base URL and the mapping of trans
 | 404 `not_found` of kind `address` | `unavailable`, reason `response`; the hint says to check the address or update the server |
 | An error object with a code of section 6 | That error, unchanged |
 | 503 without one | `unavailable`, reason `network` |
-| 413 without one | `unavailable`, reason `response`; the hint says to raise the limit of the proxy to 8 MiB |
+| 413 without one | `unavailable`, reason `response`; the hint says to raise the limit of the proxy to 300 MiB |
 | Not reachable, or too late | `unavailable`, reason `network` or `timeout` |
 | Anything else, redirects and success that is not JSON included | `unavailable`, reason `response` |
 
@@ -1001,7 +1002,8 @@ When the request of a write may have arrived and no answer did, the hint says th
 have taken effect, and to repeat it with the same idempotency key or else to read the state first.
 An answer that cannot be used counts as none when its status is 2xx or 5xx. Without an answer, the
 request may have arrived once the HTTP library has taken from its body, which it does after the
-connection, the TLS handshake and the head.
+connection, the TLS handshake and the head. Before that, no answer warns: a proxy that answers the
+head alone did not pass the call on.
 
 **A call.** The body of a request and of a success is one line of compact JSON, a line feed, then
 the bytes of a file, if any, to the end. `Content-Length` is required both ways, so a cut transfer
@@ -1010,41 +1012,45 @@ without asking first. Rules 1, 2 and 6 hold; when the server has a token, it is 
 never the cookie. An error is an ordinary JSON error with the status of the API above, except that
 `package_invalid` is 422, because the caller sent the package.
 
-- The line of a request is `{"protocol": 1, "op", "input", "actor"?, "idempotency_key"?}`, at most
+- The line of a request is `{"protocol": 1, "op", "input", "actor"?, "idempotency_key"?, "file"?}`.
+  `file` is true when a file follows, which can be empty. The line has at most
   8 MiB, the longest line of the MCP server. Another `protocol` is
   `invalid_input` for the field `protocol`, with a hint to update the older side, and so is an
   unknown field of the line for that field. A line that is no JSON object or has no line feed is
   `invalid_input` for the field `line`, and a request without `Content-Length` for the field
   `content-length`, both with 400. The line of an answer is the output of the operation.
 - Operations with `NETWORK` are `unknown_op`. One with a path is served only as follows; a file
-  with any other operation is `invalid_input`.
+  with any other operation, and bytes that the line does not announce, are `invalid_input` for the
+  field `file`.
+- A client that sends nothing for 60 seconds is cut off with 408. A call that is refused after its
+  line is still read to its end, because the client may see the answer only then.
 
-- *Reads* (`attachment_add`, `package_inspect`, `package_import`). `input` is what the caller
-  gave, `path` included. The client checks and opens the path under the rules for a
-  source. The server stores the bytes in `tmp/upload-<random>`, the *stand-in*, and gives it to
-  the call beside the input. The operation reads the stand-in, and uses `path` only for the
-  default name and for the request hash. So a repeated call has the same hash, and R33 holds. If
-  the file of a write is gone and the call has a key, the client sends the line alone. The stand-in is then
-  a path where nothing exists, never none: the server answers a recorded call, else `io`. For
-  `package_inspect`, a read that nothing records, a missing file is `io` without a request.
-- *Writes* (`attachment_export`, `package_export`). The client checks `dest` first. The server
-  lets the operation write to a stand-in and answers with the output and the file. With a
-  stand-in, `path` in the output is the name that the file gets in a directory, which only the
-  operation knows. The client writes the file through the writer for a destination, under that
-  name when `dest` is a directory, and puts the local path in the output.
+- *Reads* (`attachment_add`, `package_inspect`, `package_import`). The client opens the path
+  under the rules for a source, against the local home, and sends the content. The path stays on its
+  machine. In its place `path` is `<SHA-256 of the path>/<file name>`: the operation takes the
+  default name from it, and it makes the request hash, so the same key with the same path is the
+  same call, and with another path `idempotency_conflict`, as with a local store (R33). The server
+  stores the bytes in `tmp/upload-<random>`, which on Unix only its user can read, and gives that
+  file to the call as the *stand-in* (section 5).
+  If the file cannot be opened, the call is a write and it has a key, the client sends the line
+  alone, and the server answers a call that it remembers. The stand-in is then a path where nothing
+  exists, never none. When the server answers `io`, the error is that of the local file. Without a
+  key, and for `package_inspect`, which nothing records, nothing is sent.
+- *Writes* (`attachment_export`, `package_export`). `dest` is sent empty. The operation writes to a
+  stand-in, and the answer is the output and the file. `path` in the output is the name that the
+  file gets in a directory, which only the operation knows; the client accepts only one that
+  `safe_filename` leaves as it is, and only a file with the `size` of the output and at most 3 GiB.
+  It writes the file with `write_dest` against the local home and puts the local path in the output.
+  The destination is judged then, after the operation, as in a local call. These operations are
+  reads, so nothing records them: a repeated export makes the file again. An export that failed left
+  no file, and one that succeeded is `conflict` when it is repeated without `overwrite`.
 
-The size limits are those of the web view's uploads. The file is removed when the call ends.
+A file that is sent has at most 256 MiB, packages too, as in the web view: `invalid_input` from the
+client, 413 from the server. The server removes its file when the call ends, when the answer was sent
+and when the connection breaks. There is no limit on simultaneous uploads, as in the web view:
+everybody who can send one has the token.
 
-**Primitives this needs** (one primitive request):
-- `Error` from its wire form.
-- The stand-in (section 5), which `open_source` and `write_dest` use instead
-  of the path of the input. That path can have the form of another system.
-- `open_source`, `write_dest` and `write_out` for a client: a home that does not exist protects
-  nothing and is no error. `--out` needs it.
-- The shared parts of the HTTP client: the agent with its timeouts, the base URL, transport errors.
-
-The client is part of the cargo feature `registry`, which has the HTTP library. No schema
-change, dependency or error code.
+The client is part of the cargo feature `registry`, which has the HTTP library.
 
 **Tests.** The suites of the CLI for single calls, `batch` and `mcp` also run against a real
 `buhin serve`. In addition: no local store appears; no server, a wrong token, a redirect, an

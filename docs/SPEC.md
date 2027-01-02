@@ -321,9 +321,10 @@ Each requirement is verified by an automated test unless marked (manual).
 - R48. A call is sent at most once. When its answer is lost the error says that it may have
   taken effect. Repeating it with its idempotency key has no second effect (R33).
 - R49. Operations that take a path work with the files of the caller's machine: the client
-  sends the file, or writes the one it receives, under the rules of R27. The server never
-  opens a path that a client named. (Still to come: until then these operations are `unknown_op`
-  with a remote store, and the server answers the same.)
+  sends the file, or writes the one it receives, under the rules of R27. The path itself is not
+  sent, only the file name and a hash of the path. The server never
+  opens a path that a client named. A file that is sent has at most 256 MiB, also a package. After
+  an error, or when the connection breaks, no part of a file stays on either machine.
 - R50. `registry_*` operations are not offered with a remote store, because addresses and
   tokens of registries belong to the machine that has the store. Run them there.
 
