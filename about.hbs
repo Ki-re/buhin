@@ -1,0 +1,25 @@
+Libraries compiled into the Buhin binaries, and their licences.
+Each licence text is listed once, after the libraries that use it. Where a library's
+source code is needed, it is at the link next to its name.
+{{!-- Buhin's own crates have no `source` and are left out. cargo-about sorts the users of a
+      text by package id (git, path, registry), so one of the two ends is a library if any is. --}}
+{{#each licenses}}
+{{#each used_by}}
+{{#if @last}}
+{{#if (or crate.source ../used_by.[0].crate.source)}}
+
+================================================================================
+{{{../name}}}
+
+{{#each ../used_by}}
+{{#if crate.source}}
+- {{{crate.name}}} {{{crate.version}}}: {{#if crate.repository}}{{{crate.repository}}}{{else}}https://crates.io/crates/{{{crate.name}}}{{/if}}
+{{/if}}
+{{/each}}
+--------------------------------------------------------------------------------
+
+{{{../text}}}
+{{/if}}
+{{/if}}
+{{/each}}
+{{/each}}

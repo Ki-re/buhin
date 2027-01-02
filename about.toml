@@ -1,0 +1,33 @@
+# What the release binaries may link, for `cargo about` in .github/workflows/release.yml, which
+# writes THIRD-PARTY-LICENSES.txt. The order is the preference where a library offers a choice.
+accepted = ["MIT", "Apache-2.0", "ISC", "Zlib", "BSD-3-Clause", "Unicode-3.0"]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# `private.ignore` stays off: it would drop Dodai too, which is `publish = false` like our
+# own crates. The template leaves those out.
+
+# The packages below carry a licence file that cargo-about does not find, or none at all.
+# The checksum makes sure that the text is the one that was looked at.
+[windows-link.clarify]
+license = "MIT"
+files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }]
+
+[windows-sys.clarify]
+license = "MIT"
+files = [{ path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" }]
+
+# Fetched from the repository at the commit of the published package.
+[maud.clarify]
+license = "MIT"
+git = [{ path = "LICENSE-MIT", checksum = "8764a597675778ddfd4e25f81b08a05dbcf089ac05662df7613fe67f150e3aa2" }]
+
+[maud_macros.clarify]
+license = "MIT"
+git = [{ path = "LICENSE-MIT", checksum = "8764a597675778ddfd4e25f81b08a05dbcf089ac05662df7613fe67f150e3aa2" }]
