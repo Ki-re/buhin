@@ -5,8 +5,9 @@ mod common;
 
 use std::fs;
 
+use buhin_core::home;
 #[cfg(unix)]
-use buhin_core::home::Home;
+use buhin_core::home::{Home, PLACE};
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use buhin_core::{BlobStore, Buhin, Error};
 use rusqlite::Connection;
@@ -16,7 +17,7 @@ use common::{add_part, add_project, call, on_hand, sql};
 
 /// The reason why the store cannot be opened.
 fn refusal(home: &TestHome) -> Value {
-    let error = Buhin::open(home.home()).map(drop).unwrap_err();
+    let error = buhin_core::open(home.home()).map(drop).unwrap_err();
     store_reason(&error)
 }
 
@@ -32,7 +33,7 @@ fn opening_creates_the_store_once() {
     // Also when the directory itself is missing.
     fs::remove_dir(home.home().root()).unwrap();
     let part = add_part(&home.open(), "a", 3);
-    for path in [home.home().blobs(), home.home().tmp()] {
+    for path in [home::blobs(home.home()), home::tmp(home.home())] {
         assert!(path.is_dir());
     }
     assert_eq!(on_hand(&home.open(), &part), 3);
@@ -51,8 +52,8 @@ fn a_new_home_is_private() {
     // The directory of the test is private already, so the home is made below it.
     let dir = TestHome::new();
     let parent = dir.home().root().join("missing");
-    let home = Home::resolve(Some(parent.join("home"))).unwrap();
-    Buhin::open(&home).unwrap();
+    let home = Home::resolve(Some(parent.join("home")), PLACE).unwrap();
+    buhin_core::open(&home).unwrap();
     assert_eq!((mode(&parent), mode(home.root())), (0o700, 0o700));
     assert_store_consistent(&home);
 }
@@ -70,14 +71,14 @@ fn an_existing_home_keeps_its_mode() {
     home.open();
     assert_eq!(mode(root), 0o755);
     // A home that is shared on purpose stays usable by the others.
-    assert_eq!(mode(&home.home().blobs()), mode(&default));
+    assert_eq!(mode(&home::blobs(home.home())), mode(&default));
     assert_store_consistent(home.home());
 }
 
 #[test]
 fn a_database_of_another_program_is_refused_untouched() {
     let home = TestHome::new();
-    let database = home.home().database();
+    let database = home::database(home.home());
     let conn = Connection::open(&database).unwrap();
     conn.execute_batch("CREATE TABLE notes (text); INSERT INTO notes VALUES ('mine')")
         .unwrap();
@@ -91,9 +92,12 @@ fn a_database_of_another_program_is_refused_untouched() {
 fn a_file_that_is_no_database_is_refused_untouched() {
     let home = TestHome::new();
     let text = "not a database, but long enough to have the header of one. ".repeat(20);
-    fs::write(home.home().database(), &text).unwrap();
+    fs::write(home::database(home.home()), &text).unwrap();
     assert_eq!(refusal(&home), "not_a_buhin_store");
-    assert_eq!(fs::read_to_string(home.home().database()).unwrap(), text);
+    assert_eq!(
+        fs::read_to_string(home::database(home.home())).unwrap(),
+        text
+    );
 }
 
 #[test]
@@ -132,7 +136,7 @@ fn a_home_that_is_a_file_is_an_io_error() {
     let home = TestHome::new();
     fs::remove_dir(home.home().root()).unwrap();
     fs::write(home.home().root(), "").unwrap();
-    let error = Buhin::open(home.home()).map(drop).unwrap_err();
+    let error = buhin_core::open(home.home()).map(drop).unwrap_err();
     assert_eq!(error.code().as_str(), "io");
     fs::remove_file(home.home().root()).unwrap();
 }
@@ -149,7 +153,7 @@ fn store_info_tells_paths_version_and_counts() {
         info,
         json!({
             "home": home.home().root().display().to_string(),
-            "database": home.home().database().display().to_string(),
+            "database": home::database(home.home()).display().to_string(),
             "schema_version": 1,
             "counts": {
                 "attachments": 0, "bom_lines": 0, "offers": 0, "parts": 2, "projects": 1,
@@ -203,7 +207,7 @@ fn a_healthy_store_has_no_violations() {
         .put(b"orphan".as_slice(), "path")
         .unwrap();
     // A file manager leaves such files; it is no content.
-    fs::write(home.home().blobs().join(".DS_Store"), "x").unwrap();
+    fs::write(home::blobs(home.home()).join(".DS_Store"), "x").unwrap();
     assert_eq!(
         call(&buhin, "store_check", json!({})).unwrap(),
         json!({"ok": true, "orphan_blobs": 1})
@@ -316,7 +320,7 @@ fn damage_to_the_content_is_reported() {
     let buhin = home.open();
     let part = add_part(&buhin, "a", 0);
     let hash = attach(&home, &part, b"content");
-    let blob = home.home().blob(&hash).unwrap();
+    let blob = home::blob(home.home(), &hash).unwrap();
     assert_eq!(violations(&buhin, true), [""; 0]);
 
     fs::write(&blob, "tnetnoc").unwrap();
@@ -349,7 +353,7 @@ fn damage_to_the_content_is_reported() {
         "UPDATE attachments SET size = 7; UPDATE parts SET on_hand = 0",
     );
 
-    fs::remove_dir_all(home.home().blobs()).unwrap();
+    fs::remove_dir_all(home::blobs(home.home())).unwrap();
     let error = call(&buhin, "store_check", json!({})).unwrap_err();
     assert_eq!(error.code().as_str(), "io");
     fs::create_dir_all(blob.parent().unwrap()).unwrap();

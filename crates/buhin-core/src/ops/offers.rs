@@ -11,13 +11,14 @@ use crate::id::{OfferId, PartId, SupplierId};
 use crate::model::Offer;
 use crate::money::{Currency, Money};
 use crate::normalize;
-use crate::op::{Idempotency, Op, OpKind, Paths, Tx};
+use crate::op::{Idempotency, Op, OpKind, Paths};
 use crate::store::ledger::{check_offer, writable_stock};
 use crate::store::offers::{NewOffer, NewPrice, offer_part, remove_offer, set_offer};
 use crate::store::parts::load_part;
 use crate::store::search::reindex_part;
 use crate::time::Timestamp;
 use crate::validate;
+use crate::{Env, Tx};
 
 pub use crate::store::offers::RemoveOutcome;
 
@@ -127,7 +128,7 @@ pub struct OfferSetOutput {
     pub created: bool,
 }
 
-impl Op for OfferSet {
+impl Op<Env> for OfferSet {
     const NAME: &'static str = "offer_set";
     const DESCRIPTION: &'static str = "Save what a supplier asks for a part: listing, pack size \
         and prices. Sending the same listing again (the same supplier and SKU, or without a SKU \
@@ -288,7 +289,7 @@ pub struct OfferRemoveOutput {
     pub outcome: RemoveOutcome,
 }
 
-impl Op for OfferRemove {
+impl Op<Env> for OfferRemove {
     const NAME: &'static str = "offer_remove";
     const DESCRIPTION: &'static str = "Remove an offer that is no longer available or was saved \
         by mistake. If a stock movement or a BOM line refers to it, the offer is `retired` \
@@ -363,7 +364,7 @@ pub struct SupplierItem {
     pub offers: i64,
 }
 
-impl Op for SupplierList {
+impl Op<Env> for SupplierList {
     const NAME: &'static str = "supplier_list";
     const DESCRIPTION: &'static str = "List the known suppliers by name, each with the number of \
         its active offers. Use it to find how a supplier is spelled. There is no operation to create \

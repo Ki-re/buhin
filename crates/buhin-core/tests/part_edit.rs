@@ -353,7 +353,7 @@ fn limits_are_enforced() {
         ),
         (
             json!({"dimensions": {"lenght_mm": 1}}),
-            "patch.dimensions.lenght_mm",
+            "patch.dimensions.*",
         ),
         (
             json!({"dimensions": {"mounting_holes": vec![hole; 201]}}),
@@ -361,7 +361,7 @@ fn limits_are_enforced() {
         ),
         (
             json!({"dimensions": {"mounting_holes": [{"x_mm": -1, "y_mm": 0, "diameter_mm": 1}]}}),
-            "patch.dimensions.mounting_holes[0].x_mm",
+            "patch.dimensions.mounting_holes.0.x_mm",
         ),
         (json!({"params": {"r": "many"}}), "patch.params.r"),
         (json!({"params": {"r": []}}), "patch.params.r"),
@@ -372,9 +372,9 @@ fn limits_are_enforced() {
             json!({"params": {"r": "1k", "resistance": "1k"}}),
             "patch.params.resistance",
         ),
-        (json!({"colour": "red"}), "patch.colour"),
+        (json!({"colour": "red"}), "patch.*"),
         // Fixed when the part is created.
-        (json!({"stock_unit": "mm"}), "patch.stock_unit"),
+        (json!({"stock_unit": "mm"}), "patch.*"),
     ] {
         update_rejects(&buhin, &id, patch, field);
     }
@@ -723,7 +723,8 @@ fn archiving_is_repeated_only_with_a_new_key() {
 
 #[test]
 fn the_schemas_say_what_a_parameter_can_be() {
-    let schema = |op: &str| &Buhin::registry().get(op).unwrap().input_schema["properties"];
+    let schema =
+        |op: &str| &buhin_core::ops::registry().get(op).unwrap().input_schema["properties"];
     let created = &schema("part_create")["params"];
     assert_eq!(created["type"], "object");
     assert_eq!(

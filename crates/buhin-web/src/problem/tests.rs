@@ -1,4 +1,4 @@
-use buhin_core::error::{ConflictReason, StoreReason, UnauthorizedReason, UnavailableReason};
+use buhin_core::error::{self, ConflictReason, UnauthorizedReason, UnavailableReason};
 use buhin_core::validate;
 use serde_json::{Value, json};
 
@@ -188,7 +188,7 @@ fn a_form_with_a_file_asks_for_it_again() {
         (Failure::TooLarge(limit), 413),
         (Error::invalid_input("notes", "too long").into(), 422),
         (
-            Error::package_invalid("/parts/0", "no manifest").into(),
+            error::package_invalid("/parts/0", "no manifest").into(),
             422,
         ),
         (Error::busy().into(), 503),
@@ -202,7 +202,7 @@ fn a_form_with_a_file_asks_for_it_again() {
             _ => assert_eq!(links(&problem), []),
         }
     }
-    let package = Error::package_invalid("/parts/0", "no manifest");
+    let package = error::package_invalid("/parts/0", "no manifest");
     let shown = problem("/sharing/import", package.clone(), &FILE_FORM);
     assert_eq!(error_at(&shown, "file"), "no manifest.");
     assert_eq!(page_status_of(answer_at("/x", package, &FORM)), 422);
@@ -268,7 +268,7 @@ fn a_choice_that_is_gone_saves_no_form_from_a_broken_store() {
         gone: &["project"],
         ..FORM
     };
-    let broken = Error::store(StoreReason::Corrupt, "x");
+    let broken = Error::store("corrupt", "x");
     assert_eq!(page_status_of(answer_at(PART_PAGE, broken, &form)), 500);
 }
 
@@ -279,7 +279,7 @@ fn possible_duplicates_are_links_before_the_checkbox() {
         { "id": "x", "name": HOSTILE, "stock_unit": "m", "on_hand": 0 },
         { "id": "incomplete" },
     ]);
-    let problem = problem("/parts", Error::possible_duplicate(candidates), &FORM);
+    let problem = problem("/parts", error::possible_duplicate(candidates), &FORM);
     assert_eq!(problem.status, 409);
     assert!(problem.allow_duplicate);
     assert!(title(&problem).starts_with("Error: the part was not saved. "));
@@ -302,7 +302,8 @@ fn possible_duplicates_are_links_before_the_checkbox() {
 #[test]
 fn a_unique_key_links_to_the_record_that_has_it() {
     let taken = |existing: Value| {
-        Error::conflict(ConflictReason::UniqueKey, "it is taken").with_detail("existing", existing)
+        Error::conflict(ConflictReason::UniqueKey.as_str(), "it is taken")
+            .with_detail("existing", existing)
     };
     let offer = format!("{PART_PAGE}/offers/o1");
     let listing = "this part already has an offer for this listing";
@@ -357,7 +358,7 @@ fn a_unique_key_links_to_the_record_that_has_it() {
 
 #[test]
 fn an_archived_record_is_the_one_in_the_address_or_a_choice() {
-    let archived = Error::conflict(ConflictReason::Archived, "`x` is archived");
+    let archived = Error::conflict(ConflictReason::Archived.as_str(), "`x` is archived");
     let of_address = FormPlace {
         record: Some(Record {
             name: "x",
@@ -398,11 +399,11 @@ fn an_archived_record_is_the_one_in_the_address_or_a_choice() {
 
 #[test]
 fn the_other_conflicts() {
-    let error = Error::conflict(ConflictReason::ReturnExceedsUse, "at most 3");
+    let error = Error::conflict(ConflictReason::ReturnExceedsUse.as_str(), "at most 3");
     let problem = problem(PART_PAGE, error, &FORM);
     assert_eq!(problem.status, 409);
     assert_eq!(error_at(&problem, "quantity"), "at most 3.");
-    let exists = Error::conflict(ConflictReason::FileExists, "x");
+    let exists = Error::conflict(ConflictReason::FileExists.as_str(), "x");
     assert_eq!(page_status_of(answer_at("/sharing", exists, &FORM)), 500);
 }
 
@@ -412,7 +413,7 @@ fn a_changed_record_links_to_the_fields_that_differ() {
         differing: &["quantity", "name"],
         ..FORM
     };
-    let problem = problem(PART_PAGE, Error::revision_conflict(1, 2), &form);
+    let problem = problem(PART_PAGE, error::revision_conflict(1, 2), &form);
     assert_eq!(problem.status, 409);
     assert_eq!(
         title(&problem),
@@ -481,7 +482,7 @@ fn a_reused_key_links_to_what_was_saved() {
 
 #[test]
 fn a_shortage_names_the_stock_or_the_parts() {
-    let error = Error::insufficient_stock(json!([
+    let error = error::insufficient_stock(json!([
         { "part_id": PART, "requested": 6, "on_hand": 4, "shortage": 2 }
     ]));
     let id = PART.parse().unwrap();
@@ -508,7 +509,7 @@ fn a_shortage_names_the_stock_or_the_parts() {
     assert_eq!(text(&bom.alert, "li"), "“Resistor”: 2\u{a0}pcs short");
 
     // An error that names its parts needs nothing from the page.
-    let named = Error::insufficient_stock(json!([
+    let named = error::insufficient_stock(json!([
         { "part_id": PART, "name": "Wire", "stock_unit": "m", "on_hand": 4, "shortage": 2 }
     ]));
     let none = FormPlace {
@@ -546,14 +547,46 @@ fn a_busy_store_keeps_the_form() {
 fn what_no_form_can_mend_is_an_error_page() {
     for error in [
         Error::io("x"),
-        Error::unavailable(UnavailableReason::Network, "x"),
-        Error::unauthorized(UnauthorizedReason::Token, "x"),
-        Error::store(StoreReason::Corrupt, "x"),
+        error::unavailable(UnavailableReason::Network, "x"),
+        error::unauthorized(UnauthorizedReason::Token, "x"),
+        Error::store("corrupt", "x"),
         Error::internal("x"),
-        Error::unknown_op("x"),
+        Error::unknown_op(),
         Error::idempotency_key_required("x"),
     ] {
         assert_eq!(page_status_of(answer_at("/parts", error, &FORM)), 500);
+    }
+}
+
+/// What a new code gets has to be decided here.
+#[test]
+fn every_code_has_its_answer() {
+    for code in error::CODES {
+        let (status, is_form) = match code.as_str() {
+            "invalid_input" => (422, true),
+            "possible_duplicate"
+            | "revision_conflict"
+            | "idempotency_conflict"
+            | "insufficient_stock" => (409, true),
+            "busy" => (503, true),
+            // A conflict with a reason and a missing choice have tests of their own.
+            "conflict" => (409, false),
+            "not_found" => (404, false),
+            "package_invalid" => (422, false),
+            "io"
+            | "store"
+            | "internal"
+            | "unavailable"
+            | "unauthorized"
+            | "unknown_op"
+            | "idempotency_key_required" => (500, false),
+            other => panic!("no answer for {other}"),
+        };
+        match answer_at("/parts", Error::new(*code, "m"), &FORM) {
+            Answer::Form(problem) => assert_eq!((problem.status.as_u16(), true), (status, is_form)),
+            Answer::Page(page) => assert_eq!((page.status().as_u16(), false), (status, is_form)),
+            other => panic!("{code:?}: {other:?}"),
+        }
     }
 }
 

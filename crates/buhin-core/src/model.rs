@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use dodai::text_enum;
 use schemars::JsonSchema;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -11,7 +12,6 @@ use serde_json::{Map, Value};
 
 use crate::id::{AttachmentId, MovementId, OfferId, PartId, ProjectId, SupplierId};
 use crate::money::{Currency, Money};
-use crate::text::text_enum;
 use crate::time::Timestamp;
 use crate::validate;
 

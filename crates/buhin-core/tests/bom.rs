@@ -229,7 +229,7 @@ fn bad_lines_are_invalid_input() {
             "lines[1].quantity",
             json!({"part_id": b, "quantity": 1_000_000_001}),
         ),
-        ("lines[1].quantity", json!({"part_id": b})),
+        ("lines.1.quantity", json!({"part_id": b})),
         (
             "lines[1].refs",
             json!({"part_id": b, "quantity": 1, "refs": long}),
@@ -239,9 +239,9 @@ fn bad_lines_are_invalid_input() {
             json!({"part_id": b, "quantity": 1, "notes": long}),
         ),
         ("lines[1].part_id", json!({"part_id": a, "quantity": 1})),
-        ("lines[1].part_id", json!({"part_id": "b", "quantity": 1})),
+        ("lines.1.part_id", json!({"part_id": "b", "quantity": 1})),
         (
-            "lines[1].offer",
+            "lines.1.*",
             json!({"part_id": b, "quantity": 1, "offer": UNKNOWN}),
         ),
     ] {
@@ -369,7 +369,7 @@ fn lines_are_removed() {
     assert_eq!(project["allocations"].as_array().unwrap().len(), 3);
 
     let input = of_lamp(json!({"part_ids": ["a"]}));
-    rejects(&buhin, "bom_remove_lines", input, "part_ids[0]");
+    rejects(&buhin, "bom_remove_lines", input, "part_ids.0");
     assert_store_consistent(home.home());
 }
 
@@ -792,7 +792,7 @@ fn a_line_without_a_price_names_its_supplier() {
 
 #[test]
 fn the_amounts_of_an_alternative_are_optional_in_the_schema() {
-    let operation = Buhin::registry().get("bom_get").unwrap();
+    let operation = buhin_core::ops::registry().get("bom_get").unwrap();
     let line = "/properties/bom/properties/lines/items/properties/alternatives/items";
     let quote = operation.output_schema.pointer(line).unwrap();
     assert_eq!(

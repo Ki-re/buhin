@@ -9,7 +9,7 @@ use zip::{CompressionMethod, ZipWriter};
 use super::blob::sha256_hex;
 use super::manifest::MAX_PARTS;
 use super::*;
-use crate::error::{Error, ErrorCode, Result};
+use crate::error::{self, Error, ErrorCode, Result};
 use crate::normalize::safe_filename;
 
 const MODEL: &[u8] = b"solid lamp";
@@ -168,7 +168,7 @@ fn open_manifest(manifest: &Value) -> Result<Package<Cursor<Vec<u8>>>> {
 
 #[track_caller]
 fn assert_invalid(error: &Error, pointer: &str) {
-    assert_eq!(error.code(), ErrorCode::PackageInvalid, "{error}");
+    assert_eq!(error.code(), error::PACKAGE_INVALID, "{error}");
     assert_eq!(error.details()["pointer"], pointer, "{error}");
 }
 
@@ -446,7 +446,7 @@ fn text_that_is_not_json_is_rejected() {
         b"{\"\xff\":1}",
     ] {
         let error = open(package_of(text)).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::PackageInvalid);
+        assert_eq!(error.code(), error::PACKAGE_INVALID);
     }
     let text = sample()
         .to_string()
@@ -478,7 +478,7 @@ fn assert_no_marker<T>(result: &Result<Package<T>>) {
     match result {
         Ok(package) => assert!(!package.warnings.iter().any(|w| has_marker(w))),
         Err(error) => {
-            assert_eq!(error.code(), ErrorCode::PackageInvalid);
+            assert_eq!(error.code(), error::PACKAGE_INVALID);
             assert!(!has_marker(&json!(error).to_string()), "{error:?}");
             assert!(error.message().len() < 400, "{error}");
         }
@@ -951,7 +951,7 @@ fn unknown_fields_and_entries_are_ignored() {
     // The reader never gets a path, and only listed hashes can be asked for.
     for name in ["../x", "unused", ""] {
         let error = package.blobs.copy(name, &mut Vec::new()).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::Internal);
+        assert_eq!(error.code(), ErrorCode::INTERNAL);
     }
 }
 
@@ -1034,7 +1034,7 @@ fn errors_about_blobs_have_neither_hash_nor_foreign_text() {
         let error = open(bytes)
             .and_then(|mut package| package.blobs.copy(&sha256_hex(MODEL), &mut Vec::new()))
             .unwrap_err();
-        assert_eq!(error.code(), ErrorCode::PackageInvalid);
+        assert_eq!(error.code(), error::PACKAGE_INVALID);
         assert_eq!(
             error.message(),
             format!("the file of this attachment {message}")
@@ -1683,9 +1683,9 @@ fn a_destination_that_fails_is_an_io_error() {
         .blobs
         .copy(&sha256_hex(MODEL), &mut Full)
         .unwrap_err();
-    assert_eq!(error.code(), ErrorCode::Io);
+    assert_eq!(error.code(), ErrorCode::IO);
     let error = write_package(&package.manifest, sample_blob, Full).unwrap_err();
-    assert_eq!(error.code(), ErrorCode::Io);
+    assert_eq!(error.code(), ErrorCode::IO);
 }
 
 #[test]
@@ -1694,7 +1694,7 @@ fn a_store_that_does_not_match_the_manifest_is_internal() {
     for content in [&b"solid lamQ"[..], b"short", b"much longer than it was"] {
         let open_blob = |_: &str| Ok(content);
         let error = write_package(&manifest, open_blob, Cursor::new(Vec::new())).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::Internal);
+        assert_eq!(error.code(), ErrorCode::INTERNAL);
     }
 }
 
@@ -1707,7 +1707,7 @@ fn the_writer_refuses_what_a_reader_rejects() {
         let mut to = Cursor::new(Vec::new());
         let open_blob = |_: &str| -> Result<&[u8]> { panic!("a blob was opened") };
         let error = write_package(&manifest, open_blob, &mut to).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::InvalidInput, "{error}");
+        assert_eq!(error.code(), ErrorCode::INVALID_INPUT, "{error}");
         assert_eq!(error.details()["field"], field, "{error}");
         assert!(error.message().contains(field) || field == "attachments");
         assert!(to.into_inner().is_empty());
@@ -1839,7 +1839,7 @@ fn read_all(bytes: Vec<u8>) -> Result<(), TestCaseError> {
         Ok(())
     });
     if let Err(error) = result {
-        prop_assert_eq!(error.code(), ErrorCode::PackageInvalid, "{}", error);
+        prop_assert_eq!(error.code(), error::PACKAGE_INVALID, "{}", error);
     }
     Ok(())
 }
@@ -1924,7 +1924,7 @@ proptest! {
             bytes[at] = *byte;
         }
         if let Err(error) = manifest::parse(&bytes, MAX_PARTS) {
-            prop_assert_eq!(error.code(), ErrorCode::PackageInvalid);
+            prop_assert_eq!(error.code(), error::PACKAGE_INVALID);
         }
     }
 }

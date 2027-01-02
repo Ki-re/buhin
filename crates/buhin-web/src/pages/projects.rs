@@ -112,7 +112,11 @@ pub(super) fn of_active(
 }
 
 fn refused() -> Failure {
-    Error::conflict(ConflictReason::Archived, "this project is archived").into()
+    Error::conflict(
+        ConflictReason::Archived.as_str(),
+        "this project is archived",
+    )
+    .into()
 }
 
 /// Answers a write that failed. `show` is the page with the form. When the project is archived by
@@ -155,7 +159,7 @@ pub(super) fn filter_problem(
         ..FormPlace::default()
     };
     match &failure {
-        Failure::Op(error) if error.code() != ErrorCode::InvalidInput => Err(failure),
+        Failure::Op(error) if error.code() != ErrorCode::INVALID_INPUT => Err(failure),
         _ => match answer(request, &failure, &form) {
             Answer::Form(problem) => Ok(problem),
             _ => Err(failure),

@@ -19,7 +19,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use buhin_core::error::{Error, ErrorCode, Result, StoreReason, UnavailableReason};
+use buhin_core::error::{self, Error, ErrorCode, Result, UnavailableReason};
 use buhin_core::package::VERSION as PACKAGE_VERSION;
 use buhin_core::registry::{AccountInfo, ServerInfo};
 use buhin_core::time::Timestamp;
@@ -160,17 +160,17 @@ impl HttpError {
     /// Maps a domain `Error` to its default HTTP error response, sanitizing `Io`/`Store`/`Internal`.
     pub fn from_error(error: Error) -> Self {
         match error.code() {
-            ErrorCode::InvalidInput => Self::plain(StatusCode::UNPROCESSABLE_ENTITY, error),
-            ErrorCode::Unauthorized => {
+            ErrorCode::INVALID_INPUT => Self::plain(StatusCode::UNPROCESSABLE_ENTITY, error),
+            error::UNAUTHORIZED => {
                 let status = match error.details().get("reason").and_then(|v| v.as_str()) {
                     Some("scope" | "owner") => StatusCode::FORBIDDEN,
                     _ => StatusCode::UNAUTHORIZED,
                 };
                 Self::plain(status, error)
             }
-            ErrorCode::NotFound => Self::plain(StatusCode::NOT_FOUND, error),
-            ErrorCode::Conflict => Self::plain(StatusCode::CONFLICT, error),
-            ErrorCode::PackageInvalid => {
+            ErrorCode::NOT_FOUND => Self::plain(StatusCode::NOT_FOUND, error),
+            ErrorCode::CONFLICT => Self::plain(StatusCode::CONFLICT, error),
+            error::PACKAGE_INVALID => {
                 let status = if error.details().contains_key("limit") {
                     StatusCode::PAYLOAD_TOO_LARGE
                 } else {
@@ -178,28 +178,25 @@ impl HttpError {
                 };
                 Self::plain(status, error)
             }
-            ErrorCode::Unavailable => {
+            error::UNAVAILABLE => {
                 let status = match error.details().get("reason").and_then(|v| v.as_str()) {
                     Some("rate") => StatusCode::TOO_MANY_REQUESTS,
                     _ => StatusCode::SERVICE_UNAVAILABLE,
                 };
                 Self::plain(status, error)
             }
-            ErrorCode::Busy => Self::plain(StatusCode::SERVICE_UNAVAILABLE, error),
-            ErrorCode::Store => {
+            ErrorCode::BUSY => Self::plain(StatusCode::SERVICE_UNAVAILABLE, error),
+            ErrorCode::STORE => {
                 let reason = error
                     .details()
                     .get("reason")
                     .and_then(|v| v.as_str())
-                    .and_then(StoreReason::from_name)
-                    .unwrap_or(StoreReason::Corrupt);
+                    .unwrap_or("corrupt");
                 let message = match reason {
-                    StoreReason::TooNew => "the server database was created by a newer version",
-                    StoreReason::Upgraded => "the server database was upgraded by a newer version",
-                    StoreReason::NotABuhinStore => {
-                        "the server database does not belong to buhin-server"
-                    }
-                    StoreReason::Corrupt => "the server database or a package file is damaged",
+                    "too_new" => "the server database was created by a newer version",
+                    "upgraded" => "the server database was upgraded by a newer version",
+                    "not_a_buhin_store" => "the server database does not belong to buhin-server",
+                    _ => "the server database or a package file is damaged",
                 };
                 Self {
                     status: StatusCode::INTERNAL_SERVER_ERROR,
@@ -208,7 +205,7 @@ impl HttpError {
                     log_cause: Some(format!("store error: {error}")),
                 }
             }
-            ErrorCode::Io | ErrorCode::Internal => Self {
+            ErrorCode::IO | ErrorCode::INTERNAL => Self {
                 status: StatusCode::INTERNAL_SERVER_ERROR,
                 error: Error::internal("an internal server error occurred"),
                 close_connection: false,
@@ -235,7 +232,7 @@ impl HttpError {
     pub fn upload_timeout() -> Self {
         Self::plain(
             StatusCode::REQUEST_TIMEOUT,
-            Error::unavailable(UnavailableReason::Timeout, "the upload timed out"),
+            error::unavailable(UnavailableReason::Timeout, "the upload timed out"),
         )
         .closing()
     }
@@ -244,7 +241,7 @@ impl HttpError {
     pub fn search_timeout() -> Self {
         Self::plain(
             StatusCode::SERVICE_UNAVAILABLE,
-            Error::unavailable(UnavailableReason::Timeout, "the search took too long")
+            error::unavailable(UnavailableReason::Timeout, "the search took too long")
                 .with_hint("Use fewer or longer search terms."),
         )
     }
@@ -253,7 +250,7 @@ impl HttpError {
     pub fn rate_limited(retry_after_s: u64) -> Self {
         Self::plain(
             StatusCode::TOO_MANY_REQUESTS,
-            Error::unavailable(UnavailableReason::Rate, "too many requests")
+            error::unavailable(UnavailableReason::Rate, "too many requests")
                 .with_detail("retry_after_s", retry_after_s)
                 .with_hint("Wait before sending the request again."),
         )
@@ -263,7 +260,7 @@ impl HttpError {
     pub fn permits_busy(retry_after_s: u64, what: &str) -> Self {
         Self::plain(
             StatusCode::SERVICE_UNAVAILABLE,
-            Error::unavailable(
+            error::unavailable(
                 UnavailableReason::Busy,
                 format!("all {what} permits are currently in use"),
             )
@@ -301,7 +298,7 @@ impl HttpError {
         if self.status == StatusCode::UNAUTHORIZED {
             headers.insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         }
-        if self.error.code() == ErrorCode::Busy {
+        if self.error.code() == ErrorCode::BUSY {
             headers.insert(RETRY_AFTER, HeaderValue::from_static("1"));
         } else if let Some(secs) = self
             .error
@@ -905,17 +902,12 @@ mod tests {
                 .any(|line| line.contains("/secret/server/path/buhin.db"))
         );
 
-        for reason in [
-            StoreReason::TooNew,
-            StoreReason::Upgraded,
-            StoreReason::NotABuhinStore,
-            StoreReason::Corrupt,
-        ] {
+        for reason in ["too_new", "upgraded", "not_a_buhin_store", "corrupt"] {
             let store_err =
                 HttpError::from_error(Error::store(reason, "details with /secret/path"));
             assert_eq!(store_err.status, StatusCode::INTERNAL_SERVER_ERROR);
-            assert_eq!(store_err.error.code(), ErrorCode::Store);
-            assert_eq!(store_err.error.details()["reason"], reason.as_str());
+            assert_eq!(store_err.error.code(), ErrorCode::STORE);
+            assert_eq!(store_err.error.details()["reason"], reason);
             assert!(!store_err.error.message().contains("/secret/path"));
         }
     }

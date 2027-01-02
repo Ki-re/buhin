@@ -7,10 +7,10 @@ use rusqlite::{OptionalExtension, params};
 use super::corrupt;
 use super::ledger::{archived, writable_stock};
 use super::parts::load_part;
+use crate::Tx;
 use crate::error::{ConflictReason, Error, Result};
 use crate::id::{AttachmentId, PartId};
 use crate::model::{Attachment, AttachmentKind, Part};
-use crate::op::Tx;
 use crate::package::blob::{CopyError, copy_verified};
 use crate::validate;
 
@@ -141,7 +141,7 @@ pub(crate) fn replace(tx: &Tx<'_>, id: AttachmentId, new: NewAttachment) -> Resu
 
 fn name_taken(existing: Attachment) -> Error {
     Error::conflict(
-        ConflictReason::UniqueKey,
+        ConflictReason::UniqueKey.as_str(),
         format!(
             "the part already has another file named `{}`",
             existing.filename
@@ -297,16 +297,16 @@ mod tests {
                 let error = replace(tx, first.id, new).unwrap_err();
                 assert_eq!(error.code(), code, "{error}");
             };
-            refused(stored(tx, part, "B.TXT", "y"), ErrorCode::Conflict);
-            refused(stored(tx, other, "c.txt", "y"), ErrorCode::NotFound);
+            refused(stored(tx, part, "B.TXT", "y"), ErrorCode::CONFLICT);
+            refused(stored(tx, other, "c.txt", "y"), ErrorCode::NOT_FOUND);
             let missing = NewAttachment {
                 sha256: "0".repeat(64),
                 ..stored(tx, part, "a.txt", "y")
             };
-            refused(missing, ErrorCode::Store);
+            refused(missing, ErrorCode::STORE);
             let archive = "UPDATE parts SET archived_at = ?1 WHERE id = ?2";
             tx.conn().execute(archive, params![tx.now(), part]).unwrap();
-            refused(stored(tx, part, "a.txt", "y"), ErrorCode::Conflict);
+            refused(stored(tx, part, "a.txt", "y"), ErrorCode::CONFLICT);
             let after = load_part(tx, part).unwrap();
             assert_eq!(after.attachments, before.attachments);
         });
@@ -338,7 +338,7 @@ mod tests {
             };
             let (attachment, _) = attach(tx, new).unwrap();
             let error = copy_content(tx, &attachment, &mut Full).unwrap_err();
-            assert_eq!(error.code(), ErrorCode::Io);
+            assert_eq!(error.code(), ErrorCode::IO);
             assert!(error.hint().unwrap().contains("free space"));
         });
         assert_store_consistent(home.home());

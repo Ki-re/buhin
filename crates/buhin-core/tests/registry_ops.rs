@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 
-use buhin_core::Buhin;
-use buhin_core::error::ErrorCode;
+use buhin_core::error::{self, ErrorCode};
+use buhin_core::home;
 use buhin_core::op::CallMeta;
 use buhin_core::ops::registry::RegistrySetInput;
 use buhin_core::package::Package;
@@ -37,7 +37,10 @@ fn registry_set_list_remove_rules_and_secret_hygiene() {
     let secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     // Schema marks token as writeOnly.
-    let schema = &Buhin::registry().get("registry_set").unwrap().input_schema;
+    let schema = &buhin_core::ops::registry()
+        .get("registry_set")
+        .unwrap()
+        .input_schema;
     assert_eq!(schema["properties"]["token"]["writeOnly"], true);
 
     // Debug output of RegistrySetInput hides the token.
@@ -70,7 +73,7 @@ fn registry_set_list_remove_rules_and_secret_hygiene() {
         let err = buhin
             .call("registry_set", bad, &CallMeta::default())
             .unwrap_err();
-        assert_eq!(err.code(), ErrorCode::InvalidInput);
+        assert_eq!(err.code(), ErrorCode::INVALID_INPUT);
     }
 
     // Invalid token value is never echoed in the error.
@@ -82,7 +85,7 @@ fn registry_set_list_remove_rules_and_secret_hygiene() {
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::InvalidInput);
+    assert_eq!(err.code(), ErrorCode::INVALID_INPUT);
     assert!(
         !serde_json::to_string(&err)
             .unwrap()
@@ -93,7 +96,6 @@ fn registry_set_list_remove_rules_and_secret_hygiene() {
     let meta = CallMeta {
         actor: "tester".to_owned(),
         idempotency_key: Some("reg-set-1".to_owned()),
-        stand_in: None,
     };
     let created = buhin
         .call(
@@ -137,7 +139,7 @@ fn registry_set_list_remove_rules_and_secret_hygiene() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(home.home().registries())
+        let mode = fs::metadata(home::registries(home.home()))
             .unwrap()
             .permissions()
             .mode()
@@ -180,7 +182,7 @@ fn registry_set_list_remove_rules_and_secret_hygiene() {
 
     // Verify token never appeared in buhin.db or its WAL file (even with idempotency_key used!).
     for file in [
-        home.home().database(),
+        home::database(home.home()),
         home.home().root().join("buhin.db-wal"),
     ] {
         if let Ok(bytes) = fs::read(&file) {
@@ -206,7 +208,7 @@ fn registry_set_list_remove_rules_and_secret_hygiene() {
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::NotFound);
+    assert_eq!(err.code(), ErrorCode::NOT_FOUND);
 
     let removed = buhin
         .call(
@@ -247,7 +249,7 @@ fn registry_set_enforces_max_fifty_registries() {
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::InvalidInput);
+    assert_eq!(err.code(), ErrorCode::INVALID_INPUT);
     assert_store_consistent(home.home());
 }
 
@@ -265,7 +267,7 @@ fn parallel_registry_set_and_registry_list_lose_no_entries() {
         let h = root.clone();
         let b = Arc::clone(&barrier);
         handles.push(thread::spawn(move || {
-            let buhin = Buhin::open(&h).unwrap();
+            let buhin = buhin_core::open(&h).unwrap();
             b.wait();
             buhin
                 .call(
@@ -284,7 +286,7 @@ fn parallel_registry_set_and_registry_list_lose_no_entries() {
         let h = root.clone();
         let b = Arc::clone(&barrier);
         handles.push(thread::spawn(move || {
-            let buhin = Buhin::open(&h).unwrap();
+            let buhin = buhin_core::open(&h).unwrap();
             b.wait();
             for _ in 0..10 {
                 let list = buhin
@@ -515,7 +517,7 @@ fn registry_search_validates_locally_replaces_notice_and_rejects_hostile_answers
     let err = buhin
         .call("registry_search", json!({}), &CallMeta::default())
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::InvalidInput);
+    assert_eq!(err.code(), ErrorCode::INVALID_INPUT);
     assert_eq!(err.details()["field"], "registry");
 
     // Prepare queued responses: 1 valid + all bad-field mutations + error mappings + auth-echo tests.
@@ -659,7 +661,7 @@ fn registry_search_validates_locally_replaces_notice_and_rejects_hostile_answers
         let err = buhin
             .call("registry_search", bad, &CallMeta::default())
             .unwrap_err();
-        assert_eq!(err.code(), ErrorCode::InvalidInput);
+        assert_eq!(err.code(), ErrorCode::INVALID_INPUT);
     }
     assert_eq!(server.request_count(), 0);
 
@@ -681,7 +683,7 @@ fn registry_search_validates_locally_replaces_notice_and_rejects_hostile_answers
         let err = buhin
             .call("registry_search", json!({"limit": 1}), &CallMeta::default())
             .unwrap_err();
-        assert_eq!(err.code(), ErrorCode::Unavailable, "mutation {idx}");
+        assert_eq!(err.code(), error::UNAVAILABLE, "mutation {idx}");
         assert_eq!(err.details()["reason"], "response", "mutation {idx}");
     }
 
@@ -693,7 +695,7 @@ fn registry_search_validates_locally_replaces_notice_and_rejects_hostile_answers
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::InvalidInput);
+    assert_eq!(err.code(), ErrorCode::INVALID_INPUT);
     assert_eq!(err.details()["field"], "tags[0]");
     assert!(!err.message().contains("hostile"));
 
@@ -704,33 +706,33 @@ fn registry_search_validates_locally_replaces_notice_and_rejects_hostile_answers
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::Unavailable);
+    assert_eq!(err.code(), error::UNAVAILABLE);
     assert_eq!(err.details()["reason"], "response");
 
     // Rate / busy / timeout / internal / 502 error mappings.
     let err = buhin
         .call("registry_search", json!({}), &CallMeta::default())
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::Unavailable);
+    assert_eq!(err.code(), error::UNAVAILABLE);
     assert_eq!(err.details()["reason"], "rate");
     assert_eq!(err.details()["retry_after_s"], 12);
 
     let err = buhin
         .call("registry_search", json!({}), &CallMeta::default())
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::Unavailable);
+    assert_eq!(err.code(), error::UNAVAILABLE);
     assert_eq!(err.details()["reason"], "busy");
 
     let err = buhin
         .call("registry_search", json!({}), &CallMeta::default())
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::Unavailable);
+    assert_eq!(err.code(), error::UNAVAILABLE);
     assert_eq!(err.details()["reason"], "timeout");
 
     let err = buhin
         .call("registry_search", json!({}), &CallMeta::default())
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::Unavailable);
+    assert_eq!(err.code(), error::UNAVAILABLE);
     assert_eq!(err.details()["reason"], "response");
     assert!(
         !serde_json::to_string(&err)
@@ -741,7 +743,7 @@ fn registry_search_validates_locally_replaces_notice_and_rejects_hostile_answers
     let err = buhin
         .call("registry_search", json!({}), &CallMeta::default())
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::Unavailable);
+    assert_eq!(err.code(), error::UNAVAILABLE);
     assert_eq!(err.details()["reason"], "network");
 
     // Authorization echo tests: token and secret must NEVER appear in any error.
@@ -1025,14 +1027,13 @@ fn registry_pull_matches_package_import_filters_parts_handles_hostile_packages_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::InvalidInput);
+    assert_eq!(err.code(), ErrorCode::INVALID_INPUT);
     assert_eq!(err.details()["field"], "part_ids");
     assert_eq!(server.request_count(), 0);
 
     let pull_meta = CallMeta {
         actor: "tester".to_owned(),
         idempotency_key: Some("pull-parity-1".to_owned()),
-        stand_in: None,
     };
     let pull_out = b_pull
         .call("registry_pull", json!({"digest": real_digest}), &pull_meta)
@@ -1050,7 +1051,7 @@ fn registry_pull_matches_package_import_filters_parts_handles_hostile_packages_a
     assert_eq!(fetched_a["part"]["on_hand"], 0);
     assert!(fetched_a["part"].get("location").is_none());
     assert!(
-        fs::read_dir(home_pull.home().tmp())
+        fs::read_dir(home::tmp(home_pull.home()))
             .unwrap()
             .next()
             .is_none()
@@ -1083,7 +1084,7 @@ fn registry_pull_matches_package_import_filters_parts_handles_hostile_packages_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::NotFound);
+    assert_eq!(err.code(), ErrorCode::NOT_FOUND);
 
     // Unknown part_id in package -> not_found (kind: part), tmp/ clean.
     let err = b_sub
@@ -1096,10 +1097,10 @@ fn registry_pull_matches_package_import_filters_parts_handles_hostile_packages_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::NotFound);
+    assert_eq!(err.code(), ErrorCode::NOT_FOUND);
     assert_eq!(err.details()["kind"], "part");
     assert!(
-        fs::read_dir(home_sub.home().tmp())
+        fs::read_dir(home::tmp(home_sub.home()))
             .unwrap()
             .next()
             .is_none()
@@ -1113,7 +1114,7 @@ fn registry_pull_matches_package_import_filters_parts_handles_hostile_packages_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::PackageInvalid);
+    assert_eq!(err.code(), error::PACKAGE_INVALID);
     assert_eq!(err.details()["pointer"], "");
 
     // 4. 404 package vs 404 route.
@@ -1124,7 +1125,7 @@ fn registry_pull_matches_package_import_filters_parts_handles_hostile_packages_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::NotFound);
+    assert_eq!(err.code(), ErrorCode::NOT_FOUND);
     assert_eq!(err.details()["kind"], "package");
     assert_eq!(err.details()["id"], missing_digest);
     assert_eq!(err.details()["registry"], "mock");
@@ -1136,7 +1137,7 @@ fn registry_pull_matches_package_import_filters_parts_handles_hostile_packages_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::Unavailable);
+    assert_eq!(err.code(), error::UNAVAILABLE);
     assert_eq!(err.details()["reason"], "response");
 
     // 5. All 6 hostile instruction packages -> package_invalid with ZERO instruction echo!
@@ -1148,7 +1149,7 @@ fn registry_pull_matches_package_import_filters_parts_handles_hostile_packages_a
                 &CallMeta::default(),
             )
             .unwrap_err();
-        assert_eq!(err.code(), ErrorCode::PackageInvalid, "hostile pkg {idx}");
+        assert_eq!(err.code(), error::PACKAGE_INVALID, "hostile pkg {idx}");
         let rendered = serde_json::to_string(&err).unwrap();
         assert!(
             !rendered.contains(injection),
@@ -1188,9 +1189,9 @@ fn registry_pull_matches_package_import_filters_parts_handles_hostile_packages_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::PackageInvalid);
+    assert_eq!(err.code(), error::PACKAGE_INVALID);
     assert!(
-        fs::read_dir(home_sub.home().tmp())
+        fs::read_dir(home::tmp(home_sub.home()))
             .unwrap()
             .next()
             .is_none()
@@ -1215,7 +1216,7 @@ fn registry_pull_matches_package_import_filters_parts_handles_hostile_packages_a
         let d = real_digest.clone();
         let b = Arc::clone(&barrier);
         handles.push(thread::spawn(move || {
-            let buhin = Buhin::open(&h).unwrap();
+            let buhin = buhin_core::open(&h).unwrap();
             b.wait();
             buhin
                 .call("registry_pull", json!({"digest": d}), &CallMeta::default())
@@ -1232,7 +1233,7 @@ fn registry_pull_matches_package_import_filters_parts_handles_hostile_packages_a
     }
     assert_eq!(total_created, 2, "each of the 2 parts must be created once");
     assert!(
-        fs::read_dir(home_par.home().tmp())
+        fs::read_dir(home::tmp(home_par.home()))
             .unwrap()
             .next()
             .is_none()
@@ -1406,7 +1407,7 @@ fn registry_push_strips_fields_checks_warnings_is_deterministic_handles_errors_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::Unauthorized);
+    assert_eq!(err.code(), error::UNAUTHORIZED);
     assert_eq!(err.details()["reason"], "token");
     assert_eq!(server.request_count(), 0);
 
@@ -1434,7 +1435,7 @@ fn registry_push_strips_fields_checks_warnings_is_deterministic_handles_errors_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::InvalidInput);
+    assert_eq!(err.code(), ErrorCode::INVALID_INPUT);
     assert_eq!(err.details()["field"], "acknowledge_warnings");
     let w_list = err.details()["warnings"].as_array().unwrap();
     assert_eq!(w_list.len(), 1);
@@ -1452,7 +1453,7 @@ fn registry_push_strips_fields_checks_warnings_is_deterministic_handles_errors_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::InvalidInput);
+    assert_eq!(err.code(), ErrorCode::INVALID_INPUT);
     assert_eq!(err.details()["field"], "acknowledge_warnings");
     assert_eq!(err.details()["warnings"].as_array().unwrap().len(), 2);
     assert_eq!(server.request_count(), 0);
@@ -1462,7 +1463,6 @@ fn registry_push_strips_fields_checks_warnings_is_deterministic_handles_errors_a
     let push_meta = CallMeta {
         actor: "tester".to_owned(),
         idempotency_key: Some("push-stripped-1".to_owned()),
-        stand_in: None,
     };
     let out1 = buhin
         .call(
@@ -1647,7 +1647,7 @@ fn registry_push_strips_fields_checks_warnings_is_deterministic_handles_errors_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::Conflict);
+    assert_eq!(err.code(), ErrorCode::CONFLICT);
     assert_eq!(err.details()["reason"], "archived");
 
     let err = buhin
@@ -1657,7 +1657,7 @@ fn registry_push_strips_fields_checks_warnings_is_deterministic_handles_errors_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::Conflict);
+    assert_eq!(err.code(), ErrorCode::CONFLICT);
     assert_eq!(err.details()["reason"], "quota");
     assert_eq!(err.details()["limit"], "max_account_packages");
     assert_eq!(err.details()["max"], 1000);
@@ -1669,7 +1669,7 @@ fn registry_push_strips_fields_checks_warnings_is_deterministic_handles_errors_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::Unauthorized);
+    assert_eq!(err.code(), error::UNAUTHORIZED);
     assert_eq!(err.details()["reason"], "scope");
 
     let err = buhin
@@ -1679,7 +1679,7 @@ fn registry_push_strips_fields_checks_warnings_is_deterministic_handles_errors_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::PackageInvalid);
+    assert_eq!(err.code(), error::PACKAGE_INVALID);
     assert_eq!(err.details()["pointer"], "/parts");
     assert_eq!(err.details()["limit"], "max_package_parts");
     assert_eq!(err.details()["max"], 2000);
@@ -1691,7 +1691,7 @@ fn registry_push_strips_fields_checks_warnings_is_deterministic_handles_errors_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::Unavailable);
+    assert_eq!(err.code(), error::UNAVAILABLE);
     assert_eq!(err.details()["reason"], "response");
 
     // 8. Parallel `registry_push` of the same selection without an idempotency key: one package!
@@ -1702,7 +1702,7 @@ fn registry_push_strips_fields_checks_warnings_is_deterministic_handles_errors_a
         let pid = p3_id.clone();
         let b = Arc::clone(&barrier);
         handles.push(thread::spawn(move || {
-            let local = Buhin::open(&h).unwrap();
+            let local = buhin_core::open(&h).unwrap();
             b.wait();
             local
                 .call(
@@ -1724,7 +1724,12 @@ fn registry_push_strips_fields_checks_warnings_is_deterministic_handles_errors_a
     }
     assert_eq!(created_count, 1);
     assert_eq!(digests.len(), 1);
-    assert!(fs::read_dir(home.home().tmp()).unwrap().next().is_none());
+    assert!(
+        fs::read_dir(home::tmp(home.home()))
+            .unwrap()
+            .next()
+            .is_none()
+    );
 
     // 9. Replay `registry_push` with its idempotency_key AFTER the mock server has shut down!
     server._handle.join().unwrap();
@@ -1798,7 +1803,7 @@ fn registry_push_strips_fields_checks_warnings_is_deterministic_handles_errors_a
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::InvalidInput);
+    assert_eq!(err.code(), ErrorCode::INVALID_INPUT);
     let warnings = err.details()["warnings"].as_array().unwrap();
     assert_eq!(warnings.len(), 101);
     let last = warnings[100].as_str().unwrap();

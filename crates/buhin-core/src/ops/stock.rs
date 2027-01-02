@@ -1,5 +1,6 @@
 //! Stock.
 
+use dodai::text_enum;
 use rusqlite::{Row, ToSql, params_from_iter};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -8,11 +9,11 @@ use crate::error::{Error, Result};
 use crate::id::{OfferId, PartId, ProjectId};
 use crate::model::{Movement, MovementReason};
 use crate::money::{Currency, Money};
-use crate::op::{Idempotency, Op, OpKind, Paths, Tx};
+use crate::op::{Idempotency, Op, OpKind, Paths};
 use crate::store::ledger;
 use crate::store::projects::resolve_project;
-use crate::text::text_enum;
 use crate::validate;
+use crate::{Env, Tx};
 
 text_enum! {
     /// Why stock is added.
@@ -80,7 +81,7 @@ pub struct StockAddInput {
     pub note: String,
 }
 
-impl Op for StockAdd {
+impl Op<Env> for StockAdd {
     const NAME: &'static str = "stock_add";
     const DESCRIPTION: &'static str = "Add stock of a part and record why: `purchase`, `return` \
         from a project (at most what the project used), or `adjust` for a correction.";
@@ -136,7 +137,7 @@ pub struct StockRemoveInput {
     pub note: String,
 }
 
-impl Op for StockRemove {
+impl Op<Env> for StockRemove {
     const NAME: &'static str = "stock_remove";
     const DESCRIPTION: &'static str = "Take stock of a part and record why: `use` for a project, \
         `broken`, `lost`, or `adjust` for a correction. Fails and changes nothing when there is \
@@ -201,7 +202,7 @@ pub struct StockSetOutput {
     pub movement: Option<Movement>,
 }
 
-impl Op for StockSet {
+impl Op<Env> for StockSet {
     const NAME: &'static str = "stock_set";
     const DESCRIPTION: &'static str = "Set the stock of a part to what was counted. The \
         difference is recorded as one `adjust` movement, or nothing when the count equals the \
@@ -310,7 +311,7 @@ pub struct StockLogEntry {
     pub project_slug: Option<String>,
 }
 
-impl Op for StockLog {
+impl Op<Env> for StockLog {
     const NAME: &'static str = "stock_log";
     const DESCRIPTION: &'static str = "Read the audit trail of the stock, newest first: who took \
         or added how many of which part, when, why and for which project. Filter by part, project \

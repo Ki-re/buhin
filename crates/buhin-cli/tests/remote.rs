@@ -12,11 +12,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 
+use buhin_core::home;
 use buhin_core::testkit::{TestHome, assert_store_consistent};
+use dodai::testkit::process::{Conversation, Outcome, finish};
 use serde_json::{Value, json};
 
 use common::server::{RunningServer, TOKEN};
-use common::{Conversation, Outcome, add_part, batch_line, finish, local, on_hand};
+use common::{add_part, batch_line, local, on_hand};
 
 /// A server with a token, and a directory where its client has no store.
 struct Setup {
@@ -115,16 +117,19 @@ fn a_local_store_is_neither_used_nor_written_into() {
     let other = TestHome::new();
     let home = other.home().root();
     add_part(home, "Local", 1);
-    let before = fs::read(other.home().database()).unwrap();
+    let before = fs::read(home::database(other.home())).unwrap();
     let remote = |arguments: &[&str]| finish(client(home, &setup.server.address).args(arguments));
     assert_eq!(remote(&["store_info"]).json()["counts"]["parts"], 0);
-    for path in [home.join("x.json"), other.home().tmp().join("upload-x")] {
+    for path in [
+        home.join("x.json"),
+        home::tmp(other.home()).join("upload-x"),
+    ] {
         let error = remote(&["store_info", "--out", path.to_str().unwrap()]);
         let error = error.error(2, "invalid_input");
         assert_eq!(error["details"]["field"], "out");
         assert!(!path.exists());
     }
-    assert_eq!(fs::read(other.home().database()).unwrap(), before);
+    assert_eq!(fs::read(home::database(other.home())).unwrap(), before);
 
     // The flag wins over the address, and an empty address is none.
     let parts = |command: &mut Command| finish(command).json()["counts"]["parts"].take();
@@ -149,6 +154,13 @@ fn a_remote_store_that_cannot_be_used_is_an_error_and_no_fallback() {
         (&address, "short-secret", 2, "invalid_input", "BUHIN_TOKEN"),
         ("http://192.0.2.1:7341", TOKEN, 2, "invalid_input", "https"),
         ("nonsense", TOKEN, 2, "invalid_input", "BUHIN_URL"),
+        (
+            "https://user:short-secret@buhin.example.com",
+            TOKEN,
+            2,
+            "invalid_input",
+            "BUHIN_URL",
+        ),
     ] {
         let mut command = client(&setup.none(), url);
         command.env("BUHIN_TOKEN", token).arg("store_info");

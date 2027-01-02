@@ -299,10 +299,7 @@ fn offer_set_rejects_what_breaks_a_rule() {
                 break_at(2), price(json!({"pack_price": "1", "unit_price": "1"})),
             ]}),
         ),
-        (
-            "prices[0].min_qty",
-            json!({"prices": [{"pack_price": "1"}]}),
-        ),
+        ("prices.0.min_qty", json!({"prices": [{"pack_price": "1"}]})),
         ("prices[0].min_qty", json!({"prices": [break_at(0)]})),
         (
             "prices[0].min_qty",
@@ -313,15 +310,15 @@ fn offer_set_rejects_what_breaks_a_rule() {
             json!({"prices": [break_at(5), break_at(1), break_at(5)]}),
         ),
         (
-            "prices[0].pack_price",
+            "prices.0.pack_price",
             json!({"prices": [price(json!({"pack_price": "-1"}))]}),
         ),
         (
-            "prices[0].pack_price",
+            "prices.0.pack_price",
             json!({"prices": [price(json!({"pack_price": "1000000000.000001"}))]}),
         ),
         (
-            "prices[0].unit_price",
+            "prices.0.unit_price",
             json!({"prices": [price(json!({"unit_price": "0.0000001"}))]}),
         ),
         // Too much for one pack, and more than 64 bits hold.

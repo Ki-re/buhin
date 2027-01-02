@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{HeaderValue, Method, Request};
-use buhin_core::Buhin;
+use buhin_core::home;
 use buhin_core::op::{CallMeta, Idempotency, OpKind, Paths};
 use serde_json::{Value, json};
+
 use support::http::{Answer, Site, answer, set};
 
 const LIST: &str = "/api/v1/ops";
@@ -41,7 +42,7 @@ fn lists_every_operation_without_a_path_or_the_network() {
     assert_eq!(answer.status, 200);
     let list = answer.json();
     let items = list["items"].as_array().unwrap();
-    let served: Vec<_> = Buhin::registry()
+    let served: Vec<_> = buhin_core::ops::registry()
         .iter()
         .filter(|operation| operation.paths == Paths::None && !operation.network)
         .collect();
@@ -70,7 +71,7 @@ fn an_operation_that_is_not_served_does_not_exist_here() {
     let site = Site::new();
     let list = site.get(LIST).json();
     let listed = list["items"].as_array().unwrap();
-    let not_served: Vec<_> = Buhin::registry()
+    let not_served: Vec<_> = buhin_core::ops::registry()
         .iter()
         .filter(|operation| operation.paths != Paths::None || operation.network)
         .map(|operation| operation.name)
@@ -87,7 +88,7 @@ fn a_read_answers_what_the_registry_returns() {
     let site = Site::new();
     let id = add_part(&site, 5);
     let input = json!({ "part_id": id });
-    let direct = Buhin::open(site.home())
+    let direct = buhin_core::open(site.home())
         .unwrap()
         .call("part_get", input.clone(), &CallMeta::default())
         .unwrap();
@@ -205,7 +206,7 @@ fn every_error_an_operation_provokes_has_its_status() {
 fn a_store_that_cannot_be_used_is_an_error_object() {
     let site = Site::new();
     fs::create_dir_all(site.home().root()).unwrap();
-    fs::write(site.home().database(), "This is not a database.").unwrap();
+    fs::write(home::database(site.home()), "This is not a database.").unwrap();
     site.call("store_info", &json!({})).error(500, "store");
 }
 

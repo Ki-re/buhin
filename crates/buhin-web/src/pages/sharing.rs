@@ -3,8 +3,6 @@
 mod export;
 mod result;
 
-use std::path::Path;
-
 use axum::Router;
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -20,7 +18,6 @@ use super::project_select::ProjectSelect;
 use crate::app::App;
 use crate::page::{self, Failure, PageRequest, Values, html};
 use crate::problem::{Answer, ControlPlace, FormPlace, Problem, answer};
-use crate::temp::path_text;
 use crate::ui::button::{Variant, button, button_to};
 use crate::ui::controls::{Checkbox, Control, Radios, checkbox, radios};
 use crate::ui::form::{Form, Prefix, Submit, form};
@@ -216,14 +213,14 @@ fn import_panel(request: &PageRequest, again: Again<'_>) -> Html {
 }
 
 /// Reads the form of an import, which a check sends too.
-fn read_import(values: &Values, path: &Path) -> Result<PackageImportInput, Failure> {
+fn read_import(values: &Values, filename: &str) -> Result<PackageImportInput, Failure> {
     let on_conflict = OnConflict::from_name(values.get(ON_CONFLICT.name))
         .ok_or_else(|| Error::invalid_input(ON_CONFLICT.name, NOT_AN_OPTION));
     let allow_duplicates = read_tick(values, ALLOW_DUPLICATES.name, "true");
     let stock = read_tick(values, STOCK.name, StockMode::Apply.as_str());
     match (on_conflict, allow_duplicates, stock) {
         (Ok(on_conflict), Ok(allow_duplicates), Ok(stock)) => Ok(PackageImportInput {
-            path: path_text(path)?.to_owned(),
+            path: filename.to_owned(),
             on_conflict,
             allow_duplicates,
             stock: match stock {
@@ -239,14 +236,14 @@ fn read_import(values: &Values, path: &Path) -> Result<PackageImportInput, Failu
 }
 
 fn import(request: &PageRequest, values: &Values, upload: &Upload) -> Result<Response, Failure> {
-    let input = read_import(values, upload.path())?;
-    let imported = request.run::<PackageImport>(input)?;
+    let input = read_import(values, upload.filename())?;
+    let imported = request.run_with_file::<PackageImport>(upload.path(), input)?;
     Ok(result::imported(&imported.output))
 }
 
 fn check(request: &PageRequest, values: &Values, upload: &Upload) -> Result<Response, Failure> {
-    let input = read_import(values, upload.path())?;
-    let checked = request.run::<PackageInspect>(input)?;
+    let input = read_import(values, upload.filename())?;
+    let checked = request.run_with_file::<PackageInspect>(upload.path(), input)?;
     Ok(result::checked(&checked.output))
 }
 

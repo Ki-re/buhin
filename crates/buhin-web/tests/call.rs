@@ -5,9 +5,9 @@ mod support;
 
 use axum::body::Body;
 use axum::http::{Method, Request};
-use buhin_core::Buhin;
 use buhin_core::op::Paths;
 use serde_json::{Value, json};
+
 use support::http::{Answer, Reach, Site, TOKEN, set};
 
 const MEDIA_TYPE: &str = "application/vnd.buhin.call";
@@ -145,7 +145,7 @@ fn a_malformed_call_names_what_is_wrong() {
 #[test]
 fn an_operation_with_a_path_or_the_network_is_unknown() {
     let site = Site::new();
-    for operation in Buhin::registry().iter() {
+    for operation in buhin_core::ops::registry().iter() {
         if operation.paths == Paths::None && !operation.network {
             continue;
         }

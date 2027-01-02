@@ -55,7 +55,7 @@ impl ProjectSelect {
                 {
                     projects.push((slug.to_owned(), project_text(&found.output.project)));
                 }
-                Err(error) if error.code() != ErrorCode::NotFound => return Err(error.into()),
+                Err(error) if error.code() != ErrorCode::NOT_FOUND => return Err(error.into()),
                 _ => is_gone = true,
             }
         }

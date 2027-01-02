@@ -5,6 +5,7 @@
 //! They run in the pool for blocking calls, with one handle on the store for each request.
 
 use std::fmt::Display;
+use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::MethodRouter;
 use buhin_core::home::Home;
 use buhin_core::op::{CallMeta, Op, OpKind, Reply};
-use buhin_core::{Buhin, Error, Result, validate};
+use buhin_core::{Buhin, Env, Error, Result, validate};
 use maud::Html;
 use tokio::time::timeout;
 
@@ -145,14 +146,28 @@ impl PageRequest {
         Ok(Self {
             query: query.into(),
             key,
-            buhin: Buhin::open(incoming.app.home())?,
+            buhin: buhin_core::open(incoming.app.home())?,
             incoming,
         })
     }
 
     /// Calls an operation, a write with the idempotency key of the form. A page that is only
     /// looked at cannot write.
-    pub fn run<O: Op>(&self, input: O::Input) -> Result<Reply<O::Output>> {
+    pub fn run<O: Op<Env>>(&self, input: O::Input) -> Result<Reply<O::Output>> {
+        self.run_in::<O>(self.buhin.env(), input)
+    }
+
+    /// The same for an operation with a path, which uses `file` instead of it. An operation does
+    /// not write into the store, nor open a file on a network drive, at the path of a caller.
+    pub fn run_with_file<O: Op<Env>>(
+        &self,
+        file: &Path,
+        input: O::Input,
+    ) -> Result<Reply<O::Output>> {
+        self.run_in::<O>(&self.buhin.env().with_stand_in(file.to_owned()), input)
+    }
+
+    fn run_in<O: Op<Env>>(&self, env: &Env, input: O::Input) -> Result<Reply<O::Output>> {
         if O::KIND != OpKind::Read && !self.at().write {
             let message = format!(
                 "a page called `{}`, which writes, for a GET request",
@@ -163,9 +178,8 @@ impl PageRequest {
         let meta = CallMeta {
             actor: ACTOR.to_owned(),
             idempotency_key: self.key.clone(),
-            stand_in: None,
         };
-        self.buhin.run::<O>(input, &meta)
+        self.buhin.run_in::<O>(env, input, &meta)
     }
 
     /// A part of the address, such as `id` in `/parts/{id}`.

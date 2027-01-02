@@ -1,6 +1,6 @@
 //! Tokens, constant-time hash verification and scopes (SERVER sections 4.8 and 5.1).
 
-use buhin_core::error::{Error, Result, UnauthorizedReason};
+use buhin_core::error::{self, Error, Result, UnauthorizedReason};
 use buhin_core::registry::Scope;
 use sha2::{Digest, Sha256};
 
@@ -102,7 +102,7 @@ pub fn require_publish(auth: &Authenticated) -> Result<()> {
     if auth.scope == Scope::Publish {
         Ok(())
     } else {
-        Err(Error::unauthorized(
+        Err(error::unauthorized(
             UnauthorizedReason::Scope,
             "this token does not have the `publish` scope",
         )
@@ -112,7 +112,7 @@ pub fn require_publish(auth: &Authenticated) -> Result<()> {
 
 /// Builds the uniform `unauthorized` / `token` error without leaking which check failed.
 pub fn unauthorized_token() -> Error {
-    Error::unauthorized(
+    error::unauthorized(
         UnauthorizedReason::Token,
         "a valid bearer token is required",
     )

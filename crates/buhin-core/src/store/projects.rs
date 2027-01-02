@@ -2,9 +2,9 @@
 
 use rusqlite::{OptionalExtension, Row, params};
 
+use crate::Tx;
 use crate::error::{Error, Result};
 use crate::model::{Project, ProjectStatus};
-use crate::op::Tx;
 
 /// The project with this id or slug.
 pub(crate) fn resolve_project(tx: &Tx<'_>, id_or_slug: &str) -> Result<Project> {
@@ -81,7 +81,7 @@ mod tests {
                 assert_eq!((project.id, project.slug.as_str()), (lamp, "lamp"));
             }
             let error = resolve_project(tx, "Lamp").unwrap_err();
-            assert_eq!(error.code(), ErrorCode::NotFound);
+            assert_eq!(error.code(), ErrorCode::NOT_FOUND);
             assert_eq!(error.details()["kind"], "project");
             assert_eq!(error.details()["id"], "Lamp");
         });

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 
-use buhin_core::error::{Error, Result, UnauthorizedReason};
+use buhin_core::error::{self, Error, Result, UnauthorizedReason};
 use buhin_core::id::PartId;
 use buhin_core::model::PartSummary;
 use buhin_core::registry::{
@@ -372,7 +372,7 @@ pub fn withdraw_package(
         if pkg.withdrawn_at.is_some() {
             return Err(Error::not_found("package", digest));
         }
-        return Err(Error::unauthorized(
+        return Err(error::unauthorized(
             UnauthorizedReason::Owner,
             "this package belongs to another account",
         )

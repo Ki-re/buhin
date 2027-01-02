@@ -9,7 +9,7 @@ use super::blob::{CopyError, copy_verified, sha256_hex};
 use super::end;
 use super::manifest::{self, MAX_PARTS, Manifest, over_limit};
 use super::{MANIFEST_ENTRY, MAX_MANIFEST_BYTES, blob_entry};
-use crate::error::{Error, Result};
+use crate::error::{self, Error, Result};
 
 /// The limits of one reader. They can be lower than those of FORMAT.md, not higher.
 #[derive(Debug, Clone, Copy)]
@@ -135,7 +135,7 @@ impl<R: Read + Seek> Blobs<R> {
             Error::internal("a blob was requested that no attachment of the package refers to")
         })?;
         let at = |field: &str, message: &str| {
-            Error::package_invalid(&format!("{}/{field}", blob.pointer), message)
+            error::package_invalid(&format!("{}/{field}", blob.pointer), message)
         };
         let mut entry = self
             .archive
@@ -161,7 +161,7 @@ fn find_entry<R: Read + Seek>(
     what: &'static str,
     pointer: &str,
 ) -> Result<usize> {
-    let invalid = |rule: &str| Error::package_invalid(pointer, format!("{what} {rule}"));
+    let invalid = |rule: &str| error::package_invalid(pointer, format!("{what} {rule}"));
     let index = archive
         .index_for_name_raw(name.as_bytes())
         .ok_or_else(|| invalid("is missing from the archive"))?;
@@ -191,5 +191,5 @@ fn max_compressed_size(size: u64) -> u64 {
 }
 
 fn invalid(message: impl Into<String>) -> Error {
-    Error::package_invalid("", message)
+    error::package_invalid("", message)
 }

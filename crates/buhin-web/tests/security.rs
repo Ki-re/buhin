@@ -6,6 +6,7 @@ mod support;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderValue, Method, Request, StatusCode};
+use buhin_core::home;
 use buhin_core::id::PartId;
 use buhin_core::ops::projects::{ProjectCreate, ProjectCreateInput};
 use buhin_core::ops::stock::{StockSet, StockSetInput};
@@ -13,6 +14,7 @@ use buhin_web::page::{Notice, get, html, post, redirect};
 use buhin_web::problem::{FormPlace, answer};
 use maud::html as markup;
 use serde_json::json;
+
 use support::forms::UNKNOWN;
 use support::http::{Answer, HOST, PUBLIC_HOST, Reach, Site, TOKEN, set};
 
@@ -213,7 +215,7 @@ fn stock_site() -> (Site, String, String) {
 }
 
 fn site_part(site: &Site) -> String {
-    let buhin = buhin_core::Buhin::open(site.home()).unwrap();
+    let buhin = buhin_core::open(site.home()).unwrap();
     let input = json!({ "name": "a", "category": "other", "initial_stock": 5,
         "idempotency_key": "part" });
     let output = buhin.call("part_create", input, &Default::default());
@@ -221,7 +223,7 @@ fn site_part(site: &Site) -> String {
 }
 
 fn stock(site: &Site, page: &str) -> i64 {
-    let buhin = buhin_core::Buhin::open(site.home()).unwrap();
+    let buhin = buhin_core::open(site.home()).unwrap();
     let id = page.strip_prefix("/parts/").unwrap();
     let output = buhin.call("part_get", json!({ "part_id": id }), &Default::default());
     output.unwrap()["part"]["on_hand"].as_i64().unwrap()
@@ -291,7 +293,7 @@ fn a_form_needs_an_idempotency_key_and_uses_it() {
     };
     assert_eq!(submit("7").status, 303);
     assert_eq!(submit("7").status, 303);
-    let buhin = buhin_core::Buhin::open(site.home()).unwrap();
+    let buhin = buhin_core::open(site.home()).unwrap();
     let log = buhin
         .call("stock_log", json!({}), &Default::default())
         .unwrap();
@@ -311,7 +313,7 @@ fn a_get_request_never_writes() {
     for method in [Method::GET, Method::HEAD] {
         let answer = site.send(site.request(method, &format!("{page}/edit")));
         assert_eq!(answer.status, 500);
-        let buhin = buhin_core::Buhin::open(site.home()).unwrap();
+        let buhin = buhin_core::open(site.home()).unwrap();
         let projects = buhin.call("project_list", json!({}), &Default::default());
         assert_eq!(projects.unwrap()["total"], 0);
     }
@@ -362,7 +364,7 @@ fn the_api_needs_the_bearer_token() {
         }
         let write = site.call("project_create", &json!({ "name": "x" }));
         write.error(401, "invalid_input");
-        assert!(!site.home().database().exists());
+        assert!(!home::database(site.home()).exists());
     }
 }
 

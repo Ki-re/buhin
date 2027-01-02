@@ -6,8 +6,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
-use crate::op::{Op, OpKind, Paths, Tx};
+use crate::home;
+use crate::op::{Op, OpKind, Paths};
 use crate::store::check::check;
+use crate::{Env, Tx};
 
 pub use crate::store::check::{StoreCheckOutput, Violation};
 
@@ -43,7 +45,7 @@ const COUNTED: [&str; 7] = [
     "suppliers",
 ];
 
-impl Op for StoreInfo {
+impl Op<Env> for StoreInfo {
     const NAME: &'static str = "store_info";
     const DESCRIPTION: &'static str = "Tell where the inventory is stored, the version of its \
         database and how many parts, projects and other records it has.";
@@ -66,7 +68,7 @@ impl Op for StoreInfo {
         let home = tx.env().home();
         Ok(StoreInfoOutput {
             home: home.root().display().to_string(),
-            database: home.database().display().to_string(),
+            database: home::database(home).display().to_string(),
             schema_version: tx.conn().pragma_query_one(None, "user_version")?,
             counts,
         })
@@ -85,7 +87,7 @@ pub struct StoreCheckInput {
     pub verify_hashes: bool,
 }
 
-impl Op for StoreCheck {
+impl Op<Env> for StoreCheck {
     const NAME: &'static str = "store_check";
     const DESCRIPTION: &'static str = "Verify that the inventory is intact: the database, the \
         stock against its ledger, the search index and the attached files. Changes nothing. Use \

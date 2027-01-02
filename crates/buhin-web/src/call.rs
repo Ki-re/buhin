@@ -7,9 +7,10 @@ use axum::http::StatusCode;
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use buhin_core::error;
 use buhin_core::op::{CallMeta, Operation};
 use buhin_core::remote::{CALL_MEDIA_TYPE, CALL_PATH, MAX_CALL_LINE, PROTOCOL};
-use buhin_core::{Buhin, Error, ErrorCode, Result};
+use buhin_core::{Env, Error, Result};
 use serde_json::{Map, Value};
 
 use crate::api::{error_response, has_type, served, status, unreadable};
@@ -49,7 +50,7 @@ async fn call(State(app): State<App>, request: Request) -> Response {
     };
     let work = move || {
         let call = Call::read(&body)?;
-        Buhin::open(app.home())?.call(call.operation.name, call.input, &call.meta)
+        buhin_core::open(app.home())?.call(call.operation.name, call.input, &call.meta)
     };
     match blocking(work).await {
         Ok(output) => ([(CONTENT_TYPE, CALL_MEDIA_TYPE)], format!("{output}\n")).into_response(),
@@ -60,7 +61,7 @@ async fn call(State(app): State<App>, request: Request) -> Response {
 fn failure(error: &Error) -> Response {
     let status = match error.code() {
         // Here the caller sent the package.
-        ErrorCode::PackageInvalid => StatusCode::UNPROCESSABLE_ENTITY,
+        error::PACKAGE_INVALID => StatusCode::UNPROCESSABLE_ENTITY,
         code => status(code),
     };
     error_response(status, error)
@@ -68,7 +69,7 @@ fn failure(error: &Error) -> Response {
 
 #[derive(Debug)]
 struct Call {
-    operation: &'static Operation,
+    operation: &'static Operation<Env>,
     input: Value,
     meta: CallMeta,
 }
@@ -99,15 +100,14 @@ impl Call {
         let meta = CallMeta {
             actor: text(&mut fields, "actor")?.unwrap_or_default(),
             idempotency_key: text(&mut fields, "idempotency_key")?,
-            stand_in: None,
         };
         if let Some(name) = fields.keys().next() {
             let message = format!("a call has no field `{name}`");
             return Err(Error::invalid_input(name, message).with_hint(update_hint()));
         }
 
-        let operation = Buhin::registry().get(&op).filter(|op| served(op));
-        let operation = operation.ok_or_else(|| Error::unknown_op(&op))?;
+        let operation = buhin_core::ops::registry().get(&op).filter(|op| served(op));
+        let operation = operation.ok_or_else(Error::unknown_op)?;
         if !file.is_empty() {
             return Err(Error::invalid_input(
                 "file",
@@ -146,12 +146,13 @@ mod tests {
 
     #[test]
     fn only_a_broken_package_has_a_status_of_its_own() {
-        for code in ErrorCode::ALL {
-            let wire = serde_json::json!({"code": code, "message": "m", "retryable": false});
-            let error = Error::from_wire(&wire).unwrap();
-            let expected = match code {
-                ErrorCode::PackageInvalid => StatusCode::UNPROCESSABLE_ENTITY,
-                code => status(*code),
+        for code in error::CODES {
+            let wire =
+                serde_json::json!({"code": code.as_str(), "message": "m", "retryable": false});
+            let error = error::from_wire(&wire).unwrap();
+            let expected = match *code {
+                error::PACKAGE_INVALID => StatusCode::UNPROCESSABLE_ENTITY,
+                code => status(code),
             };
             assert_eq!(failure(&error).status(), expected, "{code:?}");
         }

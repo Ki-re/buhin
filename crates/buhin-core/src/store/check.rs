@@ -13,9 +13,10 @@ use serde::{Deserialize, Serialize};
 use super::blobs::BlobStore;
 use super::parts::load_part;
 use super::search::body;
+use crate::Tx;
 use crate::error::{Error, Result};
+use crate::home;
 use crate::id::PartId;
-use crate::op::Tx;
 
 /// What `store_check` found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -174,7 +175,7 @@ fn check_blobs(tx: &Tx<'_>, verify_hashes: bool, violations: &mut Vec<Violation>
         }
         referenced.insert(sha256.into());
     }
-    count_orphans(&tx.env().home().blobs(), &referenced)
+    count_orphans(&home::blobs(tx.env().home()), &referenced)
         .map_err(|error| Error::io(format!("cannot list the stored files: {error}")))
 }
 

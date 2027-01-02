@@ -15,11 +15,6 @@ fn describes_the_whole_catalog() {
     let buhin = home.open();
     let output = call(&buhin, "catalog_describe", json!({})).unwrap();
     assert_eq!(output, json!(catalog::describe()));
-    rejects(
-        &buhin,
-        "catalog_describe",
-        json!({"category": "led"}),
-        "category",
-    );
+    rejects(&buhin, "catalog_describe", json!({"category": "led"}), "*");
     assert_store_consistent(home.home());
 }

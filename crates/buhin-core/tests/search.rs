@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use buhin_core::Buhin;
+use buhin_core::home;
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use serde_json::{Map, Value, json};
 
@@ -402,7 +403,7 @@ fn what_cannot_be_searched_for_is_rejected() {
         ("params.r", param("r", json!({"eq": 1, "min": 1})), true),
         ("params.color", param("color", json!({"min": "red"})), true),
         ("params.No", param("No", json!({"eq": 1})), false),
-        ("params.r.over", param("r", json!({"over": 1})), false),
+        ("params.*.*", param("r", json!({"over": 1})), false),
         ("supplier", json!({"supplier": " "}), true),
         ("supplier", json!({"supplier": "a".repeat(201)}), true),
         ("sku", json!({"sku": "n/a"}), true),
@@ -414,7 +415,7 @@ fn what_cannot_be_searched_for_is_rejected() {
         ("limit", json!({"limit": 0}), true),
         ("limit", json!({"limit": 501}), true),
         ("offset", json!({"offset": -1}), false),
-        ("text", json!({"text": "a"}), false),
+        ("*", json!({"text": "a"}), false),
     ] {
         let error = fails(&buhin, "part_search", input.clone(), "invalid_input");
         assert_eq!(error.details()["field"], field, "{input}: {error}");
@@ -598,7 +599,7 @@ fn a_row_is_enough_to_decide() {
     let attachment = "0193f1c0-0000-7000-8000-000000000001";
     // The hash is the one of the empty content.
     let hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    let blob = home.home().blobs().join(&hash[..2]);
+    let blob = home::blobs(home.home()).join(&hash[..2]);
     std::fs::create_dir_all(&blob).unwrap();
     std::fs::write(blob.join(hash), b"").unwrap();
     sql(
@@ -687,10 +688,10 @@ fn bad_inline_offers_are_named_and_nothing_is_written() {
     let price = |more: Value| json!({"prices": [more]});
     for (field, more) in [
         ("offers[1].supplier", json!({"supplier": " "})),
-        ("offers[1].supplier", json!({"supplier": null})),
+        ("offers.1.supplier", json!({"supplier": null})),
         ("offers[1].sku", json!({"sku": "a\nb"})),
         ("offers[1].url", json!({"url": "ftp://example.com"})),
-        ("offers[1].currency", json!({"currency": "usd"})),
+        ("offers.1.currency", json!({"currency": "usd"})),
         ("offers[1].pack_qty", json!({"pack_qty": 0})),
         ("offers[1].moq", json!({"moq": 0})),
         ("offers[1].notes", json!({"notes": "a".repeat(10_001)})),
@@ -705,8 +706,8 @@ fn bad_inline_offers_are_named_and_nothing_is_written() {
         ("offers[1].prices[0].unit_price", {
             json!({"pack_qty": 2, "prices": [{"min_qty": 1, "unit_price": "1000000000"}]})
         }),
-        ("offers[1].part_id", json!({"part_id": "1"})),
-        ("offers[1].offer_id", json!({"offer_id": "1"})),
+        ("offers.1.*", json!({"part_id": "1"})),
+        ("offers.1.*", json!({"offer_id": "1"})),
     ] {
         let input = json!({
             "name": "a", "category": "other", "offers": [good, offer("LCSC", more)],

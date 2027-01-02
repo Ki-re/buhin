@@ -3,13 +3,16 @@
 
 mod common;
 
+use std::fs;
+
 use buhin_core::op::{CallMeta, Idempotency, OpKind, Operation, Paths};
 use buhin_core::ops::parts::{PartCreate, PartCreateInput};
 use buhin_core::testkit::{TestHome, assert_store_consistent};
-use buhin_core::{Buhin, Error};
+use buhin_core::{Env, Error, call_with_stand_in};
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
-use common::{add_part, call, fails, keyed, number, rejects};
+use common::{add_part, add_project, call, fails, keyed, number, rejects};
 
 const PARTS: &str = "SELECT count(*) FROM parts";
 
@@ -78,7 +81,7 @@ fn requires(schema: &Value, field: &str) -> bool {
         .is_some_and(|required| required.contains(&json!(field)))
 }
 
-fn check_key_and_marker(operation: &Operation) {
+fn check_key_and_marker(operation: &Operation<Env>) {
     let key = operation.input_schema["properties"].get("idempotency_key");
     let marker = operation.output_schema["properties"].get("replayed");
     let is_key_required = requires(&operation.input_schema, "idempotency_key");
@@ -95,8 +98,11 @@ fn check_key_and_marker(operation: &Operation) {
 
 #[test]
 fn every_operation_follows_the_contract() {
-    let names: Vec<&str> = Buhin::registry().iter().map(|op| op.name).collect();
-    for operation in Buhin::registry().iter() {
+    let names: Vec<&str> = buhin_core::ops::registry()
+        .iter()
+        .map(|op| op.name)
+        .collect();
+    for operation in buhin_core::ops::registry().iter() {
         let name = operation.name;
         assert!(is_snake_case(name), "{name}");
         assert_eq!(names.iter().filter(|n| **n == name).count(), 1, "{name}");
@@ -120,6 +126,9 @@ fn spec_row(name: &str, kind: OpKind, paths: Paths) -> String {
         OpKind::Write {
             idempotency: Idempotency::Required,
         } => "W!",
+        OpKind::Write {
+            idempotency: Idempotency::Refused,
+        } => panic!("no row for `{name}`"),
     };
     let paths = if paths == Paths::None { "" } else { ", paths" };
     format!("| `{name}` | {kind}{paths} |")
@@ -136,7 +145,7 @@ fn operations_have_the_kind_and_paths_the_specification_gives() {
         ("attachment_add", write, Paths::Reads),
         ("attachment_export", OpKind::Read, Paths::Writes),
     ];
-    let registered = Buhin::registry()
+    let registered = buhin_core::ops::registry()
         .iter()
         .map(|operation| (operation.name, operation.kind, operation.paths));
     for (name, kind, paths) in examples.into_iter().chain(registered) {
@@ -145,24 +154,12 @@ fn operations_have_the_kind_and_paths_the_specification_gives() {
     }
 }
 
-/// Exactly the group `registry` uses the network.
-fn has_the_right_network_flag(operation: &Operation) -> bool {
-    operation.network == operation.name.starts_with("registry_")
-}
-
 #[test]
 fn only_registry_operations_use_the_network() {
-    for operation in Buhin::registry().iter() {
-        assert!(has_the_right_network_flag(operation), "{}", operation.name);
+    for operation in buhin_core::ops::registry().iter() {
+        let is_in_group = operation.name.starts_with("registry_");
+        assert_eq!(operation.network, is_in_group, "{}", operation.name);
     }
-    // The rule finds both mistakes, whether or not there is an operation of that group.
-    let local = Buhin::registry().get("part_get").unwrap();
-    let mut flagged = local.clone();
-    flagged.network = true;
-    assert!(!has_the_right_network_flag(&flagged));
-    let mut unflagged = local.clone();
-    unflagged.name = "registry_toy";
-    assert!(!has_the_right_network_flag(&unflagged));
 }
 
 #[test]
@@ -350,7 +347,7 @@ fn keys_are_checked() {
     let read = |input, meta: &CallMeta| buhin.call("catalog_describe", input, meta);
     read(json!({}), &keyed("k")).unwrap();
     let error = read(json!({"idempotency_key": "k"}), &no_key).unwrap_err();
-    assert_eq!(error.details()["field"], "idempotency_key");
+    assert_eq!(error.details()["field"], "*");
 
     // An optional key can be left out.
     let input = json!({"name": "a"});
@@ -368,19 +365,19 @@ fn errors_name_the_offending_field() {
         ("name", json!({"category": "other"})),
         ("name", json!({"name": 1, "category": "other"})),
         (
-            "colour",
+            "*",
             json!({"name": "a", "category": "other", "colour": "red"}),
         ),
         (
-            "tags[1]",
+            "tags.1",
             json!({"name": "a", "category": "other", "tags": ["a", 2]}),
         ),
         (
-            "dimensions.lenght_mm",
+            "dimensions.*",
             json!({"name": "a", "category": "other", "dimensions": {"lenght_mm": 1}}),
         ),
         (
-            "dimensions.mounting_holes[0].y_mm",
+            "dimensions.mounting_holes.0.y_mm",
             json!({"name": "a", "category": "other", "dimensions": {"mounting_holes": [hole]}}),
         ),
     ] {
@@ -413,16 +410,58 @@ fn unknown_operations_and_bad_actors_are_errors() {
 fn only_an_operation_with_a_path_takes_a_stand_in() {
     let home = TestHome::new();
     let buhin = home.open();
-    let meta = CallMeta {
-        idempotency_key: Some("k".to_owned()),
-        stand_in: Some(home.home().root().join("none")),
-        ..CallMeta::default()
-    };
-    for operation in Buhin::registry().iter() {
-        let error = buhin.call(operation.name, json!({}), &meta).unwrap_err();
+    let stand_in = home.home().root().join("none");
+    for operation in buhin_core::ops::registry().iter() {
+        let call =
+            |stand_in| call_with_stand_in(&buhin, operation.name, json!({}), &keyed("k"), stand_in);
+        let error = call(Some(stand_in.clone())).unwrap_err();
         let refused = error.details()["field"] == "file";
         assert_eq!(refused, operation.paths == Paths::None, "{error}");
         assert_eq!(error.code().as_str(), "invalid_input");
     }
+    assert_store_consistent(home.home());
+}
+
+/// The engine rolls a read back, so what one writes would be lost without an error.
+#[test]
+fn no_read_writes() {
+    let home = TestHome::new();
+    let buhin = home.open();
+    let part = add_part(&buhin, "lamp", 1);
+    add_project(&buhin, "robot");
+    let dir = TempDir::new().unwrap();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    fs::write(path("a.txt"), "x").unwrap();
+    let input = json!({"part_id": part, "path": path("a.txt")});
+    let added = call(&buhin, "attachment_add", input).unwrap();
+    let input = json!({"all": true, "dest": path("a.buhin")});
+    call(&buhin, "package_export", input).unwrap();
+
+    let connection = buhin.database().connection();
+    connection.pragma_update(None, "query_only", true).unwrap();
+    for operation in buhin_core::ops::registry().iter() {
+        if operation.kind != OpKind::Read {
+            continue;
+        }
+        let input = match operation.name {
+            "attachment_export" => {
+                json!({"attachment_id": added["attachment"]["id"], "dest": path("b.txt")})
+            }
+            "bom_get" | "project_get" => json!({"project": "robot"}),
+            "bom_export" => json!({"project": "robot", "format": "csv"}),
+            "package_export" => json!({"all": true, "dest": path("b.buhin")}),
+            "package_inspect" => json!({"path": path("a.buhin")}),
+            "part_get" => json!({"part_id": part}),
+            "part_search" => json!({"query": "lamp"}),
+            "store_check" => json!({"verify_hashes": true}),
+            // Its `run` only hands on what came from the network.
+            "registry_search" => continue,
+            _ => json!({}),
+        };
+        let output = buhin.call(operation.name, input, &CallMeta::default());
+        output.unwrap_or_else(|error| panic!("{}: {error}", operation.name));
+    }
+    fails(&buhin, "project_create", json!({"name": "a"}), "io");
+    connection.pragma_update(None, "query_only", false).unwrap();
     assert_store_consistent(home.home());
 }

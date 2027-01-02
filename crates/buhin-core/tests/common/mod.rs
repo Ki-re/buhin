@@ -1,12 +1,13 @@
 //! Helpers shared by the integration tests. Each test file uses only some of them.
 #![allow(dead_code, reason = "compiled once per test file")]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use buhin_core::home;
 use buhin_core::op::CallMeta;
 use buhin_core::testkit::TestHome;
-use buhin_core::{Buhin, Error, Result, validate};
+use buhin_core::{Buhin, Error, Result, call_with_stand_in, validate};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -15,16 +16,18 @@ pub fn keyed(key: &str) -> CallMeta {
     CallMeta {
         actor: "tester".to_owned(),
         idempotency_key: Some(key.to_owned()),
-        stand_in: None,
     }
 }
 
 /// A call with this idempotency key whose path stands for the file `stand_in`.
-pub fn standing_in(key: &str, stand_in: &Path) -> CallMeta {
-    CallMeta {
-        stand_in: Some(PathBuf::from(stand_in)),
-        ..keyed(key)
-    }
+pub fn call_standing_in(
+    buhin: &Buhin,
+    op: &str,
+    input: Value,
+    key: &str,
+    stand_in: &Path,
+) -> Result<Value> {
+    call_with_stand_in(buhin, op, input, &keyed(key), Some(stand_in.to_owned()))
 }
 
 /// Paths that no call may judge when it has a stand-in: one of each system, a relative one and a
@@ -36,14 +39,18 @@ pub const FOREIGN: [&str; 4] = [
     r"\\server\share\a.step",
 ];
 
-/// Asserts that an error names the path of the input and nothing of the stand-in.
+/// Asserts that an error names the field of the path, but neither the path nor the stand-in.
 #[track_caller]
-pub fn names_only(error: &Error, path: &str, stand_in: &Path) {
+pub fn names_only(error: &Error, field: &str, path: &str, stand_in: &Path) {
     let directory = stand_in.parent().unwrap().to_str().unwrap();
     // JSON doubles the separators of Windows.
     let text = json!(error).to_string().replace(r"\\", r"\");
-    assert!(error.message().contains(path), "{text}");
-    for secret in [directory, stand_in.file_name().unwrap().to_str().unwrap()] {
+    assert!(error.message().contains(&format!("`{field}`")), "{text}");
+    for secret in [
+        path,
+        directory,
+        stand_in.file_name().unwrap().to_str().unwrap(),
+    ] {
         assert!(!text.contains(secret), "{text}");
     }
 }
@@ -118,7 +125,7 @@ pub fn link_directory(link: &Path, directory: &Path) {
 
 /// A connection for what no operation does yet.
 pub fn sqlite(home: &TestHome) -> Connection {
-    let conn = Connection::open(home.home().database()).unwrap();
+    let conn = Connection::open(home::database(home.home())).unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();
     conn
 }

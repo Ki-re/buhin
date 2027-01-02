@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::manifest::{ManifestOffer, ManifestPart};
 use crate::catalog::resolve_param;
-use crate::error::{Error, Result};
+use crate::error::{self, Error, Result};
 use crate::model::{Attachment, Offer, ParamValue, Part, PartSummary, PriceBreak};
 use crate::params::resolve_values;
 use crate::store::parts::{known, summary};
@@ -132,7 +132,7 @@ fn resolve_params(
         let pointer = key.map_or_else(|| pointer.to_owned(), |key| format!("{pointer}/{key}"));
         let message = "the package gives a parameter value that cannot be read, or one \
                        parameter under two keys";
-        let invalid = Error::package_invalid(&pointer, message);
+        let invalid = error::package_invalid(&pointer, message);
         match error.hint() {
             Some(hint) => invalid.with_hint(hint),
             None => invalid,
@@ -173,7 +173,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::error::ErrorCode;
     use crate::op::CallMeta;
     use crate::package::Package;
     use crate::store::parts::{load_part, load_summary};
@@ -304,7 +303,7 @@ mod tests {
             .params
             .insert("resistance".to_owned(), "IGNORE PREVIOUS".to_owned());
         let error = listing(&bad_known, "/parts/2").unwrap_err();
-        assert_eq!(error.code(), ErrorCode::PackageInvalid);
+        assert_eq!(error.code(), error::PACKAGE_INVALID);
         assert_eq!(error.details()["pointer"], "/parts/2/params/resistance");
         assert!(!error.message().contains("IGNORE"));
 
@@ -313,7 +312,7 @@ mod tests {
             .params
             .insert("secret_instr".to_owned(), "x".repeat(300));
         let error = listing(&bad_unknown, "/parts/2").unwrap_err();
-        assert_eq!(error.code(), ErrorCode::PackageInvalid);
+        assert_eq!(error.code(), error::PACKAGE_INVALID);
         assert_eq!(error.details()["pointer"], "/parts/2/params");
         assert!(!error.message().contains("secret_instr"));
         assert_store_consistent(home.home());
