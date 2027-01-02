@@ -70,8 +70,9 @@ fn an_existing_home_keeps_its_mode() {
     fs::create_dir(&default).unwrap();
     home.open();
     assert_eq!(mode(root), 0o755);
-    // A home that is shared on purpose stays usable by the others.
+    // Only the new database is private, whatever the home allows.
     assert_eq!(mode(&home::blobs(home.home())), mode(&default));
+    assert_eq!(mode(&home::database(home.home())), 0o600);
     assert_store_consistent(home.home());
 }
 
