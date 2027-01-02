@@ -68,7 +68,8 @@ If the client does not find `buhin`, write its full path.
 Releases after v0.3.0 have binaries for Linux, Windows and macOS on the
 [releases page](https://github.com/Ki-re/buhin/releases), with their checksums in
 `SHA256SUMS`. Linux needs glibc 2.34 or later, so not Alpine. The binaries are not signed, so
-Windows and macOS may ask before they run one.
+Windows and macOS may ask before they run one. The licences of the libraries in them are in
+`THIRD-PARTY-LICENSES.txt` in the archive (releases after v0.4.0).
 
 To build from source, install Rust with [rustup](https://rustup.rs) and a C compiler; the
 toolchain is pinned in `rust-toolchain.toml`:
