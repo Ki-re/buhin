@@ -322,7 +322,7 @@ mod tests {
 
     fn rejected(key: &str, value: Value) -> Error {
         let error = resolve("params.x", key, &value).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::InvalidInput);
+        assert_eq!(error.code(), ErrorCode::INVALID_INPUT);
         assert_eq!(error.details()["field"], "params.x", "{key}: {value}");
         error
     }
@@ -598,7 +598,7 @@ mod tests {
             ("r", json!({"max": [1]}), "a string"),
         ] {
             let error = resolve_filter("params.x", key, &filter(given.clone())).unwrap_err();
-            assert_eq!(error.code(), ErrorCode::InvalidInput, "{given}");
+            assert_eq!(error.code(), ErrorCode::INVALID_INPUT, "{given}");
             assert_eq!(error.details()["field"], "params.x", "{given}");
             assert!(error.hint().unwrap().contains(hint), "{given}: {error}");
         }
@@ -662,7 +662,7 @@ mod tests {
             (json!({"c": "x"}), "params.c"),
         ] {
             let error = resolve_all("params", &map(params)).unwrap_err();
-            assert_eq!(error.code(), ErrorCode::InvalidInput);
+            assert_eq!(error.code(), ErrorCode::INVALID_INPUT);
             assert_eq!(error.details()["field"], field);
         }
         let of = |count| (0..count).map(|i| (format!("k{i}"), json!(i))).collect();

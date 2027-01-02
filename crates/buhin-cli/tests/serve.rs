@@ -4,100 +4,22 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
-use std::thread;
-use std::time::{Duration, Instant};
+#[cfg(unix)]
+use std::process::Command;
 
 use buhin_core::testkit::TestHome;
+#[cfg(unix)]
+use dodai::testkit::process;
 use serde_json::{Value, json};
 
+use common::server::{READY_DEADLINE, RunningServer};
 use common::{assert_clean, buhin, run};
 
-const READY_DEADLINE: Duration = Duration::from_secs(30);
 const TOKEN_A: &str = "0123456789abcdef0123456789abcdef";
 const TOKEN_B: &str = "fedcba9876543210fedcba9876543210";
-
-struct RunningServer {
-    child: Child,
-    address: String,
-    token: Option<String>,
-}
-
-impl RunningServer {
-    fn start(command: &mut Command) -> Result<Self, String> {
-        let mut child = command
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stderr = BufReader::new(child.stderr.take().unwrap());
-        let (tx, rx) = channel();
-        thread::spawn(move || {
-            for line in stderr.lines() {
-                match line {
-                    Ok(line) => {
-                        if tx.send(line).is_err() {
-                            return;
-                        }
-                    }
-                    Err(_) => return,
-                }
-            }
-        });
-        Self::wait_ready(child, rx)
-    }
-
-    fn wait_ready(mut child: Child, lines: Receiver<String>) -> Result<Self, String> {
-        let deadline = Instant::now() + READY_DEADLINE;
-        let mut address = None;
-        let mut token = None;
-        let mut seen = Vec::new();
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("server did not become ready; stderr: {seen:?}"));
-            }
-            match lines.recv_timeout(remaining) {
-                Ok(line) => {
-                    if let Some(url) = line.strip_prefix("Buhin is at ") {
-                        address = Some(url.to_owned());
-                    } else if let Some(secret) = line.strip_prefix("Access token: ") {
-                        token = Some(secret.to_owned());
-                    } else if line == "Press Ctrl-C to stop." {
-                        return Ok(Self {
-                            child,
-                            address: address.expect("missing greeting URL"),
-                            token,
-                        });
-                    }
-                    seen.push(line);
-                }
-                Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(seen.join("\n"));
-                }
-            }
-        }
-    }
-
-    fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for RunningServer {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
 
 /// Sends one HTTP/1.1 request with `Connection: close` and returns `(status_line, body)`.
 fn http_exchange(
@@ -160,6 +82,8 @@ fn loopback_serves_web_view_and_http_api_without_a_token() {
     let home = test.home().root();
     let mut command = buhin(home);
     command.args(["serve", "--bind", "127.0.0.1:0"]);
+    // A server always has a local store.
+    command.env("BUHIN_URL", "https://buhin.example.com");
     let mut server = RunningServer::start(&mut command).unwrap();
     assert_eq!(server.token, None);
     let host = server
@@ -321,7 +245,7 @@ fn sigint_stops_the_server_gracefully() {
     let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
     assert!(sent.success());
 
-    let exit = common::wait(&mut server.child, READY_DEADLINE);
+    let exit = process::wait(&mut server.child, READY_DEADLINE);
     assert!(exit.success(), "expected clean exit on SIGINT, got {exit}");
     assert!(TcpStream::connect(&host).is_err());
     assert_clean(test.home());

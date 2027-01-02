@@ -250,7 +250,7 @@ mod tests {
     #[track_caller]
     fn assert_refused<T: std::fmt::Debug>(result: Result<T>, says: &str) {
         let error = result.unwrap_err();
-        assert_eq!(error.code(), ErrorCode::InvalidInput);
+        assert_eq!(error.code(), ErrorCode::INVALID_INPUT);
         assert_eq!(error.details()["field"], "some.field");
         assert!(error.message().contains(says), "{}", error.message());
     }

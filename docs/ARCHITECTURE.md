@@ -18,6 +18,14 @@ crates/
 Dependency direction: `cli → web → core`, `cli → core`, `server → core`. `core` depends on no
 other workspace crate and has no async runtime, no HTTP, no terminal code.
 
+**The engine is a crate of its own**, [Dodai](https://github.com/Ki-re/dodai), which other products
+share: the operation registry, transactions, idempotency, the protocol that opens a database, the
+rules for the paths of a caller, and the command line with `batch` and `mcp`. Buhin adds the schema,
+the operations, the error codes of its domain, the blobs, the web view and the remote store. The
+crates use Dodai directly, without a layer over it. This file says what Buhin promises, whoever
+implements it. A defect of the engine, or something it lacks, is fixed there and not worked around
+here.
+
 **One operation registry, every transport.** Each capability is an *operation*
 defined once in `buhin-core`. The CLI, the MCP server and the HTTP API are generic
 loops over the registry. Adding a feature means adding an operation; it then
@@ -40,8 +48,10 @@ Tests never use the default home. They create a temporary one (`testkit::TestHom
 
 1. `create_dir_all` for the home, `blobs/`, `tmp/`. On Unix a home that has to be
    created, and any missing parent, gets mode `0700`, which protects everything in
-   it. A home that exists keeps its mode, and what is created in it gets the
-   default mode, so a home can be shared on purpose.
+   it. A home that exists keeps its mode. The database file is created with mode
+   `0600` whatever the home allows; everything else in the home gets the default
+   mode. So a home that several users share needs the mode of `buhin.db` changed
+   on purpose. A database that exists keeps its mode.
 2. Open the connection. Set `busy_timeout = 10000` **first**.
 3. If the database already has tables and its `application_id` is not Buhin's,
    fail with `store` (`details.reason = "not_a_buhin_store"`) before changing
@@ -55,7 +65,8 @@ Tests never use the default home. They create a temporary one (`testkit::TestHom
 
 ### Transactions
 
-- Reads run in a deferred transaction (one consistent snapshot per operation).
+- Reads run in a deferred transaction (one consistent snapshot per operation), which is
+  rolled back: a read changes nothing.
 - Writes run in `BEGIN IMMEDIATE`. Never upgrade a read transaction to a write.
 - `SQLITE_BUSY` on `BEGIN IMMEDIATE` (and `SQLITE_PROTOCOL`, a lost race while
   starting to use the WAL) is retried with jittered backoff for up to 30 s, the
@@ -310,35 +321,39 @@ Notes:
 
 ## 4. Core primitives
 
-Everything a feature may build on. Paths are under `crates/buhin-core/src/`.
+Everything a feature may build on. Paths are under `crates/buhin-core/src/`; `dodai::` names a
+module of the engine, whose documentation has the details.
 
 | Primitive | File | Contract |
 |---|---|---|
-| `Error`, `ErrorCode`, `Result` | `error.rs` | Stable codes (section 6); `message`, `hint`, `details`, `retryable` |
-| Typed ids | `id.rs` | `PartId`, `OfferId`, `SupplierId`, `ProjectId`, `AttachmentId`, `MovementId`; UUIDv7; the ids of one transaction (`Tx::new_id`) rise in the order they were made; a malformed id is `invalid_input` |
-| `Timestamp` | `time.rs` | RFC 3339 UTC, millisecond precision; supplied by the transaction, never read from the clock inside an operation |
+| `Error`, `ErrorCode`, `Result` | `dodai::error`, `error.rs` | Stable codes (section 6); `message`, `hint`, `details`, `retryable`. `error.rs` adds the codes of Buhin and a function for each, such as `error::revision_conflict`, and lists all codes in `CODES`. `error::from_wire(json) → Option<Error>` reads the error object back: an unknown code or another shape gives `None`, and `retryable` follows from the code and `details.reason`, not from the JSON |
+| Typed ids | `id.rs` (`dodai::ids!`) | `PartId`, `OfferId`, `SupplierId`, `ProjectId`, `AttachmentId`, `MovementId`; UUIDv7; the ids of one transaction (`Tx::new_id`) rise in the order they were made; a malformed id is `invalid_input` |
+| `Timestamp` | `dodai::time` | RFC 3339 UTC, millisecond precision; supplied by the transaction, never read from the clock inside an operation |
 | `Money`, `Currency` | `money.rs` | `i64` micro-units; decimal string in JSON; a JSON number is accepted through its shortest decimal text; more than six fractional digits or overflow is `invalid_input`; checked arithmetic; half-up rounding helper for derived values; every amount, given or computed, stays within the amount limit: arithmetic whose result exceeds it is an error, except in BOM costing, which leaves the amount out with a warning (SPEC section 7); so any amount that was written can be read back |
 | `Quantity` | `units.rs` | Parse and format electronics notation to SI. The SI value is built from one decimal conversion of mantissa digits and exponent (never by multiplying floats), so equal quantities are equal numbers; the canonical text re-parses to the same number; total, never panics |
 | Catalog, `UnitKind` | `catalog.rs` | SPEC Appendix A and B as static data: categories with identity parameter, stock units, parameter keys with kind and aliases |
 | Normalization | `normalize.rs` | The only place keys are computed (table below) |
-| Validation | `validate.rs` | Field limits (table below) and URL rules, used by operation input and by package import alike |
+| Validation | `validate.rs` | Field limits (table below) and URL rules, used by operation input and by package import alike; the rule for the access token of `buhin serve`, used by it and by the client of a remote store. The rules for names, lines, long texts and idempotency keys are those of `dodai::validate` |
 | Model | `model.rs` | The shared shapes (below), `serde` + `JsonSchema`, used with the same field names by every operation and by the package manifest |
 | `Patch<T>`, `non_null` | `patch.rs` | `Patch<T>`: three-state field for updates (absent = keep, `null` = clear, value = set) with its JSON Schema. `non_null`: deserializer for an optional update field that cannot be cleared (absent = keep, value = set, `null` = error) |
-| `Home` | `home.rs` | Resolves `BUHIN_HOME` to an absolute directory; knows every path in the store. Mode `0700` rules for a new home live in section 2 |
-| `Database`, `Schema` | `database.rs` | Shared SQLite open protocol, migrations, busy retries, version check, `begin(behavior)` and `connection_mut()` (section 2) |
-| Store | `store/mod.rs` | Creates the store directories and delegates to `database.rs` (section 2) |
-| Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2). `retry_transient(access)`, public: repeats a file access that Windows denies for a moment |
+| `Home` | `dodai::home`, `home.rs` | Resolves `BUHIN_HOME` (`home::PLACE`) to an absolute directory. The functions of `home.rs` know every path in the store. Mode `0700` rules for a new home live in section 2 |
+| Paths of a caller | `dodai::files` | `open_source` and `write_dest` of `tx.env().files`: the rules for a path in section 5, "Paths". Their errors name the field and never the path. With a stand-in (section 5) they use that file instead of the path of the input and do not judge the path; `write_dest` replaces the stand-in and returns the file name for a directory. A home that does not exist protects nothing but its own place, which is no destination and neither is a directory above it, and it is not created. When it cannot be told where the home is, every path is `io`. That includes a home on a share or drive that cannot be reached |
+| `Database`, `Schema` | `dodai::database` | SQLite open protocol, migrations, busy retries, version check, `begin(behavior)` and `connection_mut()` (section 2). Shared with the registry server |
+| Store | `store/mod.rs` | The schema: application id and migrations |
+| Blob store | `store/blobs.rs` | `put`, `open`, `exists` (section 2). `retry_transient(access)` of `dodai::files` repeats a file access that Windows denies for a moment |
 | Package format & listing | `package/` | `.buhin` reader (`Package::open`, `Package::open_with`, `ReadLimits`), writer (`write_package`), `privacy_warnings`, and `package::listing(part, pointer) → Listing { summary, params, text, warning }` sharing parameter resolution, summary calculation and search text with `package_import` |
 | Ledger | `store/ledger.rs` | `post(tx, Movement) → Posted` — the **only** code that inserts into `stock_movements`; checks stock and maps a shortfall to `insufficient_stock`, and a balance that cannot be represented to `invalid_input` for `quantity`. `net_use(tx, project, part)` — what a project has used of a part minus what it returned. `project_allocations(tx, project)` — the parts of which a project holds stock. `check_offer(tx, offer, part)` — the offer exists and belongs to the part |
 | Project lookup | `store/projects.rs` | `resolve_project(tx, id or slug)` — every operation that accepts a project uses it |
 | Search index | `store/search.rs` | `reindex_part(tx, part_id)` — called after any change to a part's searchable content (name, description, manufacturer, MPN, package, category, tags, location, notes, parameter texts, offer suppliers, SKUs). `hits_sql(query) → Option<(sql, parameters)>`, public: the term queries of free text over a table named `parts_fts`, giving `(seq, score)`; `None` for a query without terms, which filters nothing. Terms are split at white space or NUL. It has one subquery per term, combined with `UNION ALL` (`MATCH` cannot be OR-ed with `LIKE`). A term of three or more characters is passed to `MATCH` as a quoted string with embedded quotes doubled; a shorter term is `body LIKE '%term%' ESCAPE '\'`. Terms that differ only in letter case are one term; in a term under three characters this holds for ASCII letters only, which is what `LIKE` folds. A part matches when any term matches; order is matched-term count (most first), then the sum of the FTS `rank` of its `MATCH` hits (a `LIKE` hit counts 0; lowest first), then `parts.seq`. Without a term the order is `name_key`, then `seq` |
 | Parameters | `params.rs` | `resolve` and `resolve_all`: a given key and value to the canonical key, text, number and unit (SPEC R3). `resolve_values`: the same for the import, with the unknown keys in place of the warnings about them. `resolve_filter(field, key, ParamFilter) → (key, ParamMatch)`: the same for a filter `{eq, min, max}`; it holds no SQL. A `ParamMatch::Text` is compared by `name_key`, a `Number` as a range with both ends included |
 | Part loading | `store/parts.rs` | `load_part`, `load_summary`, duplicate lookup by hard and soft keys — one implementation, used by every group |
-| Idempotency | `store/idempotency.rs` | Applied by the registry to every mutating operation; operations never implement it themselves |
-| `Op`, `Tx`, `Env`, `Registry` | `op.rs` | Section 5 |
-| `Buhin` | `buhin.rs` | The public facade: `open`, `registry`, `call`, `run`. `Send`, not `Sync`: one handle per thread |
-| Registry | `registry/` | Wire types of SERVER section 5, the stranger-text notice, and search/limit checks (always compiled). Behind the optional `registry` cargo feature (enabled by `buhin-cli`, off in `buhin-server`): `registries.json` configuration, secret token handling, and blocking HTTP transport (`ureq` 3 + `rustls` with `ring` and `platform-verifier`) |
-| `testkit` | `testkit.rs` (feature `testkit`) | `TestHome`, `assert_store_consistent` (every violation `store_check` reports; orphan blobs are not violations) |
+| Idempotency | `dodai::idempotency` | Applied by the engine to every mutating operation; operations never implement it themselves |
+| `Op`, `Registry` | `dodai::op` | Section 5. `ops::registry()` has the operations of Buhin |
+| `Buhin`, `Tx`, `Env` | `buhin.rs` | `open(home)` creates the store directories and gives a `Buhin`, which is `dodai::Engine<Env>`: `registry`, `call`, `run` (section 5). `Send`, not `Sync`: one handle per thread. `Env` has the blob store and the files of the caller |
+| HTTP client | `http.rs` (feature `registry`) | `agent(base_url, timeouts, keep_connections)`: TLS, no redirects, and plain HTTP without a proxy to a loopback host only. `check_base_url`: the address without slashes at the end, or the rule it breaks. `transport_reason` and `read_reason`: a transport error as an `UnavailableReason`. The client that calls them writes the messages |
+| Registry | `registry/` | Wire types of SERVER section 5, the stranger-text notice, and search/limit checks (always compiled). Behind the optional `registry` cargo feature (enabled by `buhin-cli`, off in `buhin-server`): `registries.json` configuration, secret token handling, and the blocking client on `http.rs` (`ureq` 3 + `rustls` with `ring` and `platform-verifier`) |
+| Remote store | `remote/` | What a client and `buhin serve` send each other (section 7): address, type, protocol and limit of a call, always compiled. Behind the feature `registry`: `Remote::new(url, token)`, `offers(operation)` and `call(operation, input, meta)`, which sends a request at most once |
+| `testkit` | `testkit.rs` (feature `testkit`), `dodai::testkit` | `TestHome`, `assert_store_consistent` (every violation `store_check` reports; orphan blobs are not violations). `dodai::testkit::process` starts and watches the binaries |
 
 Row writers that more than one group needs live in `store/` beside the loaders
 and exist once: inserting a part, updating its descriptive fields and writing
@@ -418,13 +433,16 @@ quantity limit, because one movement records it.
 
 ### Approved dependencies
 
+`buhin-core` and `buhin-cli`: `dodai`, pinned to a release. `rusqlite` has the version that Dodai uses, because its
+types are part of that API, and is updated together with it.
 `buhin-core`: `rusqlite` (`bundled`), `serde`, `serde_json` (`float_roundtrip`),
-`serde_path_to_error`, `schemars`, `thiserror`, `uuid` (`v7`), `sha2`, `time`, `zip`
+`schemars`, `uuid` (`v7`), `sha2`, `zip`
 (`default-features = false`, `deflate`), optional `ureq` (`default-features = false`,
 `rustls-no-provider`, `platform-verifier`) and `rustls` (`default-features = false`,
 `ring`, `std`, `tls12`) behind the `registry` feature, and `tempfile` as an optional
-dependency of the `testkit` feature; dev: `tempfile`, `proptest`.
-`buhin-cli`: `clap`, `serde`, `serde_json`.
+dependency of the `testkit` feature; dev: `tempfile`, `proptest`,
+`serde_path_to_error`.
+`buhin-cli`: `serde_json`, and `clap` for the arguments of `buhin serve`.
 `buhin-web`: `axum` (`default-features = false`), `tokio`, `maud`, `getrandom`,
 `serde_json`, `http-body-util` (`channel`); dev: `scraper`
 (`default-features = false`, `errors`), `cssparser`, `sha2`, `tower` (`util`),
@@ -438,10 +456,11 @@ Anything else is a primitive request.
 ## 5. Operations
 
 ```rust
-pub enum OpKind { Read, Write { idempotency: Idempotency } }   // Optional | Required
+// dodai::op, with Env of buhin-core for E
+pub enum OpKind { Read, Write { idempotency: Idempotency } }   // Optional | Required | Refused
 pub enum Paths { None, Reads, Writes }
 
-pub trait Op: 'static {
+pub trait Op<E>: 'static {
     const NAME: &'static str;         // snake_case, "<group>_<verb>", e.g. "part_create"
     const DESCRIPTION: &'static str;  // written for an agent: what it does, when to use it
     const KIND: OpKind;
@@ -453,40 +472,53 @@ pub trait Op: 'static {
 
     /// Slow, lock-free work: hash files, write blobs and read archives for a write, and the
     /// network I/O of a read or a write. Must be idempotent. Runs before the transaction.
-    fn prepare(_env: &Env, _input: &Self::Input) -> Result<Self::Prepared> {
+    fn prepare(_env: &E, _input: &Self::Input) -> Result<Self::Prepared> {
         Ok(Self::Prepared::default())
     }
 
     /// The operation, inside exactly one transaction (deferred for `Read`,
     /// `BEGIN IMMEDIATE` for `Write`). Runs at most once per call.
-    fn run(tx: &Tx<'_>, input: &Self::Input, prepared: Self::Prepared) -> Result<Self::Output>;
+    fn run(tx: &Tx<'_, E>, input: &Self::Input, prepared: Self::Prepared) -> Result<Self::Output>;
 }
 ```
 
 `Tx` gives an operation: the connection, `now()`, `actor()`, `new_id()`, and the
-`Env` (home paths, blob store). `Buhin` exposes:
+`Env` (blob store, the files of the caller with the stand-in of the call). `Buhin` has:
 
 ```rust
-impl Buhin {
-    pub fn open(home: &Home) -> Result<Buhin>;
-    pub fn registry() -> &'static Registry;   // name, description, kind, paths, network, input and output JSON Schema
+pub type Buhin = dodai::Engine<Env>;
+pub fn open(home: &Home) -> Result<Buhin>;
+
+impl<E> Engine<E> {
+    pub fn registry(&self) -> &'static Registry<E>;   // name, description, kind, paths, network, input and output JSON Schema
     pub fn call(&self, op: &str, input: serde_json::Value, meta: &CallMeta) -> Result<serde_json::Value>;
-    pub fn run<O: Op>(&self, input: O::Input, meta: &CallMeta) -> Result<Reply<O::Output>>;
+    pub fn run<O: Op<E>>(&self, input: O::Input, meta: &CallMeta) -> Result<Reply<O::Output>>;
+    // `call_in` and `run_in` take the `Env` of one call before these arguments.
 }
 pub struct CallMeta { pub actor: String, pub idempotency_key: Option<String> }
 pub struct Reply<T> { pub output: T, pub replayed: bool }
 ```
 
-What the registry does for every call, so operations do not:
+A *stand-in* is a file that an operation with a path uses instead of the path of its input.
+`call_with_stand_in` is the only way to give one. It is trusted: a transport sets it to a file of
+its own, never to a path that came with a request, and sets one for every operation with a path, also
+when no file came. It is no part of the request hash. The function calls an
+operation by its name; when the `PATHS` of the operation is `None`, that is `invalid_input` for the field
+`file`.
+
+What the engine does for every call, so operations do not:
 
 1. Look up the operation (`unknown_op`).
 2. An input that is not a JSON object is `invalid_input`. For writes: take
    `idempotency_key` out of the input object, or from `CallMeta`. Given in both
    places with different values → `invalid_input`. Missing where required →
    `idempotency_key_required`.
-3. Deserialize the input with `serde_path_to_error` (`invalid_input`, with
-   `details.field` = the path of the offending field; for a missing field the
-   registry appends the field's name to the path of its parent).
+3. Deserialize the input. What does not fit the schema is `invalid_input` with
+   `details.field` = the path of the offending field: `lines.0.quantity` for a field in
+   the first entry of a list, the path of the missing field for a missing one, `*` in the
+   place of a key that is not in the schema (`patch.*`), and `input` for the input itself.
+   The error never repeats what was sent, neither a value nor an unknown key. Rules that
+   an operation checks itself write an index as `lines[0].quantity`.
 4. For writes with a key: compute the request hash — SHA-256 of the deserialized
    input serialized back to JSON with object keys sorted recursively — and look
    up `(op, key)`. Same hash → return the stored response with
@@ -495,7 +527,7 @@ What the registry does for every call, so operations do not:
    step 4, before the error is returned: the same call may have committed meanwhile.
 6. Begin the transaction. For writes with a key, look up `(op, key)` again: a
    concurrent call with the same key may have committed in the meantime.
-7. `run`. For writes with a key, store the response. Commit. Any error rolls
+7. `run`. For writes with a key, store the response. Commit; a read is rolled back. Any error rolls
    back everything, including the idempotency row, so a retry runs again.
 
 Idempotency rows are kept forever in version 1.
@@ -556,21 +588,21 @@ Idempotency rows are kept forever in version 1.
   On Windows a path must be on a drive (`C:\…` or `\\?\C:\…`). A share (`\\host\share\…`,
   `\\?\UNC\…`), a device (`\\.\…`) and every other `\\?\…` form are `invalid_input` before
   any call to the file system, because Windows offers the sign-in of the user to the
-  machine that such a path names. When the store itself is on a share, a file directly in
-  its `tmp/` is accepted, because the web view keeps its temporary files there.
+  machine that such a path names.
   Any other source that is not a regular file (a directory, a pipe, a device) is `io`. The
   files of the store's own database (`buhin.db`, `buhin.db-wal`, `buhin.db-shm`) are
   `invalid_input` as a source and are not opened, because on Unix closing them would
   drop SQLite's locks. The directory of a destination must exist (`io` otherwise),
   also when the path ends in a separator, and must not be inside the store
   (`invalid_input`), whichever path leads there. The rule of the store wins: a missing
-  directory whose nearest existing parent is in the store is `invalid_input`. The one
-  exception is a new file `tmp/upload-…`, which the web view makes for a download and
-  removes when it was sent. On Windows a file name that contains
+  directory whose nearest existing parent is in the store is `invalid_input`. The web view
+  and a server give the files that they make in `tmp/` as stand-ins, to which none of this
+  applies. On Windows a file name that contains
   a colon or ends with a dot or a space is `invalid_input`. A destination that exists
   and is not a regular file (a directory, a device, or a link whose target exists and is
   not a regular file) is `io`, with `overwrite` too; a link to a regular file or whose
   target does not exist counts as an existing file and is replaced itself with `overwrite`.
+  An error about a path names the field and the reason, and never the path.
 - Accepted limits of these rules:
   - Without `overwrite` the name is first claimed with an empty file, because a link does
     not work on every file system. A reader can see the file empty for a moment, and a
@@ -614,12 +646,14 @@ Every interface returns the same error object:
 | `idempotency_conflict` | Key reused with a different input | 4 |
 | `insufficient_stock` | `details.shortages`: `part_id`, `requested`, `on_hand` and `shortage` of each short part; from `bom_allocate` also `name` and `stock_unit` | 4 |
 | `busy` | Store locked for too long; retryable | 5 |
-| `unavailable` | A registry cannot be reached, gives no usable answer or limits requests; `details.reason` is `network`, `response`, `timeout`, `rate` or `busy`; `details.retry_after_s` when known; retryable, except with the reason `response` | 5 |
-| `unauthorized` | A registry needs a token, or refuses this one; `details.reason` is `token`, `scope` or `owner` | 1 |
+| `unavailable` | A registry or the server of a remote store cannot be reached, gives no usable answer or limits requests; `details.reason` is `network`, `response`, `timeout`, `rate` or `busy`; `details.retry_after_s` when known; retryable, except with the reason `response` | 5 |
+| `unauthorized` | A registry or the server of a remote store needs a token, or refuses this one; `details.reason` is `token`, `scope` or `owner` | 1 |
 | `package_invalid` | Malformed or oversized `.buhin`; `details.pointer`; when the manifest is too large or has too many parts, also `details.limit` and `details.max` | 1 |
 | `io` | A path given by the caller, or a file of the store, could not be read or written | 1 |
 | `store` | The store cannot be used; `details.reason` is `not_a_buhin_store`, `too_new`, `upgraded` or `corrupt` | 1 |
 | `internal` | A bug; never expected | 1 |
+
+Dodai also has the code `idempotency_key_refused`, which no operation of Buhin returns.
 
 A raw SQLite constraint failure that reaches a caller is a bug: operations check
 first and map to the codes above.
@@ -641,7 +675,7 @@ buhin guide               how an agent should use Buhin
 
 - Global: `--home <dir>` (or `BUHIN_HOME`), `--actor <name>` (or `BUHIN_ACTOR`),
   before or after the command; the later one wins. An empty actor counts as not
-  given.
+  given. Without `--home`, `BUHIN_URL` selects the store of a server ("Remote store" below).
 - `key=value` is split at the first `=` and merged over `--json`. The value is
   taken verbatim when the operation's input schema accepts a string for that key
   (so `mpn=7805` stays a string, and `mpn=null` is the text `null`); otherwise it
@@ -657,9 +691,9 @@ buhin guide               how an agent should use Buhin
   replaces an existing file only with `--force`. Both are checked before the call, so
   a write does not commit with nowhere to put its result. When the output of a write
   still cannot be written, the error says that the operation took effect.
-- `--out` goes through `buhin_core::write_out`, the writer that operations use for a
-  destination, and has the same guarantees (section 5, "Paths"): no path inside the
-  store, `tmp/upload-…` included, nothing new left after an error, and an old file
+- `--out` goes through the writer that operations use for a destination
+  (`dodai::files`), and has the same guarantees (section 5, "Paths"): no path inside the
+  store, nothing new left after an error, and an old file
   unchanged until the complete output replaces it. A relative path belongs to the
   working directory. The command line makes the path absolute first, so on Windows
   `--out //?/C:/…` arrives as `\\?\C:\…` and is accepted, unlike as a path of an
@@ -684,8 +718,13 @@ buhin guide               how an agent should use Buhin
   0 unless stdin or stdout fails.
 - There is no per-operation flag parsing: the registry is the only source of
   operations.
+- All of this is `dodai::cli`. `buhin-cli` describes the product to it: names, variables,
+  the guide, `buhin serve` and the client of a remote store.
+- No error repeats what was typed, be it an operation, an argument, a field or a path. A
+  repeated unknown field has `details.field` = `arguments`. A byte order mark at the start of
+  `--json-file`, `--json -` and a line of `batch` is skipped.
 
-### MCP (`buhin-cli`, module `mcp`)
+### MCP (`buhin mcp`, `dodai::cli`)
 
 A tools-only stdio server written directly on JSON-RPC; no SDK and no async
 runtime. It is *dual-era*, as the specification calls it
@@ -700,12 +739,13 @@ either form:
   `_meta["io.modelcontextprotocol/serverInfo"]`. The `server/discover` result
   has `supportedVersions: ["2026-07-28"]`, `capabilities: { "tools": {} }` and
   `instructions`; it and the `tools/list` result also have `ttlMs` and
-  `cacheScope: "public"`. Any other version is `-32022` with `data.supported:
-  ["2026-07-28"]` and `data.requested`. `subscriptions/listen` is answered with
+  `cacheScope`. That is `"public"`, but `"private"` for the tools of a remote
+  store, because they depend on `BUHIN_URL`. Any other version is `-32022` with
+  `data.supported: ["2026-07-28"]` and `data.requested`. `subscriptions/listen` is answered with
   the notification `notifications/subscriptions/acknowledged` (`notifications:
   {}`, `_meta["io.modelcontextprotocol/subscriptionId"]` = the request's id)
-  and no result: the list of tools never changes. There is no `ping` and no
-  `initialize` in this form.
+  and no result: the list of tools does not change while the process runs.
+  There is no `ping` and no `initialize` in this form.
 - **Legacy** (`2025-11-25`, `2025-06-18`): `initialize` answers with the
   requested revision when it is one of these two, else with `2025-11-25` (never
   an error); then `notifications/initialized`, `ping`, `tools/list`,
@@ -735,11 +775,9 @@ Rules for both:
   schema. Annotations on every tool: `readOnlyHint` is `KIND == Read && PATHS !=
   Writes`; `destructiveHint` is false only for read-only tools and for
   operations named `*_create` or `*_add`, which only add (everything else can
-  replace or remove something); `idempotentHint` is true for every tool, with one
-  documented exception: a `package_import` without an idempotency key, repeated, can still
-  create or replace a part whose conflict the first call removed; repeated calls converge
-  (a call after that changes nothing), and with an idempotency key a repeated call returns
-  the first answer; `openWorldHint` is
+  replace or remove something); `idempotentHint` is true for reads and for writes
+  that require an idempotency key, because a write with an optional key that is repeated without
+  one can have a second effect; `openWorldHint` is
   `NETWORK`: a tool that takes a path does not reach another machine either, because a
   share or a device is refused (section 5, "Paths"). The list is one page; any `cursor` is `-32602`.
 - `tools/call`: an unknown tool, a missing `name` or `arguments` that is not an object is
@@ -862,7 +900,8 @@ Rules:
    has the exception for htmx), an API request without the bearer token is 401. A wrong
    token at the login is answered after one second.
    Non-loopback serving is plain HTTP and belongs behind a TLS proxy.
-7. Uploads are streamed to `tmp/upload-<server id>` with a hard size cap, passed
+7. Uploads are streamed to `tmp/upload-<server id>`, readable on Unix for the user of
+   the server only, with a hard size cap, passed
    to the path operation in-process, and removed when the call returns.
    - The client's filename goes through `safe_filename`.
    - Upload calls carry no idempotency key: `attachment_add` and `package_import` are
@@ -891,9 +930,137 @@ Rules:
 9. Stored text is always escaped by the templates; no raw-HTML insertion of
    stored data.
 
-The server sets no time limit for request headers, for the body of an API call and for a
+The server sets no time limit for request headers, for the body of a call of `/api/v1/ops` and for a
 download that nobody reads, so a server that others can reach belongs behind a proxy that
 does.
+
+### Remote store (v0.4, `buhin_core::remote`)
+
+Every operation works (SPEC R45–R49), except those with `NETWORK` (R50).
+
+The storage is not abstracted: there is one store implementation, SQLite, and it runs on the
+server. What moves over the network is the *operation*, which already has one name, schema and
+error form in every interface. `buhin serve` is the server; there is no second one.
+
+**Selection.** The CLI decides once per process: `--home`, else `BUHIN_URL`, else
+`BUHIN_HOME`, else the default. An empty variable counts as not given. There is no flag for the
+address or the token. `buhin serve` ignores `BUHIN_URL`: it always serves a local store. `ops`,
+`schema` and `guide` answer from the registry of the binary and contact nobody. The `tools/list`
+of `buhin mcp` leaves out what the remote store does not offer.
+
+**One route.** Every call of a remote store is `POST /api/v1/call`, whether it has a file or not.
+The API for other programs, `/api/v1/ops`, stays as it is: its limit, its headers and the
+operations it serves. A server from before v0.4 does not have the route and answers 404, so an old
+server is noticed before anything happens, and nothing has to be asked first.
+
+**One seam.** `Product::remote` of Dodai takes the client, and single calls, `batch` and `mcp` all
+call through its `Session`, which has a local or a remote store. Nothing above it knows which one it is. Input is still read with the
+schemas of the client; the server alone validates it.
+
+**Client.** It is blocking, sits next to the registry client and shares with it, through one
+function each, the HTTP agent, the rules for a base URL and the mapping of transport errors.
+- `https`, or `http` to a loopback host, which gets no proxy. No redirects. Connect within 10 seconds; a JSON call
+  ends within 120 seconds. An answer of more than 64 MiB of JSON is
+  refused, so that a broken server cannot fill the memory (SPEC R45).
+- A call of an operation with a path has no total limit, because a slow line may need long for
+  256 MiB. It fails after 30 seconds in which no byte moves. That limit does not run while the
+  server works: from the last byte of the request to the end of the head of the answer, 10 minutes
+  are allowed. The HTTP library has no setting for the difference, so `http::agent` puts a thin
+  layer on its connection, through the part of its interface that it may change in any release.
+- Two agents per process that keep their connections, so that `batch` and `mcp` reuse them: one for
+  calls with a path, one for the others. The one
+  of the registry client keeps none. A request is never sent again by the client, on a
+  connection that the server closed either.
+- Every call has `Expect: 100-continue`. A server that refuses the token, or that does not have the
+  route, answers without reading the body and closes the connection; if the body were on its way,
+  that answer could be lost.
+- A call whose line is over 8 MiB is `invalid_input` for the field `input` and is not sent.
+- The token follows the rule of `buhin serve` (at least 32 printable ASCII characters), not that
+  of a registry token. Without `BUHIN_TOKEN` no header is sent, which a loopback server accepts.
+- The actor and the idempotency key go in the call, not in headers, which cannot carry every
+  valid one. An invalid actor is `invalid_input`, and an empty one stays empty, as with a local
+  store.
+
+**Errors**, in this order:
+
+| Answer | Error |
+|---|---|
+| 401 | `unauthorized`, reason `token` |
+| 502 or 504, whatever the body: a proxy answers so, never `buhin serve` | `unavailable`, reason `network` |
+| An error object that contains the token | `unavailable`, reason `response` |
+| 404 `not_found` of kind `address` | `unavailable`, reason `response`; the hint says to check the address or update the server |
+| An error object with a code of section 6 | That error, unchanged |
+| 503 without one | `unavailable`, reason `network` |
+| 413 without one | `unavailable`, reason `response`; the hint says to raise the limit of the proxy to 300 MiB |
+| Not reachable, or too late | `unavailable`, reason `network` or `timeout` |
+| Anything else, redirects and success that is not JSON included | `unavailable`, reason `response` |
+
+The token is looked for in every decoded string and key of an error object, because it may contain
+`"` or `\`; the output of an operation is stored data and is not searched.
+
+When the request of a write may have arrived and no answer did, the hint says that the call may
+have taken effect, and to repeat it with the same idempotency key or else to read the state first.
+An answer that cannot be used counts as none when its status is 2xx or 5xx. Without an answer, the
+request may have arrived once the HTTP library has taken from its body, which it does after the
+connection, the TLS handshake and the head. Before that, no answer warns: a proxy that answers the
+head alone did not pass the call on.
+
+**A call.** The body of a request and of a success is one line of compact JSON, a line feed, then
+the bytes of a file, if any, to the end. `Content-Length` is required both ways, so a cut transfer
+is noticed. The type is `application/vnd.buhin.call`, which a page of another site cannot send
+without asking first. Rules 1, 2 and 6 hold; when the server has a token, it is the bearer token,
+never the cookie. An error is an ordinary JSON error with the status of the API above, except that
+`package_invalid` is 422, because the caller sent the package.
+
+- The line of a request is `{"protocol": 1, "op", "input", "actor"?, "idempotency_key"?, "file"?}`.
+  `file` is true when a file follows, which can be empty. The line has at most
+  8 MiB, the longest line of the MCP server. Another `protocol` is
+  `invalid_input` for the field `protocol`, with a hint to update the older side, and so is an
+  unknown field of the line for that field. A line that is no JSON object or has no line feed is
+  `invalid_input` for the field `line`, and a request without `Content-Length` for the field
+  `content-length`, both with 400. The line of an answer is the output of the operation.
+- Operations with `NETWORK` are `unknown_op`. One with a path is served only as follows; a file
+  with any other operation, and bytes that the line does not announce, are `invalid_input` for the
+  field `file`.
+- A client that sends nothing for 60 seconds is cut off with 408. A call that is refused after its
+  line is still read to its end, because the client may see the answer only then.
+
+- *Reads* (`attachment_add`, `package_inspect`, `package_import`). The client opens the path
+  under the rules for a source, against the local home, and sends the content. The path stays on its
+  machine. In its place `path` is `<SHA-256 of the path>/<file name>`: the operation takes the
+  default name from it, and it makes the request hash, so the same key with the same path is the
+  same call, and with another path `idempotency_conflict`, as with a local store (R33). The server
+  stores the bytes in `tmp/upload-<random>`, which on Unix only its user can read, and gives that
+  file to the call as the *stand-in* (section 5).
+  If the file cannot be opened, the call is a write and it has a key, the client sends the line
+  alone, and the server answers a call that it remembers. The stand-in is then a path where nothing
+  exists, never none. When the server answers `io`, the error is that of the local file. Without a
+  key, and for `package_inspect`, which nothing records, nothing is sent.
+  A file that becomes shorter or longer while it is sent is `io`: the client holds the last bytes
+  back, and the server does not run a call that is cut.
+- *Writes* (`attachment_export`, `package_export`). `dest` is sent empty. The operation writes to a
+  stand-in, and the answer is the output and the file. `path` in the output is the name that the
+  file gets in a directory, which only the operation knows; the client accepts only one that
+  `safe_filename` leaves as it is, and only a file with the `size` of the output and at most 3 GiB.
+  It writes the file with `write_dest` against the local home and puts the local path in the output.
+  The destination is judged then, after the operation, as in a local call. These operations are
+  reads, so nothing records them: a repeated export makes the file again. An export that failed left
+  no file, and one that succeeded is `conflict` when it is repeated without `overwrite`.
+
+A file that is sent has at most 256 MiB, packages too, as in the web view: `invalid_input` from the
+client, 413 from the server. The server removes its file when the call ends, when the answer was sent
+and when the connection breaks. There is no limit on simultaneous uploads, as in the web view:
+everybody who can send one has the token.
+
+The client is part of the cargo feature `registry`, which has the HTTP library.
+
+**Tests.** The suites of the CLI for single calls, `batch` and `mcp` also run against a real
+`buhin serve`. In addition: no local store appears; no server, a wrong token, a redirect, an
+answer that is cut, endless or not JSON; an answer lost after the commit, then the same key;
+two clients that take the last piece of stock; each file operation with a path that exists only
+on the client; a call without a local home, `--out` included; an export into a directory; an
+actor beyond ASCII, an invalid and an empty one; a server without the route and one with another
+`protocol`; an import that works longer than 30 seconds.
 
 ## 8. Testing strategy
 
@@ -935,4 +1102,5 @@ schema version against a migrated store. Every such test ends with
 | Read operations may write files in `run` | Simpler than a third phase; a WAL reader blocks nobody |
 | Server-rendered web view | One binary, no JS build step, types shared with the core |
 | No FX conversion | Rates are outside the store; totals per currency are exact |
+| A remote store moves operations, not SQL or files | Invariants, search and retries stay in one implementation. A database server would need a second store and still leave the attachments; SQLite in WAL mode does not work on a network share |
 | Archive instead of delete | The ledger must stay attributable |

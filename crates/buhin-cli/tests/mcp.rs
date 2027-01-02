@@ -6,13 +6,14 @@ mod common;
 use std::path::Path;
 use std::process::Command;
 
-use buhin_core::Buhin;
-use buhin_core::home::Home;
-use buhin_core::op::{OpKind, Paths};
+use buhin_core::Env;
+use buhin_core::home::{Home, PLACE};
+use buhin_core::op::{Idempotency, OpKind, Operation, Paths};
 use buhin_core::testkit::TestHome;
+use dodai::testkit::process::Conversation;
 use serde_json::{Value, json};
 
-use common::{Conversation, add_part, assert_clean, buhin, on_hand, part_count};
+use common::{add_part, assert_clean, buhin, exchange_files, is_remote, on_hand, part_count};
 
 const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
@@ -135,9 +136,9 @@ fn assert_modern(result: &Value) {
 }
 
 #[track_caller]
-fn assert_cacheable(result: &Value) {
+fn assert_cacheable(result: &Value, scope: &str) {
     assert!(result["ttlMs"].as_i64().unwrap() > 0);
-    assert_eq!(result["cacheScope"], "public");
+    assert_eq!(result["cacheScope"], scope);
 }
 
 /// The rules of SPEC R37 that have to be in the instructions.
@@ -158,7 +159,7 @@ fn discovery_describes_the_server_and_touches_no_file() {
 
     let result = mcp.ask_modern("server/discover", json!({}))["result"].take();
     assert_modern(&result);
-    assert_cacheable(&result);
+    assert_cacheable(&result, "public");
     assert_instructions(&result);
     assert_eq!(result["supportedVersions"], json!(["2026-07-28"]));
     assert_eq!(result["capabilities"], json!({"tools": {}}));
@@ -173,8 +174,12 @@ fn discovery_describes_the_server_and_touches_no_file() {
 
 #[test]
 fn the_legacy_form_touches_no_file_before_a_call() {
+    if is_remote() {
+        // The server has made the store before the client starts.
+        return;
+    }
     let test = TestHome::new();
-    let store = Home::resolve(Some(test.home().root().join("none"))).unwrap();
+    let store = Home::resolve(Some(test.home().root().join("none")), PLACE).unwrap();
     let mut mcp = Mcp::legacy(store.root(), "tester");
     let list = mcp.ask("tools/list", json!({}));
     assert!(list["result"]["tools"].is_array(), "{list}");
@@ -224,22 +229,28 @@ fn every_input_schema_is_small_and_has_plain_names() {
 }
 
 #[test]
-fn the_list_has_every_operation_as_a_tool() {
+fn the_list_has_every_operation_of_the_store_as_a_tool() {
     let test = TestHome::new();
     let home = test.home().root();
     let mut mcp = Mcp::start(home);
     // The very first message, without discovery.
     let result = mcp.ask_modern("tools/list", json!({}))["result"].take();
     assert_modern(&result);
-    assert_cacheable(&result);
+    // The list of a remote store is a shorter one.
+    assert_cacheable(&result, if is_remote() { "private" } else { "public" });
     assert!(result.get("nextCursor").is_none());
     assert_eq!(mcp.ask_modern("tools/list", json!({}))["result"], result);
 
     let tools = result["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    let expected: Vec<_> = Buhin::registry().iter().map(|op| op.name).collect();
+    let is_offered = |op: &&Operation<Env>| !is_remote() || !op.network;
+    let offered: Vec<_> = buhin_core::ops::registry()
+        .iter()
+        .filter(is_offered)
+        .collect();
+    let expected: Vec<_> = offered.iter().map(|op| op.name).collect();
     assert_eq!(names, expected);
-    for (tool, operation) in tools.iter().zip(Buhin::registry().iter()) {
+    for (tool, operation) in tools.iter().zip(offered) {
         let name = operation.name;
         assert_eq!(tool["description"], operation.description);
         assert!(operation.description.chars().count() < 2000, "{name}");
@@ -251,7 +262,11 @@ fn the_list_has_every_operation_as_a_tool() {
         let annotations = json!({
             "readOnlyHint": reads,
             "destructiveHint": !reads && !adds,
-            "idempotentHint": true,
+            // Without a key a repeated write has a second effect.
+            "idempotentHint": matches!(
+                operation.kind,
+                OpKind::Read | OpKind::Write { idempotency: Idempotency::Required }
+            ),
             "openWorldHint": operation.network,
         });
         assert_eq!(tool["annotations"], annotations, "{name}");
@@ -413,27 +428,6 @@ fn tool_errors_are_results_and_malformed_calls_are_protocol_errors() {
 }
 
 #[test]
-fn notifications_are_never_answered() {
-    let test = TestHome::new();
-    let mut mcp = Mcp::start(test.home().root());
-    for _ in 0..2 {
-        for notification in [
-            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-            json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
-                   "params": {"requestId": 1}}),
-            json!({"jsonrpc": "2.0", "method": "notifications/unknown", "params": []}),
-            json!({"jsonrpc": "2.0", "method": "tools/list"}),
-            json!({"method": "notifications/initialized"}),
-        ] {
-            mcp.0.send(&notification);
-        }
-        mcp.assert_silent();
-        mcp.initialize("2025-11-25", "tester");
-    }
-    mcp.close();
-}
-
-#[test]
 fn a_line_that_is_no_request_is_answered_without_an_id() {
     let test = TestHome::new();
     let mut mcp = Mcp::start(test.home().root());
@@ -479,23 +473,6 @@ fn a_line_that_is_no_request_is_answered_without_an_id() {
     for params in [json!([]), json!("text"), json!(null)] {
         assert_fails(&mcp.ask("ping", params), -32602);
     }
-    mcp.close();
-}
-
-#[test]
-fn an_oversized_line_is_skipped() {
-    let test = TestHome::new();
-    let mut mcp = Mcp::start(test.home().root());
-    let ping = r#"{"jsonrpc": "2.0", "id": 1, "method": "ping"}"#;
-    let padded = |length: usize| ping.to_owned() + &" ".repeat(length - ping.len());
-    let limit = 8 * 1024 * 1024;
-    mcp.0.send_line(&padded(limit));
-    assert_eq!(mcp.receive()["result"], json!({}));
-    mcp.0.send_line(&padded(limit + 1));
-    let answer = mcp.receive();
-    assert_fails(&answer, -32600);
-    assert!(answer.get("id").is_none());
-    mcp.assert_silent();
     mcp.close();
 }
 
@@ -570,35 +547,6 @@ fn two_servers_share_one_store() {
 }
 
 #[test]
-fn a_subscription_is_acknowledged_and_stays_silent() {
-    let test = TestHome::new();
-    let mut mcp = Mcp::start(test.home().root());
-    for id in [json!("listen-1"), json!(4)] {
-        let params = modern(json!({"notifications": {"toolsListChanged": true}}));
-        mcp.0.send(&json!({
-            "jsonrpc": "2.0", "id": id, "method": "subscriptions/listen", "params": params,
-        }));
-        let expected = json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/subscriptions/acknowledged",
-            "params": {
-                "_meta": {"io.modelcontextprotocol/subscriptionId": id},
-                "notifications": {},
-            },
-        });
-        assert_eq!(mcp.receive(), expected);
-        mcp.assert_silent();
-    }
-    for params in [json!({}), json!({"notifications": []})] {
-        assert_fails(&mcp.ask_modern("subscriptions/listen", params), -32602);
-    }
-    mcp.initialize("2025-11-25", "tester");
-    let answer = mcp.ask("subscriptions/listen", json!({"notifications": {}}));
-    assert_fails(&answer, -32601);
-    mcp.close();
-}
-
-#[test]
 fn the_ledger_records_the_client_as_the_actor() {
     let test = TestHome::new();
     let home = test.home().root();
@@ -648,5 +596,17 @@ fn the_ledger_records_the_client_as_the_actor() {
     mcp.close();
 
     assert_eq!(on_hand(home, &part), 10);
+    assert_clean(test.home());
+}
+
+#[test]
+fn files_go_in_and_out() {
+    let test = TestHome::new();
+    let mut mcp = Mcp::start(test.home().root());
+    exchange_files(|op, input| {
+        let params = json!({"name": op, "arguments": input});
+        content(&mcp.ask_modern("tools/call", params), false)
+    });
+    mcp.close();
     assert_clean(test.home());
 }

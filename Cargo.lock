@@ -146,19 +146,20 @@ dependencies = [
 
 [[package]]
 name = "buhin-cli"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "buhin-core",
  "buhin-web",
  "clap",
- "serde",
+ "dodai",
  "serde_json",
 ]
 
 [[package]]
 name = "buhin-core"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
+ "dodai",
  "proptest",
  "rusqlite",
  "rustls",
@@ -168,8 +169,6 @@ dependencies = [
  "serde_path_to_error",
  "sha2",
  "tempfile",
- "thiserror",
- "time",
  "ureq",
  "uuid",
  "zip",
@@ -177,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "buhin-server"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "axum",
  "buhin-core",
@@ -195,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "buhin-web"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "axum",
  "buhin-core",
@@ -416,6 +415,24 @@ dependencies = [
  "block-buffer",
  "const-oid",
  "crypto-common",
+]
+
+[[package]]
+name = "dodai"
+version = "0.2.0"
+source = "git+https://github.com/Ki-re/dodai?tag=v0.2.0#88dca204a3d52ea4adfec58bb01aab909f3338ac"
+dependencies = [
+ "clap",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "time",
+ "uuid",
 ]
 
 [[package]]
@@ -1714,22 +1731,23 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.24"
+version = "2.0.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
+checksum = "57fbff919f794f6ba95147b59dae8081ef492bc1074df2c8b37ce353e448a76c"
 dependencies = [
  "thiserror-impl",
 ]
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.24"
+version = "2.0.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
+checksum = "297f3dfdf5dc109245ee931890ac18b1c6f7402c64f9d30f011c9130f85afe1e"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -1764,9 +1782,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.55.0"
+version = "1.55.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
+checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
 dependencies = [
  "bytes",
  "libc",
@@ -1891,9 +1909,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "ureq"
-version = "3.6.0"
+version = "3.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
+checksum = "b019e091c7f0b7d69ff216293c10bfaffc2073516b55ee4bb38e897fbed17559"
 dependencies = [
  "base64",
  "log",
@@ -1907,9 +1925,9 @@ dependencies = [
 
 [[package]]
 name = "ureq-proto"
-version = "0.7.2"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
+checksum = "c52bf72dd94070b2931265ffa590a5a6db92a6878e1795ce0c5591196edb0704"
 dependencies = [
  "base64",
  "http",

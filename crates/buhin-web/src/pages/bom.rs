@@ -383,7 +383,7 @@ pub(super) fn export(request: &PageRequest) -> Page {
             Ok(download(file.content, &file.filename, &file.media_type)?)
         }
         // The BOM cannot be shown for the same reason.
-        Err(error) if error.code() == ErrorCode::InvalidInput => {
+        Err(error) if error.code() == ErrorCode::INVALID_INPUT => {
             project::export_page(request, None)
         }
         Err(error) => Err(error.into()),

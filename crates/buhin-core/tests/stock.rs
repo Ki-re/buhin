@@ -296,7 +296,7 @@ fn stock_set_rejects_what_it_cannot_record() {
             ("quantity", json!({"quantity": 1.5})),
             ("note", json!({"note": "a".repeat(10_001)})),
             ("part_id", json!({"part_id": "1"})),
-            ("reason", json!({"reason": "adjust"})),
+            ("*", json!({"reason": "adjust"})),
         ] {
             rejects(&buhin, "stock_set", with(&valid, more), field);
         }

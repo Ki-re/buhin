@@ -4,14 +4,16 @@
 
 use std::collections::HashSet;
 
+use dodai::validate::{invalid, max_chars};
 use serde_json::{Map, Value};
+
+pub use dodai::validate::{idempotency_key, line, long_text, name};
 
 use crate::error::{Error, Result};
 use crate::money::Money;
 use crate::normalize::{split_authority, strip_http, term_key};
 
 const MAX_LINE: usize = 200;
-const MAX_LONG_TEXT: usize = 10_000;
 const MAX_TAGS: usize = 50;
 const MAX_TAG: usize = 50;
 const MAX_PARAM_KEY: usize = 64;
@@ -20,7 +22,8 @@ pub(crate) const MAX_EXTRA_BYTES: usize = 64 * 1024;
 const MAX_EXTRA_LEVELS: usize = 32;
 const MAX_URL: usize = 2_000;
 const MAX_QUANTITY: i64 = 1_000_000_000;
-const MAX_IDEMPOTENCY_KEY: usize = 128;
+/// A token of hexadecimal digits has 128 bits from this length on.
+const MIN_ACCESS_TOKEN: usize = 32;
 const MAX_QUERY: usize = 500;
 const MAX_QUERY_TERMS: usize = 20;
 
@@ -32,30 +35,6 @@ pub const MAX_LIMIT: u32 = 500;
 
 /// The most BOM lines set or removed in one call.
 pub const MAX_BOM_LINES: usize = 500;
-
-/// A name: 1 to 200 characters on one line, not blank.
-pub fn name(field: &str, text: &str) -> Result<()> {
-    if text.trim().is_empty() {
-        return Err(invalid(field, "must not be empty").with_hint("Send the name it is known by."));
-    }
-    line(field, text)
-}
-
-/// A short text: at most 200 characters on one line.
-pub fn line(field: &str, text: &str) -> Result<()> {
-    if text.chars().any(char::is_control) {
-        return Err(
-            invalid(field, "must be a single line without control characters")
-                .with_hint("Send it on one line, without control characters such as tabs."),
-        );
-    }
-    max_chars(field, text, MAX_LINE).map_err(|error| error.with_hint("Send a shorter text."))
-}
-
-/// A description or note: at most 10 000 characters.
-pub fn long_text(field: &str, text: &str) -> Result<()> {
-    max_chars(field, text, MAX_LONG_TEXT)
-}
 
 /// A measure: finite and zero or more.
 pub fn measure(field: &str, value: f64) -> Result<()> {
@@ -172,6 +151,21 @@ pub fn url(field: &str, url: &str) -> Result<()> {
     Ok(())
 }
 
+/// The access token of `buhin serve`: at least 32 printable ASCII characters. The error does not
+/// repeat it.
+pub fn access_token(field: &str, token: &str) -> Result<()> {
+    if token.len() >= MIN_ACCESS_TOKEN && token.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Ok(());
+    }
+    Err(Error::invalid_input(
+        field,
+        format!(
+            "the token must be at least {MIN_ACCESS_TOKEN} printable ASCII characters without spaces"
+        ),
+    )
+    .with_hint("Generate a random one, for example with `openssl rand -hex 32`."))
+}
+
 /// At most 100 offers per part.
 pub fn offer_count(field: &str, count: usize) -> Result<()> {
     max_entries(field, count, 100)
@@ -209,19 +203,6 @@ pub fn amount(field: &str, amount: Money) -> Result<()> {
         return Ok(());
     }
     Err(invalid(field, "must be at most 1000000000"))
-}
-
-/// An idempotency key: 1 to 128 printable ASCII characters.
-pub fn idempotency_key(field: &str, key: &str) -> Result<()> {
-    let valid = (1..=MAX_IDEMPOTENCY_KEY).contains(&key.len())
-        && key.bytes().all(|b| matches!(b, b' '..=b'~'));
-    if valid {
-        return Ok(());
-    }
-    Err(invalid(
-        field,
-        "must be 1 to 128 printable ASCII characters",
-    ))
 }
 
 /// The distinct terms of a search query by `term_key`, as they are first written.
@@ -287,10 +268,6 @@ fn is_deeper_than(value: &Value, levels: usize) -> bool {
     }
 }
 
-fn invalid(field: &str, rule: &str) -> Error {
-    Error::invalid_input(field, format!("`{field}` {rule}"))
-}
-
 /// The name of a list entry, in the notation of the list's own name.
 fn entry(field: &str, index: usize) -> String {
     if field.starts_with('/') {
@@ -300,18 +277,11 @@ fn entry(field: &str, index: usize) -> String {
     }
 }
 
-fn max_chars(field: &str, text: &str, max: usize) -> Result<()> {
-    if text.chars().count() <= max {
-        return Ok(());
-    }
-    Err(invalid(field, &format!("must be at most {max} characters")))
-}
-
 fn max_entries(field: &str, count: usize, max: usize) -> Result<()> {
     if count <= max {
         return Ok(());
     }
-    Err(invalid(field, &format!("must have at most {max} entries")))
+    Err(invalid(field, format!("must have at most {max} entries")))
 }
 
 #[cfg(test)]
@@ -328,26 +298,9 @@ mod tests {
             Ok(()) => assert!(valid, "accepted an invalid value"),
             Err(error) => {
                 assert!(!valid, "{error}");
-                assert_eq!(error.code(), ErrorCode::InvalidInput);
+                assert_eq!(error.code(), ErrorCode::INVALID_INPUT);
                 assert_eq!(error.details()["field"], "f");
             }
-        }
-    }
-
-    #[test]
-    fn names_and_lines() {
-        // Characters are counted, not bytes.
-        for (text, is_line, is_name) in [
-            ("部".repeat(200), true, true),
-            ("部".repeat(201), false, false),
-            (String::new(), true, false),
-            ("  ".to_owned(), true, false),
-            ("a\nb".to_owned(), false, false),
-            ("a\tb".to_owned(), false, false),
-            ("a\u{85}b".to_owned(), false, false),
-        ] {
-            check(line("f", &text), is_line);
-            check(name("f", &text), is_name);
         }
     }
 
@@ -387,9 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn long_texts() {
-        check(long_text("f", &"é\n".repeat(5_000)), true);
-        check(long_text("f", &"a".repeat(10_001)), false);
+    fn param_texts() {
         check(param_text("f", &"é".repeat(200)), true);
         check(param_text("f", &"a".repeat(201)), false);
     }
@@ -434,7 +385,7 @@ mod tests {
         let list = ["a".to_owned(), "a".repeat(51)];
         for (field, entry) in [("tags", "tags[1]"), ("/parts/0/tags", "/parts/0/tags/1")] {
             let error = tags(field, &list).unwrap_err();
-            assert_eq!(error.code(), ErrorCode::InvalidInput);
+            assert_eq!(error.code(), ErrorCode::INVALID_INPUT);
             assert_eq!(error.details()["field"], entry);
         }
     }
@@ -596,16 +547,6 @@ mod tests {
         check(amount("f", Money::MAX_INPUT), true);
         let over = Money::from_micros(Money::MAX_INPUT.micros() + 1).unwrap();
         check(amount("f", over), false);
-    }
-
-    #[test]
-    fn idempotency_keys() {
-        for key in ["k", "import 42/~", &"a".repeat(128)] {
-            check(idempotency_key("f", key), true);
-        }
-        for key in ["", "a\n", "é", "\u{7f}", &"a".repeat(129)] {
-            check(idempotency_key("f", key), false);
-        }
     }
 
     #[test]

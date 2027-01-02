@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::{io, thread};
 
-use super::files;
 use super::package::{
     ConflictingPart, ImportAction, ImportReason, LocalPart, OnConflict, PackageImportInput,
     PackageImportOutput, SkippedPart, StockMode,
@@ -15,7 +14,6 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::id::{AttachmentId, OfferId, PartId};
 use crate::model::{Attachment, MovementReason, Offer, ParamValue, Part};
 use crate::normalize::{name_key, offer_key};
-use crate::op::{Env, Tx};
 use crate::package::listing::{read_params, to_part};
 use crate::package::{ManifestPart, ManifestStock, Package};
 use crate::store::attachments::{self, NewAttachment};
@@ -27,6 +25,7 @@ use crate::store::parts::{
 };
 use crate::store::search::reindex_part;
 use crate::validate;
+use crate::{Env, Tx};
 
 /// Options shared by `package_inspect`, `package_import`, and `registry_pull`.
 #[derive(Debug, Clone, Copy)]
@@ -112,7 +111,7 @@ impl Opened {
 /// Opens a package file at `path` and checks everything in it. Stores nothing.
 pub(super) fn open(env: &Env, path: &str) -> Result<Opened> {
     // The limits of the format are on what the file contains.
-    let file = files::open_source(env.home(), "path", path, |_, _| Ok(()))?;
+    let file = env.files.open_source("path", path, |_, _| Ok(()))?;
     open_file(file)
 }
 
@@ -273,7 +272,7 @@ fn find_matches(
             Ok(stored) => matches
                 .targets
                 .push((local_part(stored), refusal(part, stored))),
-            Err(error) if error.code() == ErrorCode::NotFound => {}
+            Err(error) if error.code() == ErrorCode::NOT_FOUND => {}
             Err(error) => return Err(error),
         }
     }
@@ -513,6 +512,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::error;
     use crate::op::CallMeta;
     use crate::package::ManifestPart;
     use crate::store::parts::summary;
@@ -699,7 +699,7 @@ mod tests {
         bytes[middle] ^= 1;
         std::fs::write(&path, bytes).unwrap();
         let error = store_blobs(buhin.env(), &mut package).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::PackageInvalid);
+        assert_eq!(error.code(), error::PACKAGE_INVALID);
         assert_store_consistent(home.home());
     }
 }

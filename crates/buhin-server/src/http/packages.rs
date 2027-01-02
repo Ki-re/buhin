@@ -9,7 +9,7 @@ use axum::http::header::{
 };
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use buhin_core::error::{Error, StoreReason};
+use buhin_core::error::Error;
 use buhin_core::registry::{DEFAULT_PAGE_SIZE, NOTICE, PackageSummary, check_limit};
 use buhin_core::validate;
 use tokio_util::io::ReaderStream;
@@ -178,7 +178,7 @@ async fn package_file_inner(
             .await?;
             if still_visible {
                 return Err(HttpError::from_error(Error::store(
-                    StoreReason::Corrupt,
+                    "corrupt",
                     format!("visible package {digest} is missing its file on disk"),
                 )));
             }

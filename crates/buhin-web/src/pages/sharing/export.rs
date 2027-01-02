@@ -14,7 +14,7 @@ use crate::page::{Failure, PageRequest, Values};
 use crate::pages::parts::{NOT_AN_OPTION, all_parts, load};
 use crate::pages::project_select::ProjectSelect;
 use crate::problem::{Answer, ControlPlace, FormPlace, answer};
-use crate::temp::{TempFile, path_text};
+use crate::temp::TempFile;
 use crate::ui::button::{Variant, button};
 use crate::ui::empty_state::empty_state;
 use crate::ui::form::{Form, Prefix, Submit, form};
@@ -149,7 +149,7 @@ fn parts(request: &PageRequest, query: &Values) -> Result<Response, Failure> {
 
 /// Says in the words of the page that a selection has no parts. Any other error stays.
 fn explain_empty(error: Error) -> Error {
-    if error.code() != ErrorCode::InvalidInput {
+    if error.code() != ErrorCode::INVALID_INPUT {
         return error;
     }
     match error
@@ -211,13 +211,14 @@ pub(super) fn part(request: &PageRequest) -> Result<Response, Failure> {
 /// Exports these parts to a file with this name.
 fn send(request: &PageRequest, name: &str, input: PackageExportInput) -> Result<Response, Failure> {
     let temp = TempFile::new(request.home())?;
-    request.run::<PackageExport>(PackageExportInput {
-        dest: path_text(temp.path())?.to_owned(),
-        name: Some(name.to_owned()),
-        ..input
-    })?;
     // Made safe first, or a name that ends with a slash would lose all but the extension.
     let filename = format!("{}.buhin", safe_filename(name));
+    let input = PackageExportInput {
+        dest: filename.clone(),
+        name: Some(name.to_owned()),
+        ..input
+    };
+    request.run_with_file::<PackageExport>(temp.path(), input)?;
     let media_type = "application/vnd.buhin.package+zip";
     Ok(download_file(temp, &filename, media_type)?)
 }

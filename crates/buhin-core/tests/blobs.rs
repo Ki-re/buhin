@@ -9,6 +9,7 @@ use std::sync::Barrier;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+use buhin_core::home;
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use buhin_core::{BlobStore, ErrorCode, retry_transient};
 use tempfile::TempDir;
@@ -18,11 +19,11 @@ use common::link_directory;
 const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
 fn temp_files(home: &TestHome) -> usize {
-    fs::read_dir(home.home().tmp()).unwrap().count()
+    fs::read_dir(home::tmp(home.home())).unwrap().count()
 }
 
 fn blob_files(home: &TestHome) -> usize {
-    fs::read_dir(home.home().blobs())
+    fs::read_dir(home::blobs(home.home()))
         .unwrap()
         .map(|dir| fs::read_dir(dir.unwrap().path()).unwrap().count())
         .sum()
@@ -66,15 +67,15 @@ fn a_hash_has_to_be_one_with_content() {
     for hash in ["", "../../buhin.db", &ABC.to_uppercase()] {
         assert_eq!(
             blobs.open(hash).unwrap_err().code(),
-            ErrorCode::InvalidInput
+            ErrorCode::INVALID_INPUT
         );
         assert_eq!(
             blobs.exists(hash).unwrap_err().code(),
-            ErrorCode::InvalidInput
+            ErrorCode::INVALID_INPUT
         );
     }
     let error = blobs.open(ABC).unwrap_err();
-    assert_eq!(error.code(), ErrorCode::Store);
+    assert_eq!(error.code(), ErrorCode::STORE);
     assert_eq!(error.details()["reason"], "corrupt");
     assert_store_consistent(home.home());
 }
@@ -115,8 +116,8 @@ fn a_linked_tmp_directory_is_not_swept() {
     let two_days_ago = SystemTime::now() - Duration::from_secs(48 * 60 * 60);
     let file = File::create_new(&old).unwrap();
     file.set_modified(two_days_ago).unwrap();
-    fs::remove_dir(home.home().tmp()).unwrap();
-    link_directory(&home.home().tmp(), others.path());
+    fs::remove_dir(home::tmp(home.home())).unwrap();
+    link_directory(&home::tmp(home.home()), others.path());
     BlobStore::new(home.home())
         .put(b"abc".as_slice(), "path")
         .unwrap();

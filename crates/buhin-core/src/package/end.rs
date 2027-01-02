@@ -8,7 +8,7 @@
 use std::io::{self, Read, Seek, SeekFrom};
 
 use super::MAX_ENTRIES;
-use crate::error::{Error, Result};
+use crate::error::{self, Error, Result};
 
 const RECORD_BYTES: usize = 22;
 /// A record with the longest comment.
@@ -127,5 +127,5 @@ fn unreadable(_: io::Error) -> Error {
 }
 
 fn invalid(message: impl Into<String>) -> Error {
-    Error::package_invalid("", message)
+    error::package_invalid("", message)
 }

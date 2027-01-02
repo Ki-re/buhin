@@ -39,13 +39,26 @@ pub fn download(content: impl Into<Body>, filename: &str, media_type: &str) -> R
 /// The same for a file that an operation wrote. It is removed when it was sent, or when the
 /// client went away.
 pub fn download_file(temp: TempFile, filename: &str, media_type: &str) -> Result<Response> {
+    let (body, size) = stream(Bytes::new(), temp)?;
+    let mut response = download(body, filename, media_type)?;
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_LENGTH, HeaderValue::from(size));
+    Ok(response)
+}
+
+/// A body of `start` and then the file, and its length. The file is removed when it was sent, or
+/// when the client went away.
+pub(crate) fn stream(start: Bytes, temp: TempFile) -> Result<(Body, u64)> {
     let cannot_read = |error: io::Error| Error::io(format!("cannot read the file: {error}"));
     let file = File::open(temp.path()).map_err(cannot_read)?;
-    let size = file.metadata().map_err(cannot_read)?.len();
+    let size = start.len() as u64 + file.metadata().map_err(cannot_read)?.len();
     let (mut sender, body) = Channel::<Bytes, io::Error>::new(1);
     // The order of the tuple closes the file before its path is removed, which Windows needs.
     let mut open = (file, temp);
     tokio::spawn(async move {
+        if !start.is_empty() && sender.send_data(start).await.is_err() {
+            return;
+        }
         loop {
             let read = spawn_blocking(move || {
                 let mut chunk = Vec::new();
@@ -71,10 +84,7 @@ pub fn download_file(temp: TempFile, filename: &str, media_type: &str) -> Result
             }
         }
     });
-    let mut response = download(Body::new(body), filename, media_type)?;
-    let headers = response.headers_mut();
-    headers.insert(CONTENT_LENGTH, HeaderValue::from(size));
-    Ok(response)
+    Ok((Body::new(body), size))
 }
 
 /// Both forms of a file name: `filename` for old clients, in ASCII, and `filename*`.

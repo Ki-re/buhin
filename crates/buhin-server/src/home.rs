@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use buhin_core::error::{Error, Result, StoreReason};
+use buhin_core::error::{Error, Result};
 use buhin_core::validate;
 
 /// The data directory of `buhin-server` and the paths inside it.
@@ -102,7 +102,7 @@ impl ServerHome {
         };
         if !db_ok {
             return Err(Error::store(
-                StoreReason::Corrupt,
+                "corrupt",
                 format!(
                     "package files exist in `{}` but `{}` is missing or empty",
                     packages_dir.display(),
@@ -191,7 +191,7 @@ mod tests {
         for bad in ["", "ab", "../secret", &"AB".repeat(32)] {
             assert_eq!(
                 home.package(bad).unwrap_err().code(),
-                ErrorCode::InvalidInput
+                ErrorCode::INVALID_INPUT
             );
         }
     }
@@ -210,7 +210,7 @@ mod tests {
 
         // Missing buhin-server.db -> corrupt, naming both paths.
         let error = home.check_not_lost_db().unwrap_err();
-        assert_eq!(error.code(), ErrorCode::Store);
+        assert_eq!(error.code(), ErrorCode::STORE);
         assert_eq!(error.details()["reason"], "corrupt");
         assert!(error.message().contains("packages"));
         assert!(error.message().contains("buhin-server.db"));

@@ -9,11 +9,13 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::Method;
-use buhin_core::Buhin;
-use buhin_core::op::{CallMeta, Idempotency, Op, OpKind, Paths, Tx};
+use buhin_core::home;
+use buhin_core::op::{CallMeta, Idempotency, Op, OpKind, Paths};
 use buhin_core::ops::catalog::{CatalogDescribe, CatalogDescribeInput};
+use buhin_core::{Env, Tx};
 use buhin_web::pages::parts;
 use serde_json::{Value, json};
+
 use support::check::Page;
 use support::forms::{HOSTILE, UNKNOWN};
 use support::http::{Answer, Site, answer};
@@ -817,7 +819,7 @@ fn a_project_beyond_the_limit_can_stay_chosen() {
     let stock = Stock::new();
     let site = &stock.site;
     // One handle for all of them, because each request opens the store again.
-    let buhin = Buhin::open(site.home()).unwrap();
+    let buhin = buhin_core::open(site.home()).unwrap();
     let add = |number| {
         let name = format!("Project {number:03}");
         let meta = CallMeta {
@@ -949,7 +951,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-impl Op for Hold {
+impl Op<Env> for Hold {
     const NAME: &'static str = "test_hold";
     const DESCRIPTION: &'static str = "";
     const KIND: OpKind = OpKind::Write {
@@ -957,7 +959,7 @@ impl Op for Hold {
     };
     const PATHS: Paths = Paths::None;
     type Input = CatalogDescribeInput;
-    type Output = <CatalogDescribe as Op>::Output;
+    type Output = <CatalogDescribe as Op<Env>>::Output;
     type Prepared = ();
 
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> buhin_core::Result<Self::Output> {
@@ -977,7 +979,7 @@ fn a_busy_store_gives_the_form_back() {
     let site = &stock.site;
     let form = site.page(&stock.url()).form("#stock-form");
     let form = form.with(&[("change", "use"), ("quantity", "7"), ("project", "gone")]);
-    let buhin = Buhin::open(site.home()).unwrap();
+    let buhin = buhin_core::open(site.home()).unwrap();
     let (started, is_started) = mpsc::channel();
     let (done, is_done) = mpsc::channel();
     let holder = thread::spawn(move || {
@@ -1172,7 +1174,10 @@ fn a_file_is_added_handed_out_and_removed() {
         sent.header("content-security-policy")
             .starts_with("sandbox")
     );
-    assert_eq!(std::fs::read_dir(site.home().tmp()).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_dir(home::tmp(site.home())).unwrap().count(),
+        0
+    );
 
     // Not through the address of another part.
     let stranger = site.add_part(json!({"name": "other"}));
@@ -1198,7 +1203,7 @@ fn a_file_is_added_handed_out_and_removed() {
 #[test]
 fn a_file_that_cannot_be_added_leaves_the_form() {
     let site = Site::with(parts::routes(4 * 1024));
-    let part = Buhin::open(site.home()).unwrap();
+    let part = buhin_core::open(site.home()).unwrap();
     let meta = CallMeta {
         idempotency_key: Some("k".to_owned()),
         ..CallMeta::default()

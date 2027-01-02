@@ -112,7 +112,7 @@ pub fn add_account(db: &ServerDb, name: &str) -> Result<AddedAccount> {
         .optional()?;
     if exists.is_some() {
         return Err(Error::conflict(
-            ConflictReason::UniqueKey,
+            ConflictReason::UniqueKey.as_str(),
             format!("an account named `{name}` already exists"),
         )
         .with_hint("Choose another account name; removed account names are not reused."));

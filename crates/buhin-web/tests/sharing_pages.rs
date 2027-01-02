@@ -8,12 +8,13 @@ use std::io::Cursor;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use buhin_core::Buhin;
 use buhin_core::op::CallMeta;
 use buhin_core::package::{Package, write_package};
+use buhin_core::{call_with_stand_in, home};
 use buhin_web::pages::sharing;
 use buhin_web::temp::TempFile;
 use serde_json::{Value, json};
+
 use support::busy::while_busy;
 use support::check::Page;
 use support::forms::{Filled, HOSTILE, UNKNOWN};
@@ -28,11 +29,10 @@ const NO_PARTS: &str = "There are no parts to export yet.";
 #[track_caller]
 fn package(site: &Site, mut input: Value) -> Vec<u8> {
     let temp = TempFile::new(site.home()).unwrap();
-    input["dest"] = json!(temp.path());
-    let buhin = Buhin::open(site.home()).unwrap();
-    buhin
-        .call("package_export", input, &CallMeta::default())
-        .unwrap();
+    input["dest"] = json!("parts.buhin");
+    let buhin = buhin_core::open(site.home()).unwrap();
+    let file = Some(temp.path().to_owned());
+    call_with_stand_in(&buhin, "package_export", input, &CallMeta::default(), file).unwrap();
     fs::read(temp.path()).unwrap()
 }
 
@@ -94,7 +94,7 @@ fn blobs(site: &Site) -> usize {
             .map(|path| if path.is_dir() { files(&path) } else { 1 })
             .sum()
     }
-    files(&site.home().blobs())
+    files(&home::blobs(site.home()))
 }
 
 /// Adds a file to a part through its page. Its content is its name.
@@ -112,7 +112,7 @@ fn downloaded(site: &Site, url: &str) -> Vec<u8> {
     let file = site.get(url);
     assert_eq!(file.status, 200, "{}", file.text());
     let deadline = Instant::now() + Duration::from_secs(60);
-    while fs::read_dir(site.home().tmp()).unwrap().count() > 0 {
+    while fs::read_dir(home::tmp(site.home())).unwrap().count() > 0 {
         assert!(Instant::now() < deadline, "the file is not removed");
         site.runtime.block_on(tokio::task::yield_now());
         sleep(Duration::from_millis(10));
@@ -348,7 +348,7 @@ fn an_export_that_is_not_possible_explains_itself() {
 fn a_project_beyond_the_limit_can_be_exported_and_stays_chosen() {
     let site = Site::new();
     site.add_part(json!({}));
-    let buhin = Buhin::open(site.home()).unwrap();
+    let buhin = buhin_core::open(site.home()).unwrap();
     for number in 0..501 {
         let project = json!({"name": format!("p{number:03}")});
         let meta = CallMeta {
@@ -574,7 +574,7 @@ fn a_part_with_too_many_offers_or_files_is_a_conflict() {
         for number in 0..60 {
             site.add_offer(&offers, json!({"sku": format!("{store}{number}")}));
         }
-        let buhin = Buhin::open(site.home()).unwrap();
+        let buhin = buhin_core::open(site.home()).unwrap();
         let content = TempFile::new(site.home()).unwrap();
         fs::write(content.path(), store).unwrap();
         for number in 0..101 {
@@ -1216,7 +1216,7 @@ fn one_part_is_downloaded() {
 fn an_export_that_fails_leaves_no_file() {
     let (site, resistor, _) = sender();
     let hash = site.stored(&resistor)["attachments"][0]["sha256"].take();
-    let blob = site.home().blob(hash.as_str().unwrap()).unwrap();
+    let blob = home::blob(site.home(), hash.as_str().unwrap()).unwrap();
     let content = fs::read(&blob).unwrap();
     fs::remove_file(&blob).unwrap();
     for url in [
@@ -1228,7 +1228,7 @@ fn an_export_that_fails_leaves_no_file() {
         let root = site.home().root().to_str().unwrap();
         assert!(!page.text().contains(root));
         assert!(!page.text().contains("tmp"), "{}", page.text());
-        assert_eq!(fs::read_dir(site.home().tmp()).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(home::tmp(site.home())).unwrap().count(), 0);
     }
     fs::write(&blob, content).unwrap();
     site.assert_consistent();

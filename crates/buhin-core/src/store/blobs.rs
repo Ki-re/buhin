@@ -3,21 +3,20 @@
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::thread;
 use std::time::{Duration, SystemTime};
 
+use dodai::files::retry_transient;
+use dodai::text::hex;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::corrupt;
 use crate::error::{Error, Result};
-use crate::home::Home;
-use crate::text::hex;
+use crate::home::{self, Home};
 use crate::validate::MAX_FILE_BYTES;
 
 /// Nothing still writes to a temp file this old.
 const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
-const ACCESS_ATTEMPTS: u64 = 10;
 
 /// The files that hold attachment contents, named by their SHA-256. None is replaced or deleted.
 #[derive(Debug, Clone)]
@@ -51,7 +50,7 @@ impl BlobStore {
 
     /// Opens the content with this hash.
     pub fn open(&self, sha256: &str) -> Result<File> {
-        let blob = self.home.blob(sha256)?;
+        let blob = home::blob(&self.home, sha256)?;
         retry_transient(|| File::open(&blob)).map_err(|error| match error.kind() {
             ErrorKind::NotFound => corrupt(format!("the content `{sha256}` is missing")),
             _ => failed("read the content", &error),
@@ -60,7 +59,7 @@ impl BlobStore {
 
     /// Whether there is content with this hash.
     pub fn exists(&self, sha256: &str) -> Result<bool> {
-        let blob = self.home.blob(sha256)?;
+        let blob = home::blob(&self.home, sha256)?;
         retry_transient(|| blob.try_exists())
             .map_err(|error| failed("look for the content", &error))
     }
@@ -76,14 +75,14 @@ impl BlobStore {
     /// The hash the content with this name really has.
     pub(super) fn rehash(&self, sha256: &str) -> Result<String> {
         let mut file = self.open(sha256)?;
-        let (hash, _) = copy_hashing(&mut file, &mut io::sink(), "sha256", u64::MAX)?;
+        let (hash, _) = copy_hashing(&mut file, &mut io::sink(), sha256, u64::MAX)?;
         Ok(hash)
     }
 
     fn put_limited(&self, mut reader: impl Read, field: &str, limit: u64) -> Result<(String, u64)> {
         self.sweep();
         // Declared before the file: Windows removes only a closed one.
-        let temp = TempFile(self.home.tmp().join(Uuid::now_v7().to_string()));
+        let temp = TempFile(home::tmp(&self.home).join(Uuid::now_v7().to_string()));
         let mut file =
             File::create_new(&temp.0).map_err(|error| failed("create a temporary file", &error))?;
         let (hash, size) = copy_hashing(&mut reader, &mut file, field, limit)?;
@@ -91,7 +90,7 @@ impl BlobStore {
             .map_err(|error| failed("write the content", &error))?;
         drop(file);
 
-        let blob = self.home.blob(&hash)?;
+        let blob = home::blob(&self.home, &hash)?;
         install(&temp.0, &blob)?;
         Ok((hash, size))
     }
@@ -102,7 +101,7 @@ impl BlobStore {
     /// `std` has no safe `openat` + `fdopendir` without `unsafe`, so a narrow window remains
     /// between checking `tmp` and listing it; it reaches only old UUID-named regular files.
     fn sweep(&self) {
-        let tmp = self.home.tmp();
+        let tmp = home::tmp(&self.home);
         if !fs::symlink_metadata(&tmp).is_ok_and(|metadata| metadata.is_dir()) {
             return;
         }
@@ -143,7 +142,7 @@ fn copy_hashing(
             Ok(0) => return Ok((hex(&hasher.finalize()), size)),
             Ok(count) => count,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(error) => return Err(failed("read the content", &error)),
+            Err(error) => return Err(failed(&format!("read the content of `{field}`"), &error)),
         };
         size += count as u64;
         if size > limit {
@@ -196,33 +195,6 @@ fn install(temp: &Path, blob: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Repeats an access to a file that Windows denies for a moment: while a virus
-/// scanner has the file open, for example.
-pub fn retry_transient<T>(mut access: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    let mut attempt = 1;
-    loop {
-        match access() {
-            Err(error) if is_transient(&error) && attempt < ACCESS_ATTEMPTS => {
-                #[cfg(test)]
-                super::before_retry::run();
-                thread::sleep(Duration::from_millis(10 * attempt));
-                attempt += 1;
-            }
-            result => return result,
-        }
-    }
-}
-
-fn is_transient(error: &io::Error) -> bool {
-    const ACCESS_DENIED: i32 = 5;
-    const SHARING_VIOLATION: i32 = 32;
-    cfg!(windows)
-        && matches!(
-            error.raw_os_error(),
-            Some(ACCESS_DENIED | SHARING_VIOLATION)
-        )
-}
-
 fn failed(action: &str, error: &io::Error) -> Error {
     Error::io(format!("cannot {action}: {error}"))
 }
@@ -234,7 +206,7 @@ mod tests {
     use crate::testkit::{TestHome, assert_store_consistent};
 
     fn temp_files(home: &TestHome) -> usize {
-        fs::read_dir(home.home().tmp()).unwrap().count()
+        fs::read_dir(home::tmp(home.home())).unwrap().count()
     }
 
     #[test]
@@ -245,7 +217,7 @@ mod tests {
         let error = blobs
             .put_limited([0; 11].as_slice(), "path", 10)
             .unwrap_err();
-        assert_eq!(error.code(), ErrorCode::InvalidInput);
+        assert_eq!(error.code(), ErrorCode::INVALID_INPUT);
         assert_eq!(error.details()["field"], "path");
         assert_eq!(temp_files(&home), 0);
         blobs.put_limited([0; 10].as_slice(), "path", 10).unwrap();
@@ -264,7 +236,8 @@ mod tests {
         let buhin = home.open();
         let reader = b"some content".chain(Broken);
         let error = buhin.env().blobs().put(reader, "path").unwrap_err();
-        assert_eq!(error.code(), ErrorCode::Io);
+        assert_eq!(error.code(), ErrorCode::IO);
+        assert!(error.message().contains("`path`"), "{error}");
         assert_eq!(temp_files(&home), 0);
         assert_store_consistent(home.home());
     }
@@ -273,8 +246,7 @@ mod tests {
     #[test]
     fn a_blob_denied_for_a_moment_is_waited_for() {
         use std::os::windows::fs::OpenOptionsExt;
-
-        use crate::store::before_retry;
+        use std::thread;
 
         let home = TestHome::new();
         let buhin = home.open();
@@ -283,9 +255,15 @@ mod tests {
         let exclusive = File::options()
             .read(true)
             .share_mode(0)
-            .open(home.home().blob(&hash).unwrap())
+            .open(home::blob(home.home(), &hash).unwrap())
             .unwrap();
-        before_retry::call(move || drop(exclusive), || blobs.open(&hash)).unwrap();
+        // The attempts go on for almost half a second.
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            drop(exclusive);
+        });
+        blobs.open(&hash).unwrap();
+        release.join().unwrap();
         assert_store_consistent(home.home());
     }
 
@@ -293,7 +271,10 @@ mod tests {
     fn an_existing_blob_is_not_replaced() {
         let home = TestHome::new();
         home.open();
-        let (temp, blob) = (home.home().tmp().join("new"), home.home().tmp().join("old"));
+        let (temp, blob) = (
+            home::tmp(home.home()).join("new"),
+            home::tmp(home.home()).join("old"),
+        );
         fs::write(&temp, "new").unwrap();
         fs::write(&blob, "old").unwrap();
         install(&temp, &blob).unwrap();
@@ -305,9 +286,12 @@ mod tests {
     fn a_failed_link_names_the_required_file_system() {
         let home = TestHome::new();
         home.open();
-        let (missing, blob) = (home.home().tmp().join("no"), home.home().tmp().join("blob"));
+        let (missing, blob) = (
+            home::tmp(home.home()).join("no"),
+            home::tmp(home.home()).join("blob"),
+        );
         let error = install(&missing, &blob).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::Io);
+        assert_eq!(error.code(), ErrorCode::IO);
         assert!(error.hint().unwrap().contains("hard links"));
         assert_store_consistent(home.home());
     }
@@ -328,12 +312,12 @@ mod tests {
             (id().replace('-', ""), 25 * hour, true),
         ];
         for (name, age, _) in &files {
-            let file = File::create_new(home.home().tmp().join(name)).unwrap();
+            let file = File::create_new(home::tmp(home.home()).join(name)).unwrap();
             file.set_modified(SystemTime::now() - *age).unwrap();
         }
         buhin.env().blobs().put(b"x".as_slice(), "path").unwrap();
         for (name, age, stays) in &files {
-            let exists = home.home().tmp().join(name).exists();
+            let exists = home::tmp(home.home()).join(name).exists();
             assert_eq!(exists, *stays, "{name} {age:?}");
         }
         assert_store_consistent(home.home());
@@ -348,7 +332,7 @@ mod tests {
         let file = File::create_new(&target).unwrap();
         file.set_modified(SystemTime::now() - Duration::from_secs(25 * 60 * 60))
             .unwrap();
-        let link = home.home().tmp().join(Uuid::now_v7().to_string());
+        let link = home::tmp(home.home()).join(Uuid::now_v7().to_string());
         std::os::unix::fs::symlink(&target, &link).unwrap();
         buhin.env().blobs().put(b"x".as_slice(), "path").unwrap();
         assert!(fs::symlink_metadata(&link).is_ok());

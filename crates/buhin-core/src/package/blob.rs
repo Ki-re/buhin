@@ -4,7 +4,7 @@ use std::io::{self, ErrorKind, Read, Write};
 
 use sha2::{Digest, Sha256};
 
-use crate::text::hex;
+use dodai::text::hex;
 
 const BUFFER_BYTES: usize = 64 * 1024;
 

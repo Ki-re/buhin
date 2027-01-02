@@ -404,7 +404,7 @@ mod tests {
             let error = Quantity::parse("k", kind, text)
                 .err()
                 .unwrap_or_else(|| panic!("{kind:?} accepted {text:?}"));
-            assert_eq!(error.code(), ErrorCode::InvalidInput, "{text}");
+            assert_eq!(error.code(), ErrorCode::INVALID_INPUT, "{text}");
             assert_eq!(error.details()["field"], "k");
             assert!(
                 error.hint().unwrap().contains(Notation::of(kind).examples),

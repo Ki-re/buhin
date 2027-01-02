@@ -16,10 +16,9 @@ use uuid::Uuid;
 
 use super::import::{self, ImportOptions, PreparedImport};
 use super::package::{OnConflict, PackageImportOutput, StockMode, manifest_part, select_parts};
-use crate::Buhin;
-use crate::error::{Error, Result, UnauthorizedReason};
+use crate::error::{self, Error, Result, UnauthorizedReason};
 use crate::id::PartId;
-use crate::op::{Env, Idempotency, Op, OpKind, Paths, Tx};
+use crate::op::{Idempotency, Op, OpKind, Paths};
 use crate::package::{
     Extra, FORMAT, Manifest, PackageInfo, VERSION, privacy_warnings, write_package,
 };
@@ -32,6 +31,7 @@ use crate::registry::config::{
 use crate::registry::{DEFAULT_PAGE_SIZE, FoundPart, MAX_PAGE_SIZE, NOTICE, SearchRequest};
 use crate::time::Timestamp;
 use crate::validate;
+use crate::{Env, Tx, home};
 
 const MAX_PUSH_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_ATTACHMENT_WARNINGS: usize = 100;
@@ -68,7 +68,7 @@ pub struct RegistryListOutput {
     pub total: usize,
 }
 
-impl Op for RegistryList {
+impl Op<Env> for RegistryList {
     const NAME: &'static str = "registry_list";
     const DESCRIPTION: &'static str = "List the registries this machine knows: name, address, \
         which one is used by default, and whether a token is stored. Tokens are never shown.";
@@ -126,7 +126,7 @@ pub struct RegistrySetInput {
     pub default: bool,
 }
 
-impl Op for RegistrySet {
+impl Op<Env> for RegistrySet {
     const NAME: &'static str = "registry_set";
     const DESCRIPTION: &'static str = "Add a registry of shared components, or replace the one \
         with the same name, including its token. Only use an address and a token that the user \
@@ -208,7 +208,7 @@ pub struct RegistryRemoveOutput {
     pub name: String,
 }
 
-impl Op for RegistryRemove {
+impl Op<Env> for RegistryRemove {
     const NAME: &'static str = "registry_remove";
     const DESCRIPTION: &'static str = "Forget a registry and its stored token. This does not \
         revoke the token on the server and does not touch imported parts.";
@@ -294,7 +294,7 @@ pub struct RegistrySearchOutput {
     pub total: i64,
 }
 
-impl Op for RegistrySearch {
+impl Op<Env> for RegistrySearch {
     const NAME: &'static str = "registry_search";
     const DESCRIPTION: &'static str = "Search components that other people published to a \
         registry. Search the user's own inventory with part_search first. The search text is sent \
@@ -361,7 +361,7 @@ pub struct RegistryPullInput {
     pub allow_duplicates: bool,
 }
 
-impl Op for RegistryPull {
+impl Op<Env> for RegistryPull {
     const NAME: &'static str = "registry_pull";
     const DESCRIPTION: &'static str = "Import a published package, or only the part_ids you name, \
         into the user's inventory. Parts that already exist are skipped. on_conflict: replace \
@@ -390,7 +390,7 @@ impl Op for RegistryPull {
 
         // Declare the cleanup guard first so any open `File` or `Opened` drops before removal
         // (required on Windows, where open handles cannot be unlinked).
-        let tmp_path = env.home().tmp().join(Uuid::now_v7().to_string());
+        let tmp_path = home::tmp(env.home()).join(Uuid::now_v7().to_string());
         let _guard = TempFileGuard(tmp_path.clone());
         let mut file = OpenOptions::new()
             .read(true)
@@ -407,7 +407,7 @@ impl Op for RegistryPull {
 
         let mut opened = import::open_file(file)?;
         if opened.package.digest != input.digest {
-            return Err(Error::package_invalid(
+            return Err(error::package_invalid(
                 "",
                 "the downloaded package digest does not match the requested digest",
             )
@@ -497,7 +497,7 @@ pub struct RegistryPushOutput {
     pub warnings: Vec<String>,
 }
 
-impl Op for RegistryPush {
+impl Op<Env> for RegistryPush {
     const NAME: &'static str = "registry_push";
     const DESCRIPTION: &'static str = "Publish parts to a registry, where other people can read, \
         copy and keep them. Always ask the user before you call this, and tell them which parts, \
@@ -518,7 +518,7 @@ impl Op for RegistryPush {
     fn prepare(env: &Env, input: &Self::Input) -> Result<Self::Prepared> {
         let resolved = resolve_registry(env.home(), input.registry.as_deref())?;
         if resolved.token.is_none() {
-            return Err(Error::unauthorized(
+            return Err(error::unauthorized(
                 UnauthorizedReason::Token,
                 format!(
                     "registry `{}` has no token configured for publishing",
@@ -534,11 +534,14 @@ impl Op for RegistryPush {
 
         // Build manifest in one deferred read transaction on a second handle (SERVER section 6.6).
         let (parts, created_at) = {
-            let reader = Buhin::open(env.home())?;
-            let transaction = reader.store().begin(TransactionBehavior::Deferred)?;
-            let tx = Tx::new(&transaction, reader.env(), "registry_push");
-            let (mut selected, _) =
-                select_parts(&tx, &input.part_ids, input.project.as_deref(), input.all)?;
+            let reader = crate::open(env.home())?;
+            let scope = reader.begin(TransactionBehavior::Deferred, "registry_push")?;
+            let (mut selected, _) = select_parts(
+                scope.tx(),
+                &input.part_ids,
+                input.project.as_deref(),
+                input.all,
+            )?;
             selected.sort_by_key(|part| part.id);
 
             let created_at = selected
@@ -618,7 +621,7 @@ impl Op for RegistryPush {
         }
 
         // Write package to a temp file in `tmp/<uuid>` and check 1 GiB limit.
-        let tmp_path = env.home().tmp().join(Uuid::now_v7().to_string());
+        let tmp_path = home::tmp(env.home()).join(Uuid::now_v7().to_string());
         let _guard = TempFileGuard(tmp_path.clone());
         let (digest, size) = {
             let mut file = OpenOptions::new()

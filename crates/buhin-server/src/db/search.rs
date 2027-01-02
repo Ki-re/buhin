@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use buhin_core::error::{Error, Result, UnavailableReason};
+use buhin_core::error::{self, Error, Result, UnavailableReason};
 use buhin_core::hits_sql;
 use buhin_core::model::PartSummary;
 use buhin_core::normalize::name_key;
@@ -198,7 +198,7 @@ fn map_search_sql_error(error: rusqlite::Error) -> Error {
     if let rusqlite::Error::SqliteFailure(sqlite_err, _) = &error
         && sqlite_err.code == ffi::ErrorCode::OperationInterrupted
     {
-        return Error::unavailable(UnavailableReason::Timeout, "the search took too long")
+        return error::unavailable(UnavailableReason::Timeout, "the search took too long")
             .with_hint("Use fewer or longer search terms.");
     }
     error.into()

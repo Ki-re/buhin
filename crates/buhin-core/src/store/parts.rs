@@ -2,11 +2,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use dodai::Json;
 use rusqlite::{OptionalExtension, Row, ToSql, params};
 use serde_json::{Map, Value};
 
+use super::corrupt;
 use super::ledger::allocations;
-use super::{Json, corrupt};
+use crate::Tx;
 use crate::catalog::find_category;
 use crate::error::{Error, Result};
 use crate::id::{OfferId, PartId};
@@ -16,7 +18,6 @@ use crate::model::{
 };
 use crate::money::{Currency, Money};
 use crate::normalize::{mfr_key, mpn_key, name_key, package_key};
-use crate::op::Tx;
 
 /// The descriptive fields of a part to be written, already validated.
 #[derive(Debug, Clone, PartialEq)]
@@ -667,7 +668,7 @@ mod tests {
                 load_part(tx, tx.new_id()).unwrap_err(),
                 load_summary(tx, tx.new_id()).unwrap_err(),
             ] {
-                assert_eq!(error.code(), ErrorCode::NotFound);
+                assert_eq!(error.code(), ErrorCode::NOT_FOUND);
                 assert_eq!(error.details()["kind"], "part");
             }
         });

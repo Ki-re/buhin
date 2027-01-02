@@ -1,18 +1,16 @@
 //! Attachments: files stored with a part.
 
-use std::io::{self, Read};
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::files;
 use crate::error::{ErrorCode, Result};
 use crate::id::{AttachmentId, PartId};
 use crate::model::{Attachment, AttachmentKind};
 use crate::normalize::safe_filename;
-use crate::op::{Env, Idempotency, Op, OpKind, Paths, Tx};
+use crate::op::{Idempotency, Op, OpKind, Paths};
 use crate::store::attachments::{self, NewAttachment};
 use crate::validate;
+use crate::{Env, Tx};
 
 const UNKNOWN_MEDIA_TYPE: &str = "application/octet-stream";
 const MEDIA_TYPES: [(&str, &str); 21] = [
@@ -79,7 +77,7 @@ pub struct AttachmentAddOutput {
     pub added: bool,
 }
 
-impl Op for AttachmentAdd {
+impl Op<Env> for AttachmentAdd {
     const NAME: &'static str = "attachment_add";
     const DESCRIPTION: &'static str = "Store a copy of a local file with a part: a 3D model, \
         its source, a datasheet, a picture, a footprint or a symbol. Send the absolute path of \
@@ -102,12 +100,11 @@ impl Op for AttachmentAdd {
         if let Some(media_type) = &input.media_type {
             validate::name("media_type", media_type)?;
         }
-        let source = Source {
-            reader: files::open_source(env.home(), "path", &input.path, validate::file_size)?,
-            path: &input.path,
-        };
+        let source = env
+            .files
+            .open_source("path", &input.path, validate::file_size)?;
         env.blobs().put(source, "path").map_err(|error| {
-            if error.code() == ErrorCode::Io && error.hint().is_none() {
+            if error.code() == ErrorCode::IO && error.hint().is_none() {
                 return error.with_hint(
                     "Check that the file can be read and that the disk of the store has free \
                      space, then send the same call again.",
@@ -144,20 +141,6 @@ impl Op for AttachmentAdd {
             part_id: input.part_id,
             added,
         })
-    }
-}
-
-/// A file whose read errors name it.
-struct Source<'a, R> {
-    reader: R,
-    path: &'a str,
-}
-
-impl<R: Read> Read for Source<'_, R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.reader
-            .read(buffer)
-            .map_err(|error| io::Error::new(error.kind(), format!("`{}`: {error}", self.path)))
     }
 }
 
@@ -204,7 +187,7 @@ pub struct AttachmentExportOutput {
     pub kind: AttachmentKind,
 }
 
-impl Op for AttachmentExport {
+impl Op<Env> for AttachmentExport {
     const NAME: &'static str = "attachment_export";
     const DESCRIPTION: &'static str = "Copy an attachment to a file on this machine and return \
         the absolute path written; the content itself is never returned. To give a 3D model to \
@@ -219,8 +202,8 @@ impl Op for AttachmentExport {
 
     fn run(tx: &Tx<'_>, input: &Self::Input, (): ()) -> Result<Self::Output> {
         let (_, attachment) = attachments::find(tx, input.attachment_id)?;
-        let path = files::write_dest(
-            tx.env().home(),
+        let path = tx.env().files.write_dest(
+            "dest",
             &input.dest,
             // The row may have been changed by another program.
             &safe_filename(&attachment.filename),
@@ -261,7 +244,7 @@ pub struct AttachmentRemoveOutput {
     pub part_id: PartId,
 }
 
-impl Op for AttachmentRemove {
+impl Op<Env> for AttachmentRemove {
     const NAME: &'static str = "attachment_remove";
     const DESCRIPTION: &'static str = "Remove a file from a part, for example to replace it \
         with a newer version under the same name. Take the id of the attachment from part_get. \

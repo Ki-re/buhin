@@ -3,11 +3,11 @@
 use std::fmt;
 use std::str::FromStr;
 
+use dodai::string_serde;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::{Error, Result};
-use crate::text::string_serde;
 
 const MICROS_PER_UNIT: i64 = 1_000_000;
 const FRACTION_DIGITS: usize = 6;
@@ -247,7 +247,7 @@ mod tests {
             "99999999999999999999999999",
         ] {
             let error = text.parse::<Money>().unwrap_err();
-            assert_eq!(error.code(), ErrorCode::InvalidInput, "{text}");
+            assert_eq!(error.code(), ErrorCode::INVALID_INPUT, "{text}");
         }
     }
 
@@ -321,7 +321,7 @@ mod tests {
         assert_eq!(json!(usd), json!("USD"));
         for text in ["", "US", "usd", "USDT", "U D", "€"] {
             let error = text.parse::<Currency>().unwrap_err();
-            assert_eq!(error.code(), ErrorCode::InvalidInput, "{text}");
+            assert_eq!(error.code(), ErrorCode::INVALID_INPUT, "{text}");
         }
     }
 

@@ -11,9 +11,11 @@ pub mod packages;
 pub mod search;
 
 /// `BUHS`, set by the first migration of the server schema.
-pub const APPLICATION_ID: i64 = 0x4255_4853;
+pub const APPLICATION_ID: i32 = 0x4255_4853;
 const MIGRATIONS: [&str; 1] = [include_str!("schema.sql")];
 const SCHEMA: Schema = Schema {
+    product: "Buhin",
+    foreign_reason: "not_a_buhin_store",
     application_id: APPLICATION_ID,
     migrations: &MIGRATIONS,
 };
@@ -73,7 +75,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = ServerHome::resolve(Some(dir.path().to_path_buf())).unwrap();
         let db = ServerDb::open(&home).unwrap();
-        let app_id: i64 = db
+        let app_id: i32 = db
             .connection()
             .pragma_query_one(None, "application_id")
             .unwrap();

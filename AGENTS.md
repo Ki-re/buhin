@@ -29,7 +29,8 @@ cargo test --workspace --all-features
 
 1. **Build on the primitives.** `docs/ARCHITECTURE.md` section 4 lists them. Use
    them; do not re-implement them, wrap them in a parallel abstraction, or bypass
-   them.
+   them. Many of them come from [Dodai](https://github.com/Ki-re/dodai), the engine that
+   Buhin shares with other products: use it directly, and fix its defects there.
 2. **A feature is an operation.** New behaviour is a new `Op` in
    `crates/buhin-core/src/ops/<group>.rs`. The CLI, MCP server and HTTP API pick
    it up from the registry. Transports contain no business rules.
@@ -48,8 +49,9 @@ cargo test --workspace --all-features
    network I/O for reads and writes). Exception: `registry_set` and
    `registry_remove` atomically update `registries.json` inside `run` under the
    store's write lock. A read operation may write its output file inside `run`.
-8. **Every operation declares `PATHS`.** One that takes a filesystem path is
-   never served over HTTP; paths are absolute and never built from stored text
+8. **Every operation declares `PATHS`.** A server never opens
+   a path that came over HTTP: an operation that takes one is served only with a file
+   of the server that stands for it; paths are absolute and never built from stored text
    except through `normalize::safe_filename`.
 9. **Shared shapes come from `model.rs`**, limits from `validate.rs`. Do not
    define a second part, offer or summary type.

@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use buhin_core::home;
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use buhin_core::{Buhin, Error};
 use serde_json::{Value, json};
@@ -17,7 +18,10 @@ use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use common::{add_part, add_project, call, deepest_extra, fails, keyed, number, rejects, sql};
+use common::{
+    FOREIGN, add_part, add_project, call, call_standing_in, deepest_extra, fails, keyed,
+    names_only, number, rejects, sql,
+};
 
 const MODEL: &[u8] = b"solid lamp";
 const SHEET: &[u8] = b"%PDF-1.7 datasheet";
@@ -63,7 +67,7 @@ impl Side {
     }
 
     fn blobs(&self) -> Vec<PathBuf> {
-        let mut blobs: Vec<_> = fs::read_dir(self.home.home().blobs())
+        let mut blobs: Vec<_> = fs::read_dir(home::blobs(self.home.home()))
             .unwrap()
             .flat_map(|dir| fs::read_dir(dir.unwrap().path()).unwrap())
             .map(|blob| blob.unwrap().path())
@@ -119,7 +123,10 @@ impl Side {
     }
 
     fn check(&self) {
-        assert_eq!(fs::read_dir(self.home.home().tmp()).unwrap().count(), 0);
+        assert_eq!(
+            fs::read_dir(home::tmp(self.home.home())).unwrap().count(),
+            0
+        );
         assert_store_consistent(self.home.home());
     }
 }
@@ -1238,8 +1245,8 @@ fn an_export_follows_the_rules_for_paths() {
     let store = side.home.home();
     for inside in [
         store.root().to_owned(),
-        store.blobs(),
-        store.tmp().join("a.buhin"),
+        home::blobs(store),
+        home::tmp(store).join("a.buhin"),
     ] {
         rejects(&side.buhin, "package_export", export(&inside, true), "dest");
     }
@@ -1452,7 +1459,7 @@ fn only_a_package_file_is_read() {
     add_part(&side.buhin, "a", 1);
     let before = side.dump();
     for op in ["package_inspect", "package_import"] {
-        let database = side.home.home().database();
+        let database = home::database(side.home.home());
         rejects(&side.buhin, op, json!({"path": database}), "path");
         rejects(&side.buhin, op, json!({"path": "a.buhin"}), "path");
         for path in [dir.path().join("missing.buhin"), dir.path().to_owned()] {
@@ -1562,4 +1569,42 @@ fn repeating_replace_without_a_key_converges_and_a_key_replays() {
         "not_found",
     );
     side.check();
+}
+
+#[test]
+fn packages_are_read_and_written_through_a_stand_in() {
+    let (from, to) = (Side::new(), Side::new());
+    let dir = TempDir::new().unwrap();
+    let id = add_part(&from.buhin, "lamp", 0);
+    from.attach(&dir, &id, "a.stl", MODEL, json!({}));
+    let stand_in = dir.path().join("stand-in");
+    let missing = dir.path().join("missing");
+    for (number, path) in FOREIGN.into_iter().enumerate() {
+        let input = json!({"all": true, "name": "my/lamps", "dest": path});
+        let output =
+            call_standing_in(&from.buhin, "package_export", input, "k", &stand_in).unwrap();
+        assert_eq!(output["path"], "lamps.buhin");
+        assert_eq!(output["size"], fs::metadata(&stand_in).unwrap().len());
+
+        let input = json!({"path": path});
+        let call = |op: &str, stand_in: &Path| {
+            call_standing_in(&to.buhin, op, input.clone(), path, stand_in)
+        };
+        for op in ["package_inspect", "package_import"] {
+            let error = call(op, &missing).unwrap_err();
+            assert_eq!(error.code().as_str(), "io");
+            names_only(&error, "path", path, &missing);
+        }
+        let inspected = call("package_inspect", &stand_in).unwrap();
+        assert_eq!(inspected["parts"][0]["name"], "lamp");
+        let imported = call("package_import", &stand_in).unwrap();
+        let list = if number == 0 { "created" } else { "skipped" };
+        assert_eq!(imported[list][0]["name"], "lamp");
+        let again = call("package_import", &missing).unwrap();
+        assert_eq!(again["replayed"], true);
+        assert_eq!(again[list], imported[list]);
+    }
+    assert_eq!(to.blobs().len(), 1);
+    from.check();
+    to.check();
 }

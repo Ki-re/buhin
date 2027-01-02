@@ -3,6 +3,7 @@
 mod api;
 mod app;
 mod assets;
+mod call;
 pub mod download;
 pub mod format;
 mod guard;

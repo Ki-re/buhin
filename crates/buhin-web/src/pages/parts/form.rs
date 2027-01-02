@@ -2,11 +2,12 @@
 
 use axum::http::StatusCode;
 use axum::response::Response;
+use buhin_core::Error;
 use buhin_core::catalog::CatalogDescription;
+use buhin_core::error;
 use buhin_core::model::Part;
 use buhin_core::ops::catalog::{CatalogDescribe, CatalogDescribeInput};
 use buhin_core::ops::parts::{PartCreate, PartSavedOutput, PartUpdate, PartUpdateInput};
-use buhin_core::{Error, ErrorCode};
 use maud::Html;
 
 use super::fields::{self, Changes};
@@ -151,7 +152,7 @@ pub(super) fn update_again(
 ) -> Result<Response, Failure> {
     let part = load(request)?;
     let is_changed =
-        matches!(failure, Failure::Op(error) if error.code() == ErrorCode::RevisionConflict);
+        matches!(failure, Failure::Op(error) if error.code() == error::REVISION_CONFLICT);
     let stored = fields::shown(&part);
     let differing = match is_changed {
         true => fields::changes(&part, values).differing,

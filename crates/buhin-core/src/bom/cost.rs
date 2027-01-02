@@ -1086,7 +1086,7 @@ mod tests {
             (vec![huge.clone()], 2),
         ] {
             let error = try_cost(&cases, Some(builds), None, None).unwrap_err();
-            assert_eq!(error.code(), ErrorCode::InvalidInput);
+            assert_eq!(error.code(), ErrorCode::INVALID_INPUT);
             assert_eq!(json!(error)["details"]["field"], "builds");
         }
         let error = try_cost(std::slice::from_ref(&huge), Some(2), None, None).unwrap_err();

@@ -79,7 +79,7 @@ fn submitted_part(request: &PageRequest, id: &str) -> Result<Option<Part>> {
     };
     match part(request, id) {
         Ok(part) => Ok(Some(part)),
-        Err(error) if error.code() == ErrorCode::NotFound => Ok(None),
+        Err(error) if error.code() == ErrorCode::NOT_FOUND => Ok(None),
         Err(error) => Err(error),
     }
 }

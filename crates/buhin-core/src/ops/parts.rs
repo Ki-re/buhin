@@ -8,11 +8,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::catalog::{CATEGORIES, STOCK_UNITS, find_category, is_stock_unit, resolve_param};
-use crate::error::{ConflictReason, Error, Result};
+use crate::error::{self, ConflictReason, Error, Result};
 use crate::id::PartId;
 use crate::model::{Dimensions, MountingHole, MovementReason, ParamValue, Part, PartSummary};
 use crate::normalize::{self, offer_key};
-use crate::op::{Idempotency, Op, OpKind, Paths, Tx};
+use crate::op::{Idempotency, Op, OpKind, Paths};
 use crate::ops::offers::{OfferInput, new_offer};
 use crate::params::{ParamFilter, resolve_all, resolve_filters};
 use crate::patch::{Patch, non_null};
@@ -24,6 +24,7 @@ use crate::store::parts::{
 };
 use crate::store::search::{PartFilter, find_parts, reindex_part};
 use crate::validate;
+use crate::{Env, Tx};
 
 /// How many similar parts are listed.
 pub(super) const MAX_CANDIDATES: usize = 20;
@@ -92,7 +93,7 @@ pub struct PartSearchOutput {
     pub total: i64,
 }
 
-impl Op for PartSearch {
+impl Op<Env> for PartSearch {
     const NAME: &'static str = "part_search";
     const DESCRIPTION: &'static str = "Find out whether the user already owns a component: \
         search here before you ask the user about it or save it. If you have its MPN or the \
@@ -193,7 +194,7 @@ pub struct PartOutput {
     pub part: Part,
 }
 
-impl Op for PartGet {
+impl Op<Env> for PartGet {
     const NAME: &'static str = "part_get";
     const DESCRIPTION: &'static str = "Return everything known about one part: description, \
         dimensions, parameters, offers with prices, attachments, stock on hand and the stock \
@@ -290,7 +291,7 @@ fn params_schema(_: &mut SchemaGenerator) -> Schema {
     })
 }
 
-impl Op for PartCreate {
+impl Op<Env> for PartCreate {
     const NAME: &'static str = "part_create";
     const DESCRIPTION: &'static str = "Save a new component in the inventory, optionally with \
         the stock already owned. Give electrical values as `params`, with the keys of \
@@ -502,7 +503,7 @@ fn params_patch_schema(_: &mut SchemaGenerator) -> Schema {
     })
 }
 
-impl Op for PartUpdate {
+impl Op<Env> for PartUpdate {
     const NAME: &'static str = "part_update";
     const DESCRIPTION: &'static str = "Correct or complete what is known about a part. Send only \
         the fields to change in `patch`: an absent field stays, `null` clears it. `dimensions`, \
@@ -535,7 +536,7 @@ impl Op for PartUpdate {
         if let Some(expected) = input.expected_revision
             && expected != stored.revision
         {
-            return Err(Error::revision_conflict(expected, stored.revision));
+            return Err(error::revision_conflict(expected, stored.revision));
         }
 
         let before = descriptive_fields(&stored);
@@ -729,7 +730,7 @@ fn archive_by_default() -> bool {
     true
 }
 
-impl Op for PartArchive {
+impl Op<Env> for PartArchive {
     const NAME: &'static str = "part_archive";
     const DESCRIPTION: &'static str = "Archive a part that is no longer in use, or restore it \
         with `archived: false`. Parts are never deleted: an archived part keeps its data, stock \
@@ -815,7 +816,7 @@ fn not_in_catalog(field: &str, kind: &str, value: &str, allowed: &[&str]) -> Err
 /// The unique key of `existing` was given for another part.
 fn hard_key_conflict(tx: &Tx<'_>, existing: PartId) -> Result<Error> {
     Ok(Error::conflict(
-        ConflictReason::UniqueKey,
+        ConflictReason::UniqueKey.as_str(),
         "the inventory already has a part with this manufacturer and MPN",
     )
     .with_hint("Use the id of the existing part, or correct the manufacturer or the MPN.")
@@ -838,7 +839,7 @@ fn check_duplicates(tx: &Tx<'_>, keys: &DuplicateKeys, allow_duplicate: bool) ->
         .take(MAX_CANDIDATES)
         .map(|id| load_summary(tx, *id))
         .collect::<Result<Vec<_>>>()?;
-    let error = Error::possible_duplicate(candidates);
+    let error = error::possible_duplicate(candidates);
     if ids.len() <= MAX_CANDIDATES {
         return Err(error);
     }

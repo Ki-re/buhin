@@ -2,6 +2,7 @@
 
 use axum::http::StatusCode;
 use axum::response::Response;
+use buhin_core::error;
 use buhin_core::model::Project;
 use buhin_core::money::Currency;
 use buhin_core::ops::projects::{
@@ -100,7 +101,7 @@ pub(super) fn update(request: &PageRequest, values: &Values) -> Page {
         Ok(reply) => reply.output.project.slug,
         // The first submit of this form changed what the patch is made from, so the second one
         // is another request, although the user sent the same form.
-        Err(error) if error.code() == ErrorCode::IdempotencyConflict => {
+        Err(error) if error.code() == ErrorCode::IDEMPOTENCY_CONFLICT => {
             let slug = values.get("slug");
             let saved = existing(request, slug)?.map(|project| form_values(&project));
             let is_same = |saved: &Values| {
@@ -121,7 +122,7 @@ pub(super) fn update_again(request: &PageRequest, values: &Values, failure: &Fai
     let slug = request.param("slug");
     let project = existing(request, slug)?;
     let is_reused =
-        matches!(failure, Failure::Op(one) if one.code() == ErrorCode::IdempotencyConflict);
+        matches!(failure, Failure::Op(one) if one.code() == ErrorCode::IDEMPOTENCY_CONFLICT);
     if project.is_none() && !is_reused {
         return Err(Error::not_found("project", slug).into());
     }
@@ -133,7 +134,7 @@ fn existing(request: &PageRequest, slug: &str) -> Result<Option<Project>> {
     let project = slug.to_owned();
     match request.run::<ProjectGet>(ProjectGetInput { project }) {
         Ok(reply) => Ok(Some(reply.output.project)),
-        Err(error) if error.code() == ErrorCode::NotFound => Ok(None),
+        Err(error) if error.code() == ErrorCode::NOT_FOUND => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -201,8 +202,7 @@ fn again_with(
     failure: &Failure,
     project: Option<&Project>,
 ) -> Page {
-    let is_changed =
-        matches!(failure, Failure::Op(one) if one.code() == ErrorCode::RevisionConflict);
+    let is_changed = matches!(failure, Failure::Op(one) if one.code() == error::REVISION_CONFLICT);
     // Without a revision nobody knows whether it was changed, so the form shows what is stored
     // before it can replace that.
     let is_unknown = revision(values).is_err();

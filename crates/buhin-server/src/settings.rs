@@ -241,7 +241,7 @@ mod tests {
             let mut args = ServeArgs::default();
             mutate(&mut args);
             let error = Settings::from_args(args).unwrap_err();
-            assert_eq!(error.code(), ErrorCode::InvalidInput);
+            assert_eq!(error.code(), ErrorCode::INVALID_INPUT);
             assert_eq!(error.details()["field"], expected_field);
         };
         check_bad(|a| a.max_package_mib = 0, "max_package_mib");

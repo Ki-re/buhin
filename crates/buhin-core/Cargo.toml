@@ -16,22 +16,22 @@ testkit = ["dep:tempfile"]
 registry = ["dep:ureq", "dep:rustls"]
 
 [dependencies]
+dodai.workspace = true
 rusqlite.workspace = true
 rustls = { workspace = true, optional = true }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_path_to_error.workspace = true
 sha2.workspace = true
 tempfile = { workspace = true, optional = true }
-thiserror.workspace = true
-time.workspace = true
 ureq = { workspace = true, optional = true }
 uuid.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+dodai = { workspace = true, features = ["testkit"] }
 proptest.workspace = true
+serde_path_to_error.workspace = true
 tempfile.workspace = true
 
 [lints]

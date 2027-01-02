@@ -7,8 +7,9 @@ use axum::http::header::{CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use buhin_core::error;
 use buhin_core::op::{CallMeta, Idempotency, OpKind, Operation, Paths};
-use buhin_core::{Buhin, Error, ErrorCode, Result, validate};
+use buhin_core::{Env, Error, ErrorCode, Result, validate};
 
 use serde_json::{Value, json};
 
@@ -36,7 +37,7 @@ pub(crate) fn is_api(path: &str) -> bool {
 
 /// An operation with a path would give a client the files of this machine, and one that uses the
 /// network would let a page make requests to other machines.
-fn served(operation: &Operation) -> bool {
+pub(crate) fn served(operation: &Operation<Env>) -> bool {
     match operation.paths {
         Paths::None => !operation.network,
         Paths::Reads | Paths::Writes => false,
@@ -44,7 +45,7 @@ fn served(operation: &Operation) -> bool {
 }
 
 async fn list() -> Response {
-    let operations = Buhin::registry().iter();
+    let operations = buhin_core::ops::registry().iter();
     let items: Vec<_> = operations
         .filter(|operation| served(operation))
         .map(describe)
@@ -53,7 +54,7 @@ async fn list() -> Response {
     respond(StatusCode::OK, json!({ "items": items, "total": total }))
 }
 
-fn describe(operation: &Operation) -> Value {
+fn describe(operation: &Operation<Env>) -> Value {
     let (kind, key_required) = match operation.kind {
         OpKind::Read => ("read", false),
         OpKind::Write { idempotency } => ("write", idempotency == Idempotency::Required),
@@ -68,16 +69,16 @@ fn describe(operation: &Operation) -> Value {
 }
 
 async fn call(State(app): State<App>, request: Request) -> Response {
-    if !is_json(request.headers()) {
+    if !has_type(request.headers(), "application/json") {
         let error = Error::invalid_input("content-type", "the body must be application/json")
             .with_hint("Send the header Content-Type: application/json.");
         return error_response(StatusCode::UNSUPPORTED_MEDIA_TYPE, &error);
     }
     // Operation names need no percent-encoding, so an encoded one is no operation.
     let op = request.uri().path().rsplit('/').next().unwrap_or_default();
-    let operation = Buhin::registry().get(op).filter(|op| served(op));
+    let operation = buhin_core::ops::registry().get(op).filter(|op| served(op));
     let Some(operation) = operation else {
-        return failure(&Error::unknown_op(op));
+        return failure(&Error::unknown_op());
     };
     let meta = match meta(request.headers()) {
         Ok(meta) => meta,
@@ -85,7 +86,7 @@ async fn call(State(app): State<App>, request: Request) -> Response {
     };
     let body = match Bytes::from_request(request, &()).await {
         Ok(body) => body,
-        Err(rejection) => return unreadable(rejection.status()),
+        Err(rejection) => return unreadable(rejection.status(), MAX_CALL),
     };
     let name = operation.name;
     answer(move || {
@@ -94,7 +95,7 @@ async fn call(State(app): State<App>, request: Request) -> Response {
             Error::invalid_input("input", rejection.body_text())
                 .with_hint("Send a JSON object; `{}` when the operation needs no input.")
         })?;
-        Buhin::open(app.home())?.call(name, input, &meta)
+        buhin_core::open(app.home())?.call(name, input, &meta)
     })
     .await
 }
@@ -108,10 +109,10 @@ async fn answer(work: impl FnOnce() -> Result<Value> + Send + 'static) -> Respon
 }
 
 /// Another content type is one that a page of another site can send without asking first.
-fn is_json(headers: &HeaderMap) -> bool {
+pub(crate) fn has_type(headers: &HeaderMap, expected: &str) -> bool {
     only(headers, &CONTENT_TYPE)
         .and_then(|value| value.split(';').next())
-        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("application/json"))
+        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case(expected))
 }
 
 fn meta(headers: &HeaderMap) -> Result<CallMeta> {
@@ -133,32 +134,27 @@ fn meta(headers: &HeaderMap) -> Result<CallMeta> {
     })
 }
 
-fn unreadable(status: StatusCode) -> Response {
+pub(crate) fn unreadable(status: StatusCode, limit: usize) -> Response {
     let message = if status == StatusCode::PAYLOAD_TOO_LARGE {
-        format!("the body is larger than {} MiB", MAX_CALL / (1024 * 1024))
+        format!("the body is larger than {} MiB", limit / (1024 * 1024))
     } else {
         "the body could not be read".to_owned()
     };
     error_response(status, &Error::invalid_input("input", message))
 }
 
-fn status(code: ErrorCode) -> StatusCode {
+pub(crate) fn status(code: ErrorCode) -> StatusCode {
     match code {
-        ErrorCode::InvalidInput | ErrorCode::IdempotencyKeyRequired => StatusCode::BAD_REQUEST,
-        ErrorCode::UnknownOp | ErrorCode::NotFound => StatusCode::NOT_FOUND,
-        ErrorCode::Conflict
-        | ErrorCode::PossibleDuplicate
-        | ErrorCode::RevisionConflict
-        | ErrorCode::IdempotencyConflict
-        | ErrorCode::InsufficientStock => StatusCode::CONFLICT,
-        ErrorCode::Busy => StatusCode::SERVICE_UNAVAILABLE,
-        // No served operation reaches a registry.
-        ErrorCode::Unavailable
-        | ErrorCode::Unauthorized
-        | ErrorCode::Store
-        | ErrorCode::Io
-        | ErrorCode::PackageInvalid
-        | ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        ErrorCode::INVALID_INPUT | ErrorCode::IDEMPOTENCY_KEY_REQUIRED => StatusCode::BAD_REQUEST,
+        ErrorCode::UNKNOWN_OP | ErrorCode::NOT_FOUND => StatusCode::NOT_FOUND,
+        ErrorCode::CONFLICT
+        | error::POSSIBLE_DUPLICATE
+        | error::REVISION_CONFLICT
+        | ErrorCode::IDEMPOTENCY_CONFLICT
+        | error::INSUFFICIENT_STOCK => StatusCode::CONFLICT,
+        ErrorCode::BUSY => StatusCode::SERVICE_UNAVAILABLE,
+        // Also the codes of a registry and of a package, which no served operation returns.
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
@@ -169,7 +165,7 @@ fn failure(error: &Error) -> Response {
 
 pub(crate) fn error_response(status: StatusCode, error: &Error) -> Response {
     let mut response = respond(status, error);
-    if error.code() == ErrorCode::Busy {
+    if error.code() == ErrorCode::BUSY {
         let seconds = HeaderValue::from_static("1");
         response.headers_mut().insert(RETRY_AFTER, seconds);
     }
@@ -247,7 +243,7 @@ mod tests {
 
     #[test]
     fn every_code_has_its_status() {
-        for code in ErrorCode::ALL {
+        for code in error::CODES {
             let expected = match code.as_str() {
                 "invalid_input" | "idempotency_key_required" => 400,
                 "unknown_op" | "not_found" => 404,
@@ -272,7 +268,7 @@ mod tests {
         assert_eq!(busy.headers()[RETRY_AFTER], "1");
         for error in [
             Error::io("x"),
-            Error::unavailable(UnavailableReason::Busy, "x"),
+            error::unavailable(UnavailableReason::Busy, "x"),
         ] {
             assert!(!failure(&error).headers().contains_key(RETRY_AFTER));
         }
@@ -280,16 +276,15 @@ mod tests {
 
     #[test]
     fn an_operation_with_a_path_or_the_network_is_not_served() {
-        let mut operation = Buhin::registry().get("part_get").unwrap().clone();
-        for (paths, network, expected) in [
-            (Paths::None, false, true),
-            (Paths::None, true, false),
-            (Paths::Reads, false, false),
-            (Paths::Writes, false, false),
+        for (name, paths, network, expected) in [
+            ("part_get", Paths::None, false, true),
+            ("registry_list", Paths::None, true, false),
+            ("attachment_add", Paths::Reads, false, false),
+            ("attachment_export", Paths::Writes, false, false),
         ] {
-            operation.paths = paths;
-            operation.network = network;
-            assert_eq!(served(&operation), expected, "{paths:?} {network}");
+            let operation = buhin_core::ops::registry().get(name).unwrap();
+            assert_eq!((operation.paths, operation.network), (paths, network));
+            assert_eq!(served(operation), expected, "{name}");
         }
     }
 }

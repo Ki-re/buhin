@@ -191,6 +191,42 @@ local filesystem paths are kept off HTTP; the web view provides file upload and
 download instead. Full details are in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 7.
 
+## One inventory on several computers
+
+One computer has the inventory and runs `buhin serve`. On the others, the command line,
+`buhin batch` and `buhin mcp` use it instead of an inventory of their own. Both sides
+need v0.4.0 or later. [docs/REMOTE.md](docs/REMOTE.md) has every step, with Docker, a proxy, and
+how to move the inventory you have.
+
+On the computer with the inventory, serve it behind a proxy that has a TLS certificate and
+passes the `Host` header on. The proxy must accept request bodies of 300 MiB, for files; some
+accept only 1 MiB unless you raise the limit. Give `buhin serve` a token of at least 32
+characters, such as the output of `openssl rand -hex 32`, in the variable `BUHIN_TOKEN`:
+
+```sh
+buhin serve --bind 0.0.0.0:7341 --public-origin https://buhin.example.com
+```
+
+On every other computer, set `BUHIN_URL` to that address and `BUHIN_TOKEN` to the same token.
+For an MCP client, put both in the environment of the server:
+
+```json
+{ "mcpServers": { "buhin": {
+  "command": "buhin", "args": ["mcp"],
+  "env": { "BUHIN_URL": "https://buhin.example.com", "BUHIN_TOKEN": "<token>" }
+} } }
+```
+
+Calls then work as before, and none of them opens or creates an inventory on the computer itself.
+If the server cannot be used, the call fails. `--home` selects a local inventory for one call.
+Paths are those of the computer that makes the call: its files are sent, at most 256 MiB each, and
+exports are written there.
+
+`registry_*` operations are not available this way, because registries and their tokens belong to the
+computer with the inventory.
+
+## Building without the web server
+
 To build the CLI and MCP binary without the web server (cargo feature `web`, on
 by default):
 
@@ -252,7 +288,7 @@ they never drift apart. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Status
 
-`v0.3.1` is released. Further work is tracked in [docs/SPEC.md](docs/SPEC.md)
+`v0.4.0` is released. Further work is tracked in [docs/SPEC.md](docs/SPEC.md)
 and GitHub issues.
 
 | Milestone | Scope | State |
@@ -260,6 +296,7 @@ and GitHub issues.
 | v0.1 | Local store, CLI, MCP server, `.buhin` sharing, BOM export | released (v0.1.0): local store, CLI, `buhin batch`, MCP server, BOM export and `.buhin` packages |
 | v0.2 | Self-hosted web view and HTTP API | released (v0.2.0): self-hosted web view, HTTP API and `buhin serve` |
 | v0.3 | Server and marketplace for published components | released (v0.3.0): `buhin-server` registry server, client `registry_*` operations, Dockerfile, and operator guide |
+| v0.4 | Remote store: one inventory for several computers | released (v0.4.0): the command line and MCP use the store of a `buhin serve`, with files; `registry_*` stays on the machine that has the store |
 
 These operations exist today:
 
@@ -282,6 +319,7 @@ These operations exist today:
 - [Architecture](docs/ARCHITECTURE.md) — primitives, schema, operations
 - [`.buhin` format](docs/FORMAT.md) — the sharing file format
 - [Registry server](docs/SERVER.md) — specification of the v0.3 marketplace
+- [Remote inventory](docs/REMOTE.md) — running `buhin serve` on a server and moving your inventory to it
 - [Operator guide](docs/OPERATOR.md) — deploying, securing, backing up, and upgrading `buhin-server`
 - [Design system](docs/DESIGN.md) — components and rules of the web view
 - [Contributing](CONTRIBUTING.md) — how to set up, find a task and send a change

@@ -2,22 +2,23 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dodai::text_enum;
 use rusqlite::params;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::bom::{self, BomRequest, CostedBom, LineRequest};
-use crate::error::{Error, Result};
+use crate::error::{self, Error, Result};
 use crate::id::{OfferId, PartId, ProjectId};
 use crate::model::{self, BomLine, MovementReason, Part, Project, ProjectStatus};
 use crate::money::Currency;
 use crate::normalize;
-use crate::op::{Idempotency, Op, OpKind, Paths, Tx};
+use crate::op::{Idempotency, Op, OpKind, Paths};
 use crate::store::ledger::{self, Movement};
 use crate::store::parts::load_part;
 use crate::store::projects::resolve_project;
-use crate::text::text_enum;
 use crate::validate;
+use crate::{Env, Tx};
 
 fn one_build() -> i64 {
     1
@@ -73,7 +74,7 @@ pub struct BomSetLinesOutput {
     pub total: usize,
 }
 
-impl Op for BomSetLines {
+impl Op<Env> for BomSetLines {
     const NAME: &'static str = "bom_set_lines";
     const DESCRIPTION: &'static str = "Add parts to the bill of materials of a project, or change \
         their lines. The usual flow: project_create, then bom_set_lines with every part the \
@@ -211,7 +212,7 @@ pub struct BomRemoveLinesOutput {
     pub total: usize,
 }
 
-impl Op for BomRemoveLines {
+impl Op<Env> for BomRemoveLines {
     const NAME: &'static str = "bom_remove_lines";
     const DESCRIPTION: &'static str = "Remove parts from the bill of materials of a project. \
         Parts that have no line in it are ignored. Stock that the project already took stays \
@@ -283,7 +284,7 @@ pub struct BomProject {
     pub status: ProjectStatus,
 }
 
-impl Op for BomGet {
+impl Op<Env> for BomGet {
     const NAME: &'static str = "bom_get";
     const DESCRIPTION: &'static str = "Read the bill of materials of a project with availability \
         and costs for `builds` builds. Each line has what is required, what the project already \
@@ -361,7 +362,7 @@ pub struct BomExportOutput {
     pub content: String,
 }
 
-impl Op for BomExport {
+impl Op<Env> for BomExport {
     const NAME: &'static str = "bom_export";
     const DESCRIPTION: &'static str = "Get the costed bill of materials of a project as text: \
         `csv` for a spreadsheet, `markdown` for a document, `json` for a program (the same as \
@@ -443,7 +444,7 @@ pub struct BomShortage {
     pub shortage: i64,
 }
 
-impl Op for BomAllocate {
+impl Op<Env> for BomAllocate {
     const NAME: &'static str = "bom_allocate";
     const DESCRIPTION: &'static str = "Take the parts of a project's bill of materials from the \
         stock. This removes them from the shelf, so call it only when the user really builds the \
@@ -492,7 +493,7 @@ impl Op for BomAllocate {
             })
             .collect();
         if !input.partial && !shortages.is_empty() {
-            return Err(Error::insufficient_stock(shortages).with_hint(
+            return Err(error::insufficient_stock(shortages).with_hint(
                 "Send `partial: true` to take what is there, or lower `builds`. If more of them \
                  are really there, record them first with `stock_add` and the reason `purchase`.",
             ));

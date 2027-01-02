@@ -1,19 +1,20 @@
 //! Projects.
 
+use dodai::text_enum;
 use rusqlite::params;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{ConflictReason, Error, Result};
+use crate::error::{self, ConflictReason, Error, Result};
 use crate::model::{Project, ProjectStatus};
 use crate::money::Currency;
 use crate::normalize;
-use crate::op::{Idempotency, Op, OpKind, Paths, Tx};
+use crate::op::{Idempotency, Op, OpKind, Paths};
 use crate::patch::{Patch, non_null};
 use crate::store::ledger;
 use crate::store::projects::{count_projects, find_project, list_projects, resolve_project};
-use crate::text::text_enum;
 use crate::validate;
+use crate::{Env, Tx};
 
 pub use crate::store::ledger::ProjectAllocation;
 
@@ -45,7 +46,7 @@ pub struct ProjectCreateOutput {
     pub project: Project,
 }
 
-impl Op for ProjectCreate {
+impl Op<Env> for ProjectCreate {
     const NAME: &'static str = "project_create";
     const DESCRIPTION: &'static str = "Create a project that parts are used for. Other \
         operations then accept its id or its slug. If the slug is taken, the error has the \
@@ -149,7 +150,7 @@ pub struct ProjectListOutput {
     pub total: i64,
 }
 
-impl Op for ProjectList {
+impl Op<Env> for ProjectList {
     const NAME: &'static str = "project_list";
     const DESCRIPTION: &'static str = "List the projects by slug, optionally those whose name or \
         slug contains `query`. Archived projects are left out unless `status` asks for them. Look \
@@ -216,7 +217,7 @@ pub struct ProjectGetOutput {
     pub allocations: Vec<ProjectAllocation>,
 }
 
-impl Op for ProjectGet {
+impl Op<Env> for ProjectGet {
     const NAME: &'static str = "project_get";
     const DESCRIPTION: &'static str = "Read a project by id or slug: its fields, the number of \
         its BOM lines, and the parts it has taken from the stock and not returned. `stock_log` \
@@ -301,7 +302,7 @@ pub struct ProjectUpdateOutput {
     pub project: Project,
 }
 
-impl Op for ProjectUpdate {
+impl Op<Env> for ProjectUpdate {
     const NAME: &'static str = "project_update";
     const DESCRIPTION: &'static str = "Change a project: only the fields in `patch` change, and \
         `null` clears `description` or `currency`. Archive a finished project with `status: \
@@ -341,7 +342,7 @@ impl Op for ProjectUpdate {
         if let Some(expected) = input.expected_revision
             && expected != stored.revision
         {
-            return Err(Error::revision_conflict(expected, stored.revision));
+            return Err(error::revision_conflict(expected, stored.revision));
         }
         if let Some(slug) = &patch.slug
             && let Some(existing) = find_project(tx, slug)?
@@ -401,7 +402,7 @@ fn check_slug(field: &str, slug: &str) -> Result<()> {
 
 fn slug_taken(existing: Project) -> Error {
     Error::conflict(
-        ConflictReason::UniqueKey,
+        ConflictReason::UniqueKey.as_str(),
         format!("there is already a project `{}`", existing.slug),
     )
     .with_hint("Use the existing project, or send another slug.")

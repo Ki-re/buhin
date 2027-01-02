@@ -4,9 +4,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use buhin_core::op::{CallMeta, Idempotency, Op, OpKind, Paths, Tx};
+use buhin_core::op::{CallMeta, Idempotency, Op, OpKind, Paths};
 use buhin_core::ops::bom::{BomGetInput, BomRemoveLinesOutput};
-use buhin_core::{Buhin, Error, Result};
+use buhin_core::{Env, Error, Result, Tx};
 
 use super::http::Site;
 
@@ -18,7 +18,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-impl Op for Hold {
+impl Op<Env> for Hold {
     const NAME: &'static str = "test_hold";
     const DESCRIPTION: &'static str = "Holds the write lock until the test has its answers.";
     const KIND: OpKind = OpKind::Write {
@@ -53,7 +53,7 @@ pub fn while_busy<T>(site: &Site, act: impl FnOnce() -> T) -> T {
             actor: "test".into(),
             idempotency_key: None,
         };
-        Buhin::open(&home)
+        buhin_core::open(&home)
             .unwrap()
             .run::<Hold>(input, &meta)
             .unwrap_err()
