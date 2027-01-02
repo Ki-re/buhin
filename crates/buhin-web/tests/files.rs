@@ -18,6 +18,8 @@ use axum::middleware::map_response;
 use axum::response::Response;
 use buhin_core::Error;
 use buhin_core::home::{self, Home};
+use buhin_core::ops::attachments::{AttachmentExport, AttachmentExportInput};
+use buhin_core::ops::projects::{ProjectGet, ProjectGetInput};
 use buhin_web::page::{Failure, Notice, get, html, redirect};
 use buhin_web::problem::{Answer as Shown, ControlPlace, FormPlace, answer};
 use buhin_web::temp::TempFile;
@@ -28,7 +30,7 @@ use http_body_util::channel::Channel;
 use maud::html as markup;
 use tokio::sync::oneshot;
 
-use support::forms::{Part, multipart};
+use support::forms::{Part, UNKNOWN, multipart};
 use support::http::{Answer, Site, set};
 
 #[test]
@@ -262,6 +264,38 @@ fn a_file_error_shows_no_path() {
         assert!(!answer.text().contains("tmp"), "{}", answer.text());
     }
     site.assert_consistent();
+}
+
+/// Else the path of the input would be used, or the file ignored without a word.
+#[test]
+fn a_page_gives_a_file_to_an_operation_with_a_path_only() {
+    let without = get(|request| {
+        let input = AttachmentExportInput {
+            attachment_id: UNKNOWN.parse()?,
+            dest: "a.txt".to_owned(),
+            overwrite: false,
+        };
+        let error = request.run::<AttachmentExport>(input).unwrap_err();
+        assert!(error.message().contains("without a file"), "{error}");
+        Err(error.into())
+    });
+    let with = get(|request| {
+        let input = ProjectGetInput {
+            project: "a".to_owned(),
+        };
+        let file = request.home().root().join("a.txt");
+        let error = request.run_with_file::<ProjectGet>(&file, input);
+        let error = error.unwrap_err();
+        assert_eq!(error.details()["field"], "file", "{error}");
+        Err(error.into())
+    });
+    let site = Site::with(
+        Router::new()
+            .route("/without", without)
+            .route("/with", with),
+    );
+    assert_eq!(site.get("/without").status, 500);
+    assert_eq!(site.get("/with").status, 422);
 }
 
 #[test]

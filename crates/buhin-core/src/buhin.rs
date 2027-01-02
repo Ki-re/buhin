@@ -42,7 +42,7 @@ impl Env {
 
     /// The same for one call of an operation with a path, which then uses the file `stand_in`
     /// instead of the path of its input. See `Files::stand_in` for what such a file has to be.
-    pub fn with_stand_in(&self, stand_in: PathBuf) -> Self {
+    fn with_stand_in(&self, stand_in: PathBuf) -> Self {
         let mut env = self.clone();
         env.files.stand_in = Some(stand_in);
         env

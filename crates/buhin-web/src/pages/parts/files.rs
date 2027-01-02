@@ -99,7 +99,7 @@ pub(super) fn add(
         notes: values.get("notes").to_owned(),
     };
     let added = request.run_with_file::<AttachmentAdd>(upload.path(), input)?;
-    let target = format!("/parts/{}", added.output.part_id);
+    let target = format!("/parts/{}", added.part_id);
     Ok(redirect(target, Notice::Saved)?)
 }
 

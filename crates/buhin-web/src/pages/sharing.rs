@@ -238,13 +238,13 @@ fn read_import(values: &Values, filename: &str) -> Result<PackageImportInput, Fa
 fn import(request: &PageRequest, values: &Values, upload: &Upload) -> Result<Response, Failure> {
     let input = read_import(values, upload.filename())?;
     let imported = request.run_with_file::<PackageImport>(upload.path(), input)?;
-    Ok(result::imported(&imported.output))
+    Ok(result::imported(&imported))
 }
 
 fn check(request: &PageRequest, values: &Values, upload: &Upload) -> Result<Response, Failure> {
     let input = read_import(values, upload.filename())?;
     let checked = request.run_with_file::<PackageInspect>(upload.path(), input)?;
-    Ok(result::checked(&checked.output))
+    Ok(result::checked(&checked))
 }
 
 fn import_again(
