@@ -194,8 +194,8 @@ download instead. Full details are in
 ## One inventory on several computers
 
 One computer has the inventory and runs `buhin serve`. On the others, the command line,
-`buhin batch` and `buhin mcp` use it instead of an inventory of their own. This is newer than
-v0.3.1; both sides need a build that has it. [docs/REMOTE.md](docs/REMOTE.md) has every step,
+`buhin batch` and `buhin mcp` use it instead of an inventory of their own. Both sides
+need v0.4.0 or later. [docs/REMOTE.md](docs/REMOTE.md) has every step,
 with Docker, a proxy, and how to move the inventory you have.
 
 On the computer with the inventory, serve it behind a proxy that has a TLS certificate and
@@ -288,7 +288,7 @@ they never drift apart. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Status
 
-`v0.3.1` is released. Further work is tracked in [docs/SPEC.md](docs/SPEC.md)
+`v0.4.0` is released. Further work is tracked in [docs/SPEC.md](docs/SPEC.md)
 and GitHub issues.
 
 | Milestone | Scope | State |
