@@ -621,8 +621,14 @@ The body is the error object of ARCHITECTURE section 6.
 `details.limit` is always a name of section 5.4, in the unit of that name.
 `Retry-After` is in whole seconds and equals `details.retry_after_s`. Messages name
 fields, pointers and limits, never file paths of the server and never text from a
-package, as section 3 defines for the reader. A refused upload is answered without waiting for the rest of the body, and
-the connection is closed.
+package, as section 3 defines for the reader. A refused upload is answered without waiting
+for the rest of the body, and the connection is closed. So that a client that is still
+sending gets the answer and not a reset, the server reads and drops what arrives before it
+closes: for at most 30 seconds in total and at most `max_package_bytes` plus 8 MiB, without an
+upload permit or a temporary file. A client that sends more than that, or more slowly, can
+still see a reset. A refusal that comes before the body of a request with
+`Expect: 100-continue` is read is not followed by any reading, and `100 Continue` is not
+sent.
 
 ### 5.3 Shared shapes
 

@@ -5,10 +5,11 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::time::Duration;
 
 use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::{ConnectInfo, Path as AxumPath, Request, State};
-use axum::http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE};
+use axum::http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, EXPECT};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use buhin_core::error::{self, ConflictReason, Error, Result};
@@ -38,6 +39,9 @@ use crate::settings::Settings;
 const PACKAGE_MEDIA_TYPE: &str = "application/vnd.buhin.package+zip";
 const MAX_SUMMARY_BYTES: usize = 64 * 1024;
 const MAX_WARNINGS: usize = 100;
+/// How far past the package limit a refused upload is still read, so that a client with a
+/// package a little too large gets the answer.
+const DISCARD_OVER_LIMIT: u64 = 8 * 1024 * 1024;
 
 /// RAII guard that removes a temporary upload file unless disarmed after a successful rename.
 struct TempUpload {
@@ -81,11 +85,46 @@ pub async fn publish(
     log_meta.set_route("/api/v1/packages");
 
     let (parts, mut body) = request.into_parts();
-    match publish_inner(&state, &parts.headers, peer, &mut body, &log_meta).await {
+    let mut body_read = false;
+    let result = publish_inner(
+        &state,
+        &parts.headers,
+        peer,
+        &mut body,
+        &mut body_read,
+        &log_meta,
+    );
+    match result.await {
         Ok((status, published)) => json_response(status, &published),
-        // Every refused upload answers without draining the body and closes the connection.
-        Err(error) => error.closing().into_response_with_log(&state),
+        // Every refused upload is answered at once and closes the connection.
+        Err(error) => {
+            // A client that waits for `100 Continue` has sent nothing, and reading could ask for it.
+            if body_read || !parts.headers.contains_key(EXPECT) {
+                let max_bytes = state
+                    .settings
+                    .max_package_bytes
+                    .saturating_add(DISCARD_OVER_LIMIT);
+                // In a task of its own, so that the answer does not wait for it.
+                tokio::spawn(discard(body, max_bytes, state.settings.upload_pause));
+            }
+            error.closing().into_response_with_log(&state)
+        }
     }
+}
+
+/// Reads and drops what the client of a refused upload still sends: closing with unread
+/// bytes resets the connection, and the client can lose the answer.
+async fn discard(mut body: Body, mut max_bytes: u64, max_time: Duration) {
+    let read = async {
+        while let Some(Ok(chunk)) = next_data_chunk(&mut body).await {
+            let Some(left) = max_bytes.checked_sub(chunk.len() as u64) else {
+                break;
+            };
+            max_bytes = left;
+        }
+    };
+    // Reaching the time limit is a normal end: the connection closes either way.
+    let _ = timeout(max_time, read).await;
 }
 
 async fn publish_inner(
@@ -93,6 +132,7 @@ async fn publish_inner(
     headers: &HeaderMap,
     peer: std::net::SocketAddr,
     body: &mut Body,
+    body_read: &mut bool,
     log_meta: &LogMeta,
 ) -> std::result::Result<(StatusCode, Published), HttpError> {
     // Pre-body checks in SERVER section 4.5 order:
@@ -110,6 +150,7 @@ async fn publish_inner(
     // Step 1: stream request body into tmp/<uuid> with size cap and idle/total timeouts.
     let temp_path = state.home.tmp().join(Uuid::now_v7().to_string());
     let temp_guard = TempUpload::new(temp_path.clone());
+    *body_read = true;
     let file_size = receive_upload(body, &temp_path, &state.settings).await?;
 
     // Steps 2-6: validate and commit on blocking pool. Move `permit` into the blocking task so
