@@ -499,11 +499,11 @@ pub struct CallMeta { pub actor: String, pub idempotency_key: Option<String> }
 pub struct Reply<T> { pub output: T, pub replayed: bool }
 ```
 
-A *stand-in* is a file that an operation with a path uses instead of the path of its input:
-`Env::with_stand_in` gives the `Env` for such a call. It is trusted: a transport sets it to a file of
+A *stand-in* is a file that an operation with a path uses instead of the path of its input.
+`call_with_stand_in` is the only way to give one. It is trusted: a transport sets it to a file of
 its own, never to a path that came with a request, and sets one for every operation with a path, also
-when no file came. It is no part of the request hash. `call_with_stand_in` calls an operation by its
-name with one; when the `PATHS` of the operation is `None`, that is `invalid_input` for the field
+when no file came. It is no part of the request hash. The function calls an
+operation by its name; when the `PATHS` of the operation is `None`, that is `invalid_input` for the field
 `file`.
 
 What the engine does for every call, so operations do not:

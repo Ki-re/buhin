@@ -422,6 +422,37 @@ fn only_an_operation_with_a_path_takes_a_stand_in() {
     assert_store_consistent(home.home());
 }
 
+/// The types that a schema accepts. Nothing for one that does not say it.
+fn types(schema: &Value) -> Vec<&str> {
+    if let Some(branches) = schema["anyOf"].as_array().or(schema["oneOf"].as_array()) {
+        return branches.iter().flat_map(types).collect();
+    }
+    match &schema["type"] {
+        Value::Array(types) => types.iter().filter_map(Value::as_str).collect(),
+        name => name.as_str().into_iter().collect(),
+    }
+}
+
+/// The command line reads `key=value` as text when the schema of the field accepts a string, else
+/// as JSON. So a field that accepts a string as well as another value cannot get the other one.
+#[test]
+fn every_input_field_of_the_registry_is_a_string_or_json() {
+    let mut unclear = Vec::new();
+    for operation in buhin_core::ops::registry().iter() {
+        let fields = operation.input_schema["properties"].as_object();
+        for (name, schema) in fields.into_iter().flatten() {
+            let types = types(schema);
+            let is_text = types.contains(&"string");
+            let is_other = types.iter().any(|name| !["string", "null"].contains(name));
+            if is_text == is_other {
+                unclear.push(format!("{}.{name}", operation.name));
+            }
+        }
+    }
+    // An amount means the same as a text and as a number.
+    assert_eq!(unclear, ["stock_add.unit_cost"]);
+}
+
 /// The engine rolls a read back, so what one writes would be lost without an error.
 #[test]
 fn no_read_writes() {

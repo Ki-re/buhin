@@ -17,8 +17,8 @@ use axum::http::{HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::MethodRouter;
 use buhin_core::home::Home;
-use buhin_core::op::{CallMeta, Op, OpKind, Reply};
-use buhin_core::{Buhin, Env, Error, Result, validate};
+use buhin_core::op::{CallMeta, Op, OpKind, Paths, Reply};
+use buhin_core::{Buhin, Env, Error, Result, call_with_stand_in, validate};
 use maud::Html;
 use tokio::time::timeout;
 
@@ -151,23 +151,32 @@ impl PageRequest {
         })
     }
 
-    /// Calls an operation, a write with the idempotency key of the form. A page that is only
-    /// looked at cannot write.
+    /// Calls an operation without a path, a write with the idempotency key of the form. A page that
+    /// is only looked at cannot write.
     pub fn run<O: Op<Env>>(&self, input: O::Input) -> Result<Reply<O::Output>> {
-        self.run_in::<O>(self.buhin.env(), input)
+        if O::PATHS != Paths::None {
+            return Err(Error::internal(format!(
+                "a page called `{}`, which takes a path, without a file",
+                O::NAME
+            )));
+        }
+        self.buhin.run::<O>(input, &self.meta::<O>()?)
     }
 
-    /// The same for an operation with a path, which uses `file` instead of it. An operation does
-    /// not write into the store, nor open a file on a network drive, at the path of a caller.
-    pub fn run_with_file<O: Op<Env>>(
-        &self,
-        file: &Path,
-        input: O::Input,
-    ) -> Result<Reply<O::Output>> {
-        self.run_in::<O>(&self.buhin.env().with_stand_in(file.to_owned()), input)
+    /// The same for an operation with a path. `file` is a temporary file of this server; the path
+    /// in `input` is only a name.
+    pub fn run_with_file<O: Op<Env>>(&self, file: &Path, input: O::Input) -> Result<O::Output> {
+        let meta = self.meta::<O>()?;
+        let unusable = |error: serde_json::Error| {
+            Error::internal(format!("cannot pass on the data of `{}`: {error}", O::NAME))
+        };
+        let input = serde_json::to_value(input).map_err(unusable)?;
+        let file = Some(file.to_owned());
+        let output = call_with_stand_in(&self.buhin, O::NAME, input, &meta, file)?;
+        serde_json::from_value(output).map_err(unusable)
     }
 
-    fn run_in<O: Op<Env>>(&self, env: &Env, input: O::Input) -> Result<Reply<O::Output>> {
+    fn meta<O: Op<Env>>(&self) -> Result<CallMeta> {
         if O::KIND != OpKind::Read && !self.at().write {
             let message = format!(
                 "a page called `{}`, which writes, for a GET request",
@@ -175,11 +184,10 @@ impl PageRequest {
             );
             return Err(Error::internal(message));
         }
-        let meta = CallMeta {
+        Ok(CallMeta {
             actor: ACTOR.to_owned(),
             idempotency_key: self.key.clone(),
-        };
-        self.buhin.run_in::<O>(env, input, &meta)
+        })
     }
 
     /// A part of the address, such as `id` in `/parts/{id}`.
