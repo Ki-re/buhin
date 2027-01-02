@@ -125,6 +125,11 @@ Paths are those of the computer you work on. `attachment_add`, `package_inspect`
 `package_export` write the file they receive. If an export fails, there is no file, and you can
 repeat it.
 
+The path is not sent, but the server learns the name of the file and a hash of the path. The hash has
+no salt, so somebody who can read it there can confirm a path that they guess. As with a local
+inventory, a call that repeats an idempotency key with the same path returns the first answer, even
+if the file has changed: use a new key for a changed file.
+
 ## 5. Back up and update
 
 Back up with the server stopped, so that the copy is complete. Note the counts of `buhin store_info`
