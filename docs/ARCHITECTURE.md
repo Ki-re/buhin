@@ -1036,6 +1036,8 @@ never the cookie. An error is an ordinary JSON error with the status of the API 
   alone, and the server answers a call that it remembers. The stand-in is then a path where nothing
   exists, never none. When the server answers `io`, the error is that of the local file. Without a
   key, and for `package_inspect`, which nothing records, nothing is sent.
+  A file that becomes shorter or longer while it is sent is `io`: the client holds the last bytes
+  back, and the server does not run a call that is cut.
 - *Writes* (`attachment_export`, `package_export`). `dest` is sent empty. The operation writes to a
   stand-in, and the answer is the output and the file. `path` in the output is the name that the
   file gets in a directory, which only the operation knows; the client accepts only one that

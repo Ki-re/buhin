@@ -97,12 +97,25 @@ struct Body<'a> {
 impl Read for Body<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.is_used = true;
-        let Some(file) = self.file.as_mut().filter(|_| self.line.is_empty()) else {
+        let Some(file) = &mut self.file else {
             return self.line.read(buffer);
         };
-        let read = match file.read(buffer) {
+        let read = if self.line.is_empty() {
+            file.read(buffer)
+        } else {
+            self.line.read(buffer)
+        };
+        let read = match read {
             // The library would ask again for ever.
             Ok(0) if file.limit() > 0 => Err(ErrorKind::UnexpectedEof.into()),
+            // Before the last piece is handed over, because the server runs a call that is whole.
+            Ok(count) if count > 0 && self.line.is_empty() && file.limit() == 0 => {
+                match file.get_mut().read(&mut [0]) {
+                    Ok(0) => Ok(count),
+                    Ok(_) => Err(io::Error::other("it became longer")),
+                    Err(error) => Err(error),
+                }
+            }
             read => read,
         };
         if let Err(error) = &read {

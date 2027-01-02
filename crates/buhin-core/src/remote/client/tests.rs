@@ -665,22 +665,73 @@ fn a_file_that_is_gone_is_sent_for_only_when_the_call_can_be_a_repeated_one() {
 }
 
 #[test]
-fn a_file_that_shrinks_ends_the_request() {
+fn a_file_of_another_size_than_announced_ends_the_request() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("a");
     std::fs::write(&path, "12345").unwrap();
-    for (size, expected) in [(5, true), (3, true), (6, false)] {
+    // The last piece is held back, which for an empty file is the line.
+    for (size, sent, is_whole) in [
+        (5, "{}\n12345", true),
+        (6, "{}\n12345", false),
+        (3, "{}\n", false),
+        (0, "", false),
+    ] {
         let mut body = Body {
             line: b"{}\n",
             file: Some(File::open(&path).unwrap().take(size)),
             is_used: false,
             broken: None,
         };
-        let mut sent = Vec::new();
-        assert_eq!(body.read_to_end(&mut sent).is_ok(), expected);
-        assert_eq!(body.broken.is_none(), expected);
-        let most = usize::try_from(size.min(5)).unwrap();
-        assert_eq!(sent, [b"{}\n", &b"12345"[..most]].concat());
+        let mut bytes = Vec::new();
+        assert_eq!(body.read_to_end(&mut bytes).is_ok(), is_whole, "{size}");
+        assert_eq!(body.broken.is_none(), is_whole, "{size}");
+        assert_eq!(bytes, sent.as_bytes(), "{size}");
+    }
+}
+
+#[test]
+fn a_file_that_changes_while_it_is_sent_has_no_effect() {
+    for new_size in [0, 3, 7] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, "12345").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let changed = path.clone();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0_u64;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let line = line.trim().to_ascii_lowercase();
+                if let Some(value) = line.strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                if line.is_empty() {
+                    break;
+                }
+            }
+            // The client has announced the size and waits.
+            let file = File::options().write(true).open(changed).unwrap();
+            file.set_len(new_size).unwrap();
+            send(&mut stream, b"HTTP/1.1 100 Continue\r\n\r\n");
+            let mut body = Vec::new();
+            // The client may reset the connection.
+            let _ = reader.take(length).read_to_end(&mut body);
+            (length, body.len() as u64)
+        });
+        let remote = Remote::new(&url, None, Some(dir.path().join("home"))).unwrap();
+        let input = json!({"path": path.to_str().unwrap()});
+        let error = call_with(&remote, "attachment_add", &input, None).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::IO, "{new_size}: {error}");
+        assert!(!may_have_happened(&error), "{new_size}");
+        let (announced, received): (u64, u64) = server.join().unwrap();
+        assert!(
+            received < announced,
+            "{new_size}: {received} of {announced}"
+        );
     }
 }
 
