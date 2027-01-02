@@ -1,8 +1,6 @@
 //! Forms with a file (ARCHITECTURE section 7, rule 7).
 
-use std::fs::{File, OpenOptions};
 use std::future::poll_fn;
-use std::io::Write;
 use std::path::Path;
 use std::pin::pin;
 use std::sync::Arc;
@@ -19,10 +17,10 @@ use buhin_core::home::Home;
 use buhin_core::{Error, normalize};
 use http_body_util::BodyExt;
 
-use crate::app::{App, MAX_BODY, blocking, same_secret};
+use crate::app::{App, MAX_BODY, same_secret};
 use crate::page::{Failure, Incoming, MAX_FIELDS, PageRequest, Values, in_time, respond};
 use crate::problem;
-use crate::temp::TempFile;
+use crate::temp::{Arriving, TempFile};
 
 /// How much of a body may arrive while the next part is looked for. The parser keeps these bytes
 /// until the headers of the part are complete, and has no limit of its own.
@@ -230,38 +228,18 @@ async fn read_text(mut field: Field<'_>, left: &mut usize) -> Result<Vec<u8>, St
 
 /// Writes a file as it arrives. Dropping the future, because the client went away, removes it.
 async fn save(home: &Home, mut field: Field<'_>, max_bytes: u64) -> Result<TempFile, Stop> {
-    let home = home.clone();
-    let mut open = blocking(move || {
-        let temp = TempFile::new(&home)?;
-        let mut new = OpenOptions::new();
-        let file = new.write(true).create_new(true).open(temp.path());
-        Ok::<_, Error>(OpenFile {
-            file: file.map_err(cannot_write)?,
-            temp,
-        })
-    })
-    .await?;
+    let mut file = Arriving::new(home).await?;
     let mut size = 0_u64;
     while let Some(chunk) = in_time(field.chunk()).await?? {
         size = size.saturating_add(chunk.len() as u64);
         if size > max_bytes {
-            drop(open);
+            drop(file);
             discard(field).await?;
             return Err(Stop::Failed(Failure::TooLarge(max_bytes)));
         }
-        open = blocking(move || {
-            open.file.write_all(&chunk).map_err(cannot_write)?;
-            Ok::<_, Error>(open)
-        })
-        .await?;
+        file = file.write(chunk).await?;
     }
-    Ok(open.temp)
-}
-
-/// The file is closed before its path is removed, which Windows needs.
-struct OpenFile {
-    file: File,
-    temp: TempFile,
+    Ok(file.finish())
 }
 
 /// A browser shows the answer only after it has sent the form, so the rest is read until the
@@ -269,8 +247,4 @@ struct OpenFile {
 async fn discard(mut field: Field<'_>) -> Result<(), Stop> {
     while let Ok(Some(_)) = in_time(field.chunk()).await? {}
     Ok(())
-}
-
-fn cannot_write(error: std::io::Error) -> Error {
-    Error::io(format!("cannot save the uploaded file: {error}"))
 }

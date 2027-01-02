@@ -1,13 +1,15 @@
 //! Files of one request in the `tmp` directory of the store.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use axum::body::Bytes;
 use buhin_core::home::{self, Home};
 use buhin_core::{Error, Result};
 
-use crate::app::random_hex;
+use crate::app::{blocking, random_hex};
 
 const PREFIX: &str = "upload-";
 
@@ -44,6 +46,49 @@ impl Drop for TempFile {
     }
 }
 
+/// A file that arrives in pieces. It is removed when this is dropped, for example because the client
+/// went away.
+// Closed before its path is removed, which Windows needs.
+#[derive(Debug)]
+pub(crate) struct Arriving {
+    file: File,
+    temp: TempFile,
+}
+
+impl Arriving {
+    /// An empty file, which on Unix only the user of the server can read.
+    pub(crate) async fn new(home: &Home) -> Result<Self> {
+        let home = home.clone();
+        blocking(move || {
+            let temp = TempFile::new(&home)?;
+            let mut options = File::options();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let file = options.open(temp.path()).map_err(cannot_write)?;
+            Ok(Self { file, temp })
+        })
+        .await
+    }
+
+    pub(crate) async fn write(mut self, piece: Bytes) -> Result<Self> {
+        blocking(move || {
+            self.file.write_all(&piece).map_err(cannot_write)?;
+            Ok(self)
+        })
+        .await
+    }
+
+    /// The closed file.
+    pub(crate) fn finish(self) -> TempFile {
+        self.temp
+    }
+}
+
+fn cannot_write(error: std::io::Error) -> Error {
+    Error::io(format!("cannot save the uploaded file: {error}"))
+}
+
 /// Removes the files that a process left behind when it was killed.
 pub(crate) fn sweep_stale(home: &Home) {
     let Ok(entries) = fs::read_dir(home::tmp(home)) else {
@@ -66,7 +111,6 @@ pub(crate) fn sweep_stale(home: &Home) {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
     use std::time::SystemTime;
 
     use buhin_core::testkit::TestHome;
@@ -93,6 +137,29 @@ mod tests {
             sweep_stale(home.home());
             assert_eq!(tmp.join(name).exists(), stays, "{name}");
         }
+    }
+
+    #[test]
+    fn a_file_that_arrives_is_private_and_goes_with_its_guard() {
+        let home = TestHome::new();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut file = Arriving::new(home.home()).await.unwrap();
+            for piece in ["a", "", "bc"] {
+                file = file.write(piece.into()).await.unwrap();
+            }
+            let path = file.temp.path().to_owned();
+            assert_eq!(fs::read(&path).unwrap(), b"abc");
+            #[cfg(unix)]
+            {
+                let mode = std::os::unix::fs::MetadataExt::mode(&fs::metadata(&path).unwrap());
+                assert_eq!(mode & 0o777, 0o600);
+            }
+            drop(file);
+            assert!(!path.exists());
+        });
     }
 
     #[test]
