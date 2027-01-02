@@ -1,5 +1,5 @@
 //! What only a remote store has: which store is used, what is missing, and lost answers
-//! (SPEC R45 to R48, R50).
+//! (SPEC R45 to R50).
 #![cfg(test)]
 #![cfg(feature = "web")]
 
@@ -190,17 +190,10 @@ fn what_a_remote_store_does_not_offer_is_refused_without_asking() {
     let none = files.home().root().join("none");
     // There is nobody at this address, so an answer proves that nobody was asked.
     let url = "https://buhin.invalid";
-    let file = files.home().root().join("a.step");
-    fs::write(&file, "x").unwrap();
-    let path = format!("path={}", file.display());
-    for (arguments, hint) in [
-        (&["attachment_add", "part_id=x", &path][..], "web view"),
-        (&["package_inspect", &path], "web view"),
-        (&["registry_list"], "Registries"),
-        (&["registry_pull", "digest=x"], "Registries"),
-    ] {
+    for arguments in [&["registry_list"][..], &["registry_pull", "digest=x"]] {
         let error = finish(client(&none, url).args(arguments)).error(2, "unknown_op");
-        assert!(error["hint"].as_str().unwrap().contains(hint), "{error}");
+        let hint = error["hint"].as_str().unwrap();
+        assert!(hint.contains("Registries"), "{error}");
     }
     for command in [&["ops"][..], &["guide"], &["schema", "registry_list"]] {
         assert_eq!(finish(client(&none, url).args(command)).exit, 0);
@@ -274,17 +267,21 @@ fn lose_one_answer(server: &str) -> (String, thread::JoinHandle<String>) {
         (&client)
             .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
             .unwrap();
-        let mut line = String::new();
-        from_client.read_line(&mut line).unwrap();
+        let length = head.to_ascii_lowercase();
+        let (_, length) = length.split_once("content-length: ").unwrap();
+        let length = length.split_once('\r').unwrap().0.parse().unwrap();
+        let mut body = vec![0; length];
+        from_client.read_exact(&mut body).unwrap();
         // The server knows itself by its own address only, and ends after one answer.
         let head = head.replace(
             &format!("127.0.0.1:{port}\r\n"),
             &format!("{server}\r\nConnection: close\r\n"),
         );
-        upstream.write_all((head + &line).as_bytes()).unwrap();
+        upstream.write_all(head.as_bytes()).unwrap();
+        upstream.write_all(&body).unwrap();
         let mut answer = Vec::new();
         upstream.read_to_end(&mut answer).unwrap();
-        String::from_utf8(answer).unwrap()
+        String::from_utf8_lossy(&answer).into_owned()
     });
     (url, relay)
 }
@@ -306,6 +303,45 @@ fn a_lost_answer_is_repeated_with_its_key_without_a_second_effect() {
 
     assert_eq!(setup.run(&add).json()["replayed"], true);
     assert_eq!(on_hand(home, &part), 1);
+    setup.close();
+}
+
+#[test]
+fn a_lost_answer_to_a_call_with_a_file_is_repeated_without_a_second_effect() {
+    let setup = Setup::new();
+    let home = setup.store.home().root();
+    let part = format!("part_id={}", add_part(home, "Relay", 0));
+    let dir = setup.files.home().root();
+    let file = dir.join("a.step");
+    fs::write(&file, "content").unwrap();
+    let path = format!("path={}", file.display());
+    let add = ["attachment_add", &part, &path, "--idempotency-key", "k"];
+    let (url, relay) = lose_one_answer(&setup.server.address);
+    let error = finish(client(&setup.none(), &url).args(add)).error(5, "unavailable");
+    assert!(error["hint"].as_str().unwrap().contains("may have taken"));
+    assert!(relay.join().unwrap().contains("HTTP/1.1 200 OK"));
+    // Without the file, as nothing promises that it is still there.
+    fs::remove_file(&file).unwrap();
+    let added = setup.run(&add).json();
+    assert_eq!(added["replayed"], true);
+    assert_eq!(
+        setup.run(&["store_info"]).json()["counts"]["attachments"],
+        1
+    );
+
+    // An export whose answer is lost leaves no file, so the same call can be made again.
+    let id = added["attachment"]["id"].as_str().unwrap();
+    let id = format!("attachment_id={id}");
+    let dest = format!("dest={}", dir.display());
+    let export = ["attachment_export", &id, &dest];
+    let (url, relay) = lose_one_answer(&setup.server.address);
+    let error = finish(client(&setup.none(), &url).args(export)).error(5, "unavailable");
+    assert!(!error["hint"].as_str().unwrap().contains("may have taken"));
+    assert!(relay.join().unwrap().contains("HTTP/1.1 200 OK"));
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+    assert_eq!(setup.run(&export).json()["path"], file.to_str().unwrap());
+    assert_eq!(fs::read(&file).unwrap(), b"content");
+    setup.run(&export).error(4, "conflict");
     setup.close();
 }
 

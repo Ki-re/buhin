@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use buhin_core::home::Home;
-use buhin_core::testkit::assert_store_consistent;
+use buhin_core::testkit::{TestHome, assert_store_consistent};
 use dodai::testkit::process::{Outcome, finish, finish_with_stdin};
 use serde_json::{Value, json};
 
@@ -101,4 +101,35 @@ pub fn assert_clean(home: &Home) {
 /// The batch line of a call.
 pub fn batch_line(op: &str, input: Value, key: &str) -> Value {
     json!({"op": op, "input": input, "idempotency_key": key})
+}
+
+/// Uses every operation with a file through `call`, with paths of this machine.
+#[track_caller]
+pub fn exchange_files(mut call: impl FnMut(&str, Value) -> Value) {
+    let files = TestHome::new();
+    let path = |name: &str| files.home().root().join(name);
+    let text = |name: &str| path(name).to_str().unwrap().to_owned();
+    std::fs::write(path("a.step"), "line\nΩ").unwrap();
+    let create = json!({"name": "Relay", "category": "other", "idempotency_key": "r"});
+    let part = call("part_create", create)["part"]["id"].take();
+    let add = json!({"part_id": part, "path": text("a.step"), "idempotency_key": "a"});
+    let added = call("attachment_add", add.clone());
+    std::fs::remove_file(path("a.step")).unwrap();
+    assert_eq!(call("attachment_add", add)["replayed"], true);
+
+    let id = &added["attachment"]["id"];
+    let export = json!({"attachment_id": id, "dest": files.home().root()});
+    assert_eq!(call("attachment_export", export)["path"], text("a.step"));
+    let content = std::fs::read_to_string(path("a.step")).unwrap();
+    assert_eq!(content, "line\nΩ");
+    let export = json!({"all": true, "dest": text("all.buhin")});
+    let package = call("package_export", export)["path"].take();
+    assert_eq!(package, text("all.buhin"));
+    let inspected = call("package_inspect", json!({"path": package}));
+    assert_eq!(inspected["parts"][0]["action"], "skip");
+    let import = json!({"path": package, "idempotency_key": "i"});
+    assert_eq!(
+        call("package_import", import)["skipped"][0]["name"],
+        "Relay"
+    );
 }

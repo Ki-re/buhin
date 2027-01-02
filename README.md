@@ -199,7 +199,7 @@ v0.3.1; both sides need a build that has it. [docs/REMOTE.md](docs/REMOTE.md) ha
 with Docker, a proxy, and how to move the inventory you have.
 
 On the computer with the inventory, serve it behind a proxy that has a TLS certificate and
-passes the `Host` header on. The proxy must accept request bodies of 8 MiB, the largest call; some
+passes the `Host` header on. The proxy must accept request bodies of 300 MiB, for files; some
 accept only 1 MiB unless you raise the limit. Give `buhin serve` a token of at least 32
 characters, such as the output of `openssl rand -hex 32`, in the variable `BUHIN_TOKEN`:
 
@@ -219,13 +219,11 @@ For an MCP client, put both in the environment of the server:
 
 Calls then work as before, and none of them opens or creates an inventory on the computer itself.
 If the server cannot be used, the call fails. `--home` selects a local inventory for one call.
+Paths are those of the computer that makes the call: its files are sent, at most 256 MiB each, and
+exports are written there.
 
-Not available this way:
-
-- Operations with a local file, for now: `attachment_add`, `attachment_export`, `package_export`,
-  `package_inspect` and `package_import`. Use the web view of the server to upload and download
-  files, or run them on the computer with the inventory.
-- `registry_*`, because registries and their tokens belong to the computer with the inventory.
+`registry_*` operations are not available this way, because registries and their tokens belong to the
+computer with the inventory.
 
 ## Building without the web server
 
@@ -298,7 +296,7 @@ and GitHub issues.
 | v0.1 | Local store, CLI, MCP server, `.buhin` sharing, BOM export | released (v0.1.0): local store, CLI, `buhin batch`, MCP server, BOM export and `.buhin` packages |
 | v0.2 | Self-hosted web view and HTTP API | released (v0.2.0): self-hosted web view, HTTP API and `buhin serve` |
 | v0.3 | Server and marketplace for published components | released (v0.3.0): `buhin-server` registry server, client `registry_*` operations, Dockerfile, and operator guide |
-| v0.4 | Remote store: one inventory for several computers | in progress: every operation without a local file works; files are to come |
+| v0.4 | Remote store: one inventory for several computers | in progress: every operation works except `registry_*`; to be released |
 
 These operations exist today:
 

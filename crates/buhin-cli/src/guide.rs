@@ -83,7 +83,7 @@ One inventory on several computers
 
 With BUHIN_URL set to the address of a Buhin web server, and BUHIN_TOKEN to its token, every call \
 uses the store of that server, and none on this machine. --home selects a local store for one \
-call. Operations with a local file (marked `paths` below) do not work this way yet, and \
+call. Paths are still those of this machine: files are sent to the server and received from it. \
 registry_list and the other registry operations have to run on the machine with the store. When \
 an error says that a call may have taken effect, repeat it with the same idempotency key.
 
@@ -166,7 +166,7 @@ mod tests {
     fn the_guide_says_how_to_use_the_store_of_a_server() {
         for rule in [
             "With BUHIN_URL set to the address of a Buhin web server",
-            "do not work this way yet",
+            "Paths are still those of this machine",
         ] {
             assert!(GUIDE.contains(rule), "{rule}");
         }

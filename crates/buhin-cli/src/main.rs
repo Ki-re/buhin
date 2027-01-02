@@ -35,7 +35,7 @@ static PRODUCT: Product<Env> = Product {
         offers: Remote::offers,
         open: |url| {
             let token = token(None, std::env::var_os("BUHIN_TOKEN"))?;
-            Ok(Box::new(Client(Remote::new(url, token.as_deref())?)))
+            Ok(Box::new(Client(Remote::new(url, token.as_deref(), None)?)))
         },
     }),
 };

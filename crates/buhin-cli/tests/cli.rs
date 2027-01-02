@@ -16,8 +16,8 @@ use dodai::testkit::process::{collect, finish};
 use serde_json::{Value, json};
 
 use common::{
-    add_part, assert_clean, buhin, expect_store, is_remote, on_hand, part_count, run,
-    run_with_stdin,
+    add_part, assert_clean, buhin, exchange_files, expect_store, is_remote, on_hand, part_count,
+    run, run_with_stdin,
 };
 
 /// The arguments of a `part_create`, followed by `more`.
@@ -697,5 +697,13 @@ fn without_the_web_feature_serve_is_unavailable_and_cli_still_works() {
     let part = add_part(home, "Relay", 2);
     assert_eq!(on_hand(home, &part), 2);
     assert!(!run(home, &["guide"]).stdout.contains("buhin serve"));
+    assert_clean(test.home());
+}
+
+#[test]
+fn files_go_in_and_out() {
+    let test = TestHome::new();
+    let home = test.home().root();
+    exchange_files(|op, input| run(home, &[op, "--json", &input.to_string()]).json());
     assert_clean(test.home());
 }
