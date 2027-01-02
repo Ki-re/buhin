@@ -337,14 +337,14 @@ fn errors_come_back_with_the_form() {
     for (name, value, says) in [
         ("prices", "1: 1\r\n\r\n1: 2", "line 3: "),
         ("prices", "0: 1", "line 1: "),
-        ("supplier", &long, "this value must be"),
-        ("sku", &long, "this value must be"),
+        ("supplier", &long, "this value must have at most"),
+        ("sku", &long, "this value must have at most"),
         ("pack_qty", "0", "this value must be from 1"),
         ("moq", "0", "this value must be from 1"),
         ("moq", "1000000001", "this value must be"),
         ("prices", &many, "this value must have at most 50 entries"),
         ("prices", "1: 1000000001", "line 1: "),
-        ("notes", &too_long, "this value must be"),
+        ("notes", &too_long, "this value must have at most"),
         ("url", "ftp://example.com", "this value must start with"),
     ] {
         let form = offers.new_form(&[(name, value)]);

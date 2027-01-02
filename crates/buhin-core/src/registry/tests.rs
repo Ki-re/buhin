@@ -370,7 +370,7 @@ fn a_bad_request_names_the_field() {
         ("limit", json!({"limit": 101})),
     ] {
         let error = request(bad.clone()).check(100).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::InvalidInput, "{bad}");
+        assert_eq!(error.code(), ErrorCode::INVALID_INPUT, "{bad}");
         assert_eq!(error.details()["field"], field, "{bad}");
         assert!(error.hint().is_some(), "{bad}");
     }
@@ -386,7 +386,7 @@ fn a_page_has_a_limit_of_the_server() {
             let result = check_limit(limit, max);
             assert_eq!(result.is_ok(), allowed, "{limit} of {max}");
             if let Err(error) = result {
-                assert_eq!(error.code(), ErrorCode::InvalidInput);
+                assert_eq!(error.code(), ErrorCode::INVALID_INPUT);
                 assert_eq!(error.details()["field"], "limit");
             }
         }

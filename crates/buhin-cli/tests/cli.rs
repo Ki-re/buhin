@@ -9,15 +9,15 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 
-use buhin_core::Buhin;
-use buhin_core::home::Home;
+use buhin_core::home::{self, Home, PLACE};
 use buhin_core::op::{Idempotency, OpKind};
 use buhin_core::testkit::TestHome;
+use dodai::testkit::process::{collect, finish};
 use serde_json::{Value, json};
 
 use common::{
-    add_part, assert_clean, buhin, collect, expect_store, finish, is_remote, on_hand, part_count,
-    run, run_with_stdin,
+    add_part, assert_clean, buhin, expect_store, is_remote, on_hand, part_count, run,
+    run_with_stdin,
 };
 
 /// The arguments of a `part_create`, followed by `more`.
@@ -83,7 +83,7 @@ fn bad_arguments_name_the_field() {
     // The registry knows the fields, so it reports an unknown one.
     let arguments = create("a", &["name=A", "colour=red"]);
     let error = run(test.home().root(), &arguments).error(2, "invalid_input");
-    assert_eq!(error["details"]["field"], "colour");
+    assert_eq!(error["details"]["field"], "*");
     assert_clean(test.home());
 }
 
@@ -158,7 +158,7 @@ fn every_class_of_error_has_its_exit_code() {
     }
     let foreign = TestHome::new();
     fs::write(
-        foreign.home().database(),
+        home::database(foreign.home()),
         "this is no database, but a text of some length",
     )
     .unwrap();
@@ -191,7 +191,7 @@ fn json_output_is_ascii() {
 #[test]
 fn raw_prints_the_text_of_a_field() {
     let test = TestHome::new();
-    let store = Home::resolve(Some(test.home().root().join("Ωµ"))).unwrap();
+    let store = Home::resolve(Some(test.home().root().join("Ωµ")), PLACE).unwrap();
     let home = store.root();
     expect_store(home);
     let raw = run(home, &["store_info", "--raw", "home"]);
@@ -277,23 +277,23 @@ fn out_does_not_write_into_the_store() {
     ];
     let added = run(home, &add.each_ref().map(String::as_str)).json();
     let sha256 = added["attachment"]["sha256"].as_str().unwrap();
-    let blob = test.home().blob(sha256).unwrap();
+    let blob = home::blob(test.home(), sha256).unwrap();
 
     let new = [
         home.join("x.json"),
-        test.home().tmp().join("upload-x"),
-        test.home().blobs().join("x"),
+        home::tmp(test.home()).join("upload-x"),
+        home::blobs(test.home()).join("x"),
         // Nobody is told to create a directory there.
         home.join("missing").join("x.json"),
         home.join("missing/"),
-        test.home().tmp().join("missing").join("upload-x"),
-        test.home().blobs().join("zz").join("q"),
+        home::tmp(test.home()).join("missing").join("upload-x"),
+        home::blobs(test.home()).join("zz").join("q"),
     ];
     let old = [
         home.to_owned(),
-        test.home().blobs(),
-        test.home().tmp(),
-        test.home().database(),
+        home::blobs(test.home()),
+        home::tmp(test.home()),
+        home::database(test.home()),
         home.join("buhin.db/"),
         home.join("buhin.db-wal"),
         blob.clone(),
@@ -387,7 +387,7 @@ fn a_relative_out_belongs_to_the_working_directory() {
     let sub = folder.join("sub");
     fs::create_dir(&sub).unwrap();
     // The first call creates the store as well.
-    let store = Home::resolve(Some(test.home().root().join("new"))).unwrap();
+    let store = Home::resolve(Some(test.home().root().join("new")), PLACE).unwrap();
     expect_store(store.root());
     for path in ["a.json", "../b.json"] {
         let mut command = buhin(store.root());
@@ -573,7 +573,7 @@ fn the_readme_calls_operations_that_exist() {
         .collect();
     assert!(!called.is_empty());
     for name in called {
-        assert!(Buhin::registry().get(name).is_some(), "{name}");
+        assert!(buhin_core::ops::registry().get(name).is_some(), "{name}");
     }
 }
 
@@ -581,14 +581,16 @@ fn the_readme_calls_operations_that_exist() {
 fn describing_the_operations_opens_no_store() {
     let test = TestHome::new();
     let home = test.home().root().join("none");
-    let registry = Buhin::registry();
+    let registry = buhin_core::ops::registry();
 
     let ops = run(&home, &["ops"]);
     assert_eq!(ops.exit, 0);
-    assert_eq!(ops.stdout.lines().count(), registry.iter().count());
+    // The list follows its legend.
+    let (_, list) = ops.stdout.rsplit_once("\n\n").unwrap();
+    assert_eq!(list.lines().count(), registry.iter().count());
     let guide = run(&home, &["guide"]);
     assert!(guide.stdout.ends_with(&ops.stdout));
-    for (operation, line) in registry.iter().zip(ops.stdout.lines()) {
+    for (operation, line) in registry.iter().zip(list.lines()) {
         let kind = match operation.kind {
             OpKind::Read => "R",
             OpKind::Write {

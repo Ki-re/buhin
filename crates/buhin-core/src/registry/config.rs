@@ -4,17 +4,17 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 
+use dodai::files::retry_transient;
+use dodai::text_enum;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
-use crate::error::{Error, Result, StoreReason};
-use crate::home::Home;
+use crate::error::{Error, Result};
+use crate::home::{self, Home};
 use crate::http::{BaseUrlError, check_base_url};
 use crate::normalize;
-use crate::store::blobs::retry_transient;
-use crate::text::text_enum;
 
 /// Maximum number of registries stored in `registries.json` (SERVER section 6.2).
 pub const MAX_REGISTRIES: usize = 50;
@@ -233,7 +233,7 @@ fn env_registry_from(url: Option<&str>, token: Option<&str>) -> Result<Option<Re
 ///
 /// Any syntax or validation error fails with `store` / `corrupt` without quoting file content.
 pub(crate) fn load_file(home: &Home) -> Result<RegistryFile> {
-    let path = home.registries();
+    let path = home::registries(home);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(RegistryFile::default()),
@@ -246,7 +246,7 @@ pub(crate) fn load_file(home: &Home) -> Result<RegistryFile> {
     };
     let corrupt = || {
         Error::store(
-            StoreReason::Corrupt,
+            "corrupt",
             "registries.json cannot be parsed or contains an invalid entry",
         )
         .with_hint("Repair or remove registries.json and re-add registries with registry_set.")
@@ -276,13 +276,13 @@ pub(crate) fn load_file(home: &Home) -> Result<RegistryFile> {
 pub(crate) fn save_file(home: &Home, config: &RegistryFile) -> Result<()> {
     let payload = serde_json::to_vec_pretty(config)
         .map_err(|error| Error::internal(format!("cannot encode registries.json: {error}")))?;
-    let tmp_path = home.tmp().join(Uuid::now_v7().to_string());
+    let tmp_path = home::tmp(home).join(Uuid::now_v7().to_string());
     let write_result = write_private_temp(&tmp_path, &payload);
     if let Err(error) = write_result {
         let _ = fs::remove_file(&tmp_path);
         return Err(error);
     }
-    let dest = home.registries();
+    let dest = home::registries(home);
     if let Err(error) = retry_transient(|| fs::rename(&tmp_path, &dest)) {
         let _ = fs::remove_file(&tmp_path);
         return Err(Error::io(format!(
@@ -390,6 +390,7 @@ pub(crate) fn resolve_registry(home: &Home, requested: Option<&str>) -> Result<R
 mod tests {
     use super::*;
     use crate::error::ErrorCode;
+    use crate::home::PLACE;
     use crate::http::is_loopback_base_url;
 
     #[test]
@@ -430,7 +431,7 @@ mod tests {
             "ftp://parts.example.com",
         ] {
             let err = validate_base_url("base_url", bad).unwrap_err();
-            assert_eq!(err.code(), ErrorCode::InvalidInput, "{bad}");
+            assert_eq!(err.code(), ErrorCode::INVALID_INPUT, "{bad}");
         }
     }
 
@@ -450,7 +451,7 @@ mod tests {
     #[test]
     fn env_token_without_url_is_invalid_input() {
         let err = env_registry_from(None, Some("buhin_1_abc")).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::InvalidInput);
+        assert_eq!(err.code(), ErrorCode::INVALID_INPUT);
         let reg = env_registry_from(Some("http://127.0.0.1:8780/"), Some("buhin_1_abc"))
             .unwrap()
             .unwrap();
@@ -462,10 +463,10 @@ mod tests {
     #[test]
     fn corrupt_registries_file_does_not_quote_content() {
         let dir = tempfile::tempdir().unwrap();
-        let home = Home::resolve(Some(dir.path().to_path_buf())).unwrap();
-        fs::write(home.registries(), "SECRET_LEAK_TOKEN_TEXT {{not json").unwrap();
+        let home = Home::resolve(Some(dir.path().to_path_buf()), PLACE).unwrap();
+        fs::write(home::registries(&home), "SECRET_LEAK_TOKEN_TEXT {{not json").unwrap();
         let err = load_file(&home).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::Store);
+        assert_eq!(err.code(), ErrorCode::STORE);
         assert_eq!(err.details()["reason"], "corrupt");
         assert!(!err.message().contains("SECRET_LEAK"));
     }

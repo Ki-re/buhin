@@ -8,7 +8,7 @@ use std::time::Instant;
 use serde_json::json;
 
 use super::*;
-use crate::Buhin;
+use crate::error;
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
@@ -128,7 +128,7 @@ fn error(status: &str, error: &Value) -> Vec<u8> {
 }
 
 fn call(remote: &Remote, op: &str) -> Result<Value> {
-    let operation = Buhin::registry().get(op).unwrap();
+    let operation = crate::ops::registry().get(op).unwrap();
     remote.call(operation, &json!({}), &CallMeta::default())
 }
 
@@ -152,9 +152,8 @@ fn a_call_is_one_line_and_so_is_its_output() {
     let meta = CallMeta {
         actor: "Zoë".to_owned(),
         idempotency_key: Some("k".to_owned()),
-        stand_in: None,
     };
-    let operation = Buhin::registry().get("stock_add").unwrap();
+    let operation = crate::ops::registry().get("stock_add").unwrap();
     let input = json!({"note": "a\nb"});
     let output = server.client().call(operation, &input, &meta).unwrap();
     assert_eq!(output, json!({"a": 1.5}));
@@ -202,7 +201,7 @@ fn a_refusal_before_the_body_arrives() {
         rest
     });
     let error = call(&Remote::new(&url, None).unwrap(), "stock_add").unwrap_err();
-    assert_eq!(error.code(), ErrorCode::Unauthorized);
+    assert_eq!(error.code(), error::UNAUTHORIZED);
     assert!(server.join().unwrap().is_empty());
 }
 
@@ -233,7 +232,7 @@ fn a_request_that_a_kept_connection_lost_is_not_sent_again() {
     let remote = server.client();
     call(&remote, "stock_add").unwrap();
     let error = call(&remote, "stock_add").unwrap_err();
-    assert_eq!(error.code(), ErrorCode::Unavailable);
+    assert_eq!(error.code(), error::UNAVAILABLE);
     assert_eq!(error.details()["reason"], "network");
     assert!(may_have_happened(&error));
     let connections: Vec<_> = server.requests().iter().map(|request| request.0).collect();
@@ -270,7 +269,7 @@ fn a_lost_or_unusable_answer_says_that_a_write_may_have_happened() {
         let text = String::from_utf8_lossy(&bytes);
         let [read, write] = errors(&bytes);
         for error in [&read, &write] {
-            assert_eq!(error.code(), ErrorCode::Unavailable, "{text}");
+            assert_eq!(error.code(), error::UNAVAILABLE, "{text}");
             assert_eq!(error.details()["reason"], reason, "{text}");
         }
         assert!(!may_have_happened(&read), "{text}");
@@ -328,7 +327,7 @@ fn a_refused_call_had_no_effect() {
         }
     }
     let [read, _] = errors(&error("404 Not Found", &part));
-    assert_eq!(Some(read), Error::from_wire(&part));
+    assert_eq!(Some(read), error::from_wire(&part));
 }
 
 #[test]
@@ -463,7 +462,7 @@ fn only_a_body_that_was_taken_may_have_had_an_effect() {
         let error = call(&Remote::new(&url, None).unwrap(), "stock_add").unwrap_err();
         server.join().unwrap();
         let case = format!("{scheme} {}", String::from_utf8_lossy(bytes));
-        assert_eq!(error.code(), ErrorCode::Unavailable, "{case}");
+        assert_eq!(error.code(), error::UNAVAILABLE, "{case}");
         assert_eq!(error.details()["reason"], "network", "{case}");
         assert_eq!(may_have_happened(&error), expected, "{case}");
     }
@@ -473,24 +472,24 @@ fn only_a_body_that_was_taken_may_have_had_an_effect() {
 fn what_it_does_not_offer_or_is_too_large_is_not_sent() {
     let server = Server::new(Vec::new());
     let remote = server.client();
-    for operation in Buhin::registry().iter() {
+    for operation in crate::ops::registry().iter() {
         let is_offered = operation.paths == Paths::None && !operation.network;
         assert_eq!(Remote::offers(operation), is_offered, "{}", operation.name);
         if is_offered {
             continue;
         }
         let error = call(&remote, operation.name).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::UnknownOp);
+        assert_eq!(error.code(), ErrorCode::UNKNOWN_OP);
         let hint = error.hint().unwrap();
         assert!(hint.contains("on the machine") || hint.contains("Run this operation there"));
         assert_eq!(hint.contains("Registries"), operation.network);
     }
-    let operation = Buhin::registry().get("stock_add").unwrap();
+    let operation = crate::ops::registry().get("stock_add").unwrap();
     let input = json!({"note": "x".repeat(MAX_CALL_LINE)});
     let error = remote
         .call(operation, &input, &CallMeta::default())
         .unwrap_err();
-    assert_eq!(error.code(), ErrorCode::InvalidInput);
+    assert_eq!(error.code(), ErrorCode::INVALID_INPUT);
     assert!(server.requests().is_empty());
 }
 
@@ -504,7 +503,7 @@ fn an_unsafe_address_or_token_is_refused_without_repeating_it() {
         "https://me:secret@buhin.example.com",
     ] {
         let error = Remote::new(url, None).unwrap_err();
-        assert_eq!(error.code(), ErrorCode::InvalidInput, "{url}");
+        assert_eq!(error.code(), ErrorCode::INVALID_INPUT, "{url}");
         assert_eq!(error.details()["field"], "BUHIN_URL");
         assert!(!json!(error).to_string().contains("secret"));
     }

@@ -672,7 +672,7 @@ fn search_timeout_and_stalled_download_disconnect() {
         let keys = req.check(100).unwrap();
         let expired = Instant::now() - Duration::from_secs(1);
         let err = search_parts(&mut db, &req, &keys, expired).unwrap_err();
-        assert_eq!(err.code(), buhin_core::ErrorCode::Unavailable);
+        assert_eq!(err.code(), buhin_core::error::UNAVAILABLE);
         assert_eq!(err.details()["reason"], "timeout");
         assert!(err.retryable());
 

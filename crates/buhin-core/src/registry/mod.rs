@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use dodai::text_enum;
 use schemars::JsonSchema;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -16,7 +17,6 @@ use crate::model::PartSummary;
 use crate::normalize;
 use crate::ops::parts::{check_category, code_key};
 use crate::params::{ParamFilter, ParamMatch, resolve_filters};
-use crate::text::text_enum;
 use crate::time::Timestamp;
 use crate::validate;
 

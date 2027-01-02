@@ -11,7 +11,7 @@ use ureq::{Agent, SendBody};
 
 use super::config::ResolvedRegistry;
 use super::{NOTICE, Published, SearchRequest, SearchResults};
-use crate::error::{ConflictReason, Error, Result, UnauthorizedReason, UnavailableReason};
+use crate::error::{self, ConflictReason, Error, Result, UnauthorizedReason, UnavailableReason};
 use crate::http::{self, Timeouts};
 use crate::model::{Dimensions, PartSummary};
 use crate::normalize;
@@ -275,13 +275,13 @@ impl RegistryClient {
     /// Maps transport/TLS/timeout errors without ever copying text from `ureq` or the server.
     fn map_transport_error(&self, error: ureq::Error) -> Error {
         match http::transport_reason(&error) {
-            UnavailableReason::Timeout => Error::unavailable(
+            UnavailableReason::Timeout => error::unavailable(
                 UnavailableReason::Timeout,
                 format!("the request to registry `{}` timed out", self.registry.name),
             )
             .with_detail("registry", &self.registry.name)
             .with_hint("Check network connectivity and try again."),
-            UnavailableReason::Network => Error::unavailable(
+            UnavailableReason::Network => error::unavailable(
                 UnavailableReason::Network,
                 format!("cannot reach registry `{}`", self.registry.name),
             )
@@ -293,14 +293,14 @@ impl RegistryClient {
 
     fn map_io_read_error(&self, error: io::Error) -> Error {
         if http::read_reason(&error) == UnavailableReason::Timeout {
-            Error::unavailable(
+            error::unavailable(
                 UnavailableReason::Timeout,
                 format!("reading from registry `{}` timed out", self.registry.name),
             )
             .with_detail("registry", &self.registry.name)
             .with_hint("Send the request again.")
         } else {
-            Error::unavailable(
+            error::unavailable(
                 UnavailableReason::Network,
                 format!(
                     "the connection to registry `{}` ended unexpectedly",
@@ -347,7 +347,7 @@ impl RegistryClient {
         let Some(wire) = parsed else {
             // 502, 503, or 504 without a valid error object: proxy is up and server is down.
             if matches!(status, 502..=504) {
-                return Error::unavailable(
+                return error::unavailable(
                     UnavailableReason::Network,
                     format!(
                         "registry `{}` is temporarily unreachable",
@@ -377,7 +377,7 @@ impl RegistryClient {
 
         match wire.code.as_str() {
             "unauthorized" => match (route, reason) {
-                (_, Some("token")) => Error::unauthorized(
+                (_, Some("token")) => error::unauthorized(
                     UnauthorizedReason::Token,
                     format!(
                         "registry `{}` requires a valid token",
@@ -386,7 +386,7 @@ impl RegistryClient {
                 )
                 .with_detail("registry", &self.registry.name)
                 .with_hint("Configure a valid token with `registry_set` or BUHIN_REGISTRY_TOKEN."),
-                (RouteKind::Publish, Some("scope")) => Error::unauthorized(
+                (RouteKind::Publish, Some("scope")) => error::unauthorized(
                     UnauthorizedReason::Scope,
                     format!(
                         "the token for registry `{}` does not allow publishing",
@@ -427,7 +427,7 @@ impl RegistryClient {
             }
             "conflict" => match (route, reason) {
                 (RouteKind::Publish, Some("archived")) => Error::conflict(
-                    ConflictReason::Archived,
+                    ConflictReason::Archived.as_str(),
                     format!(
                         "this package digest was withdrawn from registry `{}` and cannot be published again",
                         self.registry.name
@@ -437,7 +437,7 @@ impl RegistryClient {
                 .with_hint("Change the package name, description, or selected parts to publish a new package."),
                 (RouteKind::Publish, Some("quota")) => {
                     let mut err = Error::conflict(
-                        ConflictReason::Quota,
+                        ConflictReason::Quota.as_str(),
                         format!(
                             "your account on registry `{}` has reached its quota",
                             self.registry.name
@@ -467,7 +467,7 @@ impl RegistryClient {
                 } else {
                     ""
                 };
-                let mut err = Error::package_invalid(
+                let mut err = error::package_invalid(
                     pointer,
                     format!(
                         "registry `{}` rejected the package",
@@ -486,7 +486,7 @@ impl RegistryClient {
             }
             "unavailable" => match reason {
                 Some("rate") => {
-                    let mut err = Error::unavailable(
+                    let mut err = error::unavailable(
                         UnavailableReason::Rate,
                         format!("registry `{}` rate-limited this request", self.registry.name),
                     )
@@ -498,7 +498,7 @@ impl RegistryClient {
                     err
                 }
                 Some("busy") => {
-                    let mut err = Error::unavailable(
+                    let mut err = error::unavailable(
                         UnavailableReason::Busy,
                         format!("registry `{}` is temporarily busy", self.registry.name),
                     )
@@ -509,7 +509,7 @@ impl RegistryClient {
                     }
                     err
                 }
-                Some("timeout") => Error::unavailable(
+                Some("timeout") => error::unavailable(
                     UnavailableReason::Timeout,
                     format!("registry `{}` timed out handling this request", self.registry.name),
                 )
@@ -518,7 +518,7 @@ impl RegistryClient {
                 _ => self.bad_response(Some(status)),
             },
             "busy" => {
-                let mut err = Error::unavailable(
+                let mut err = error::unavailable(
                     UnavailableReason::Busy,
                     format!("registry `{}` is temporarily busy", self.registry.name),
                 )
@@ -529,7 +529,7 @@ impl RegistryClient {
                 }
                 err
             }
-            "internal" | "store" => Error::unavailable(
+            "internal" | "store" => error::unavailable(
                 UnavailableReason::Response,
                 format!("registry `{}` reported a server error", self.registry.name),
             )
@@ -541,7 +541,7 @@ impl RegistryClient {
     }
 
     fn bad_response(&self, status: Option<u16>) -> Error {
-        let mut err = Error::unavailable(
+        let mut err = error::unavailable(
             UnavailableReason::Response,
             format!(
                 "registry `{}` returned an unusable response",
@@ -862,7 +862,7 @@ mod tests {
             .search(&empty_search())
             .unwrap_err();
         handle.join().unwrap();
-        assert_eq!(err.code(), ErrorCode::Unavailable);
+        assert_eq!(err.code(), error::UNAVAILABLE);
         assert_eq!(err.details()["reason"], "response");
         assert_eq!(err.details()["status"], 302);
         assert!(!err.retryable());
@@ -903,7 +903,7 @@ mod tests {
             .search(&empty_search())
             .unwrap_err();
         handle.join().unwrap();
-        assert_eq!(err.code(), ErrorCode::Unavailable);
+        assert_eq!(err.code(), error::UNAVAILABLE);
         assert_eq!(err.details()["reason"], "rate");
         assert_eq!(err.details()["retry_after_s"], 12);
         assert!(err.retryable());
@@ -924,7 +924,7 @@ mod tests {
         });
         let err = test_client(addr, None).search(&empty_search()).unwrap_err();
         handle.join().unwrap();
-        assert_eq!(err.code(), ErrorCode::Unavailable);
+        assert_eq!(err.code(), error::UNAVAILABLE);
         assert_eq!(err.details()["reason"], "network");
         assert!(err.retryable());
 
@@ -941,7 +941,7 @@ mod tests {
         });
         let err = test_client(addr, None).search(&empty_search()).unwrap_err();
         handle.join().unwrap();
-        assert_eq!(err.code(), ErrorCode::Unavailable);
+        assert_eq!(err.code(), error::UNAVAILABLE);
         assert_eq!(err.details()["reason"], "busy");
         assert_eq!(err.details()["retry_after_s"], 2);
 
@@ -969,7 +969,7 @@ mod tests {
             .download_package(&digest, &mut out)
             .unwrap_err();
         handle.join().unwrap();
-        assert_eq!(err.code(), ErrorCode::NotFound);
+        assert_eq!(err.code(), ErrorCode::NOT_FOUND);
         assert_eq!(err.details()["kind"], "package");
         assert_eq!(err.details()["id"], digest);
 
@@ -994,7 +994,7 @@ mod tests {
             .download_package(&digest, &mut out)
             .unwrap_err();
         handle.join().unwrap();
-        assert_eq!(err.code(), ErrorCode::Unavailable);
+        assert_eq!(err.code(), error::UNAVAILABLE);
         assert_eq!(err.details()["reason"], "response");
 
         // 409 quota on publish preserves allowlisted limit and max
@@ -1024,7 +1024,7 @@ mod tests {
             .publish_package(&pkg_path, 7, &digest, 1, &json!({}))
             .unwrap_err();
         handle.join().unwrap();
-        assert_eq!(err.code(), ErrorCode::Conflict);
+        assert_eq!(err.code(), ErrorCode::CONFLICT);
         assert_eq!(err.details()["reason"], "quota");
         assert_eq!(err.details()["limit"], "max_account_packages");
         assert_eq!(err.details()["max"], 100);
@@ -1095,7 +1095,7 @@ mod tests {
             .download_package(&"ef".repeat(32), &mut out)
             .unwrap_err();
         handle.join().unwrap();
-        assert_eq!(err.code(), ErrorCode::Unavailable);
+        assert_eq!(err.code(), error::UNAVAILABLE);
         assert_eq!(err.details()["reason"], "timeout");
         assert!(err.retryable());
     }

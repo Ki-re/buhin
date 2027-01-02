@@ -13,17 +13,18 @@ path = "src/main.rs"
 
 [features]
 default = ["web"]
-web = ["dep:buhin-web"]
+web = ["dep:buhin-web", "dep:clap"]
 
 [dependencies]
 buhin-core = { path = "../buhin-core", features = ["registry"] }
 buhin-web = { path = "../buhin-web", optional = true }
-clap.workspace = true
-serde.workspace = true
+clap = { workspace = true, optional = true }
+dodai = { workspace = true, features = ["cli"] }
 serde_json.workspace = true
 
 [dev-dependencies]
 buhin-core = { path = "../buhin-core", features = ["testkit", "registry"] }
+dodai = { workspace = true, features = ["testkit"] }
 
 [lints]
 workspace = true

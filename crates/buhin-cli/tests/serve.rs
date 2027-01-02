@@ -11,6 +11,8 @@ use std::path::Path;
 use std::process::Command;
 
 use buhin_core::testkit::TestHome;
+#[cfg(unix)]
+use dodai::testkit::process;
 use serde_json::{Value, json};
 
 use common::server::{READY_DEADLINE, RunningServer};
@@ -243,7 +245,7 @@ fn sigint_stops_the_server_gracefully() {
     let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
     assert!(sent.success());
 
-    let exit = common::wait(&mut server.child, READY_DEADLINE);
+    let exit = process::wait(&mut server.child, READY_DEADLINE);
     assert!(exit.success(), "expected clean exit on SIGINT, got {exit}");
     assert!(TcpStream::connect(&host).is_err());
     assert_clean(test.home());

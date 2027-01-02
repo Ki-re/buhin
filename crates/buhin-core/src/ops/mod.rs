@@ -2,12 +2,12 @@
 
 use std::sync::LazyLock;
 
+use crate::Env;
 use crate::op::{Operation, Registry};
 
 pub mod attachments;
 pub mod bom;
 pub mod catalog;
-pub(crate) mod files;
 mod import;
 pub mod offers;
 pub mod package;
@@ -18,7 +18,7 @@ pub mod registry;
 pub mod stock;
 pub mod store;
 
-static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
+static REGISTRY: LazyLock<Registry<Env>> = LazyLock::new(|| {
     #[allow(unused_mut)]
     let mut operations = vec![
         Operation::of::<catalog::CatalogDescribe>(),
@@ -66,11 +66,25 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
     Registry::new(operations)
 });
 
-pub(crate) fn registry() -> &'static Registry {
+/// Every operation, with its schemas.
+pub fn registry() -> &'static Registry<Env> {
     &REGISTRY
 }
 
 /// How many items a list returns when `limit` is absent.
 fn default_limit() -> u32 {
     50
+}
+
+#[cfg(test)]
+mod tests {
+    use super::registry;
+
+    #[test]
+    fn every_output_can_be_read_back() {
+        for operation in registry().iter() {
+            let name = operation.name;
+            assert_eq!(operation.unreadable_outputs, [""; 0], "{name}");
+        }
+    }
 }

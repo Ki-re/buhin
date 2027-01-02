@@ -8,13 +8,14 @@ use std::path::{Path, PathBuf};
 
 use buhin_core::Buhin;
 use buhin_core::Error;
+use buhin_core::home;
 use buhin_core::testkit::{TestHome, assert_store_consistent};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use common::{
-    FOREIGN, add_part, call, fails, keyed, link_directory, names_only, number, rejects, sql,
-    standing_in,
+    FOREIGN, add_part, call, call_standing_in, fails, keyed, link_directory, names_only, number,
+    rejects, sql,
 };
 
 const ROWS: &str = "SELECT count(*) FROM attachments";
@@ -100,7 +101,7 @@ impl Setup {
     }
 
     fn blobs(&self) -> Vec<PathBuf> {
-        fs::read_dir(self.home.home().blobs())
+        fs::read_dir(home::blobs(self.home.home()))
             .unwrap()
             .flat_map(|dir| fs::read_dir(dir.unwrap().path()).unwrap())
             .map(|blob| blob.unwrap().path())
@@ -108,7 +109,10 @@ impl Setup {
     }
 
     fn check(&self) {
-        assert_eq!(fs::read_dir(self.home.home().tmp()).unwrap().count(), 0);
+        assert_eq!(
+            fs::read_dir(home::tmp(self.home.home())).unwrap().count(),
+            0
+        );
         assert_store_consistent(self.home.home());
     }
 }
@@ -310,6 +314,13 @@ fn relative_paths_are_rejected() {
     setup.check();
 }
 
+/// An error is sent and logged, so it names the field and not the file.
+#[track_caller]
+fn names_the_field(error: &Error, field: &str, path: &Path) {
+    assert!(error.message().contains(&format!("`{field}`")), "{error}");
+    assert!(!error.message().contains(text(path)), "{error}");
+}
+
 #[test]
 fn a_source_has_to_be_a_file() {
     let setup = Setup::new();
@@ -321,7 +332,7 @@ fn a_source_has_to_be_a_file() {
     ] {
         let input = setup.input(&path, json!({}));
         let error = fails(&setup.buhin, "attachment_add", input, "io");
-        assert!(error.message().contains(text(&path)), "{error}");
+        names_the_field(&error, "path", &path);
         assert!(error.hint().is_some());
     }
     assert!(setup.blobs().is_empty());
@@ -331,12 +342,12 @@ fn a_source_has_to_be_a_file() {
 #[test]
 fn the_database_is_not_a_source() {
     let setup = Setup::new();
-    let database = setup.home.home().database();
+    let database = home::database(setup.home.home());
     let beside = |suffix: &str| PathBuf::from(format!("{}{suffix}", text(&database)));
     let files = [database.clone(), beside("-wal"), beside("-shm")];
     let mut paths = files.to_vec();
     // Another way to write the same path.
-    paths.push(setup.home.home().blobs().join("..").join("buhin.db"));
+    paths.push(home::blobs(setup.home.home()).join("..").join("buhin.db"));
     #[cfg(windows)]
     paths.push(PathBuf::from(text(&database).to_uppercase()));
     #[cfg(unix)]
@@ -361,7 +372,7 @@ fn the_database_is_not_a_source() {
 
 #[cfg(any(windows, target_os = "linux"))]
 #[test]
-fn a_file_that_cannot_be_read_is_named() {
+fn the_field_of_a_file_that_cannot_be_read_is_named() {
     let setup = Setup::new();
     // Both can be opened, and reading them fails.
     #[cfg(windows)]
@@ -375,7 +386,7 @@ fn a_file_that_cannot_be_read_is_named() {
     let path = PathBuf::from("/proc/self/mem");
     let input = setup.input(&path, json!({}));
     let error = fails(&setup.buhin, "attachment_add", input, "io");
-    assert!(error.message().contains(text(&path)), "{error}");
+    names_the_field(&error, "path", &path);
     assert!(error.hint().is_some());
     setup.check();
 }
@@ -616,16 +627,16 @@ fn nothing_is_exported_into_the_store() {
     for dest in [
         home.root().to_owned(),
         home.root().join("new.step"),
-        home.database(),
-        home.blobs(),
+        home::database(home),
+        home::blobs(home),
         setup.blobs()[0].clone(),
         // Nobody is told to create a directory there.
         home.root().join("missing").join("new.step"),
         home.root().join("missing/"),
         home.root().join("buhin.db/"),
-        home.database().join("new.step"),
-        home.tmp().join("missing").join("upload-1"),
-        home.blobs().join("zz").join("new.step"),
+        home::database(home).join("new.step"),
+        home::tmp(home).join("missing").join("upload-1"),
+        home::blobs(home).join("zz").join("new.step"),
     ] {
         for overwrite in [false, true] {
             let input = json!({"attachment_id": id, "dest": dest, "overwrite": overwrite});
@@ -637,10 +648,10 @@ fn nothing_is_exported_into_the_store() {
 }
 
 #[test]
-fn only_a_download_of_the_web_view_goes_through_the_store() {
+fn no_export_goes_into_a_directory_of_the_store() {
     let setup = Setup::new();
     let id = setup.attach("a.step", "x");
-    let (root, tmp) = (setup.home.home().root(), setup.home.home().tmp());
+    let (root, tmp) = (setup.home.home().root(), home::tmp(setup.home.home()));
     let link = setup.path("link");
     link_directory(&link, &tmp);
     fs::create_dir(tmp.join("sub")).unwrap();
@@ -649,11 +660,13 @@ fn only_a_download_of_the_web_view_goes_through_the_store() {
         tmp.clone(),
         tmp.join("a.step"),
         tmp.join("blob-1"),
+        tmp.join("upload-1"),
         tmp.join("sub").join("upload-1"),
         root.join("upload-1"),
         root.join("upload-dir").join("a.step"),
-        setup.home.home().blobs().join("upload-1"),
+        home::blobs(setup.home.home()).join("upload-1"),
         link.join("a.step"),
+        link.join("upload-1"),
     ] {
         for overwrite in [false, true] {
             let input = json!({"attachment_id": id, "dest": dest, "overwrite": overwrite});
@@ -662,28 +675,7 @@ fn only_a_download_of_the_web_view_goes_through_the_store() {
         assert!(dest == tmp || !dest.exists());
     }
     fs::remove_dir(tmp.join("sub")).unwrap();
-
-    for directory in [&tmp, &link] {
-        let dest = directory.join("upload-1");
-        setup.export(&id, &dest);
-        assert_eq!(fs::read(tmp.join("upload-1")).unwrap(), b"x");
-        let error = setup.export_fails(&id, text(&dest), false, "conflict");
-        assert_eq!(error.details()["reason"], "file_exists");
-        fs::write(&dest, "old").unwrap();
-        let input = json!({"attachment_id": id, "dest": dest, "overwrite": true});
-        call(&setup.buhin, "attachment_export", input).unwrap();
-        assert_eq!(fs::read(&dest).unwrap(), b"x");
-        fs::remove_file(&dest).unwrap();
-        assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0);
-    }
-
-    // The content is not that of the hash any more.
-    fs::write(&setup.blobs()[0], "y").unwrap();
-    let dest = tmp.join("upload-1");
-    let input = json!({"attachment_id": id, "dest": dest});
-    let error = call(&setup.buhin, "attachment_export", input).unwrap_err();
-    assert_ne!(error.code().as_str(), "invalid_input");
-    assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0);
+    setup.check();
 }
 
 #[cfg(windows)]
@@ -759,11 +751,8 @@ fn a_directory_with_a_space_at_the_end_does_not_exist() {
     let spaced = format!("{} ", text(&folder));
     for dest in [spaced.clone(), format!("{spaced}\\b.step")] {
         let error = setup.export_fails(&id, &dest, false, "io");
-        assert!(
-            error
-                .message()
-                .contains(&format!("no directory `{spaced}`"))
-        );
+        assert!(error.message().contains("does not exist"), "{error}");
+        names_the_field(&error, "dest", Path::new(&spaced));
         assert!(error.hint().unwrap().contains("Create the directory"));
     }
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
@@ -912,8 +901,13 @@ fn a_stand_in_is_read_instead_of_the_path() {
         let part = add_part(&setup.buhin, &format!("part {number}"), 0);
         let input = json!({"part_id": part, "path": path});
         let add = |stand_in: &Path| {
-            let meta = standing_in(path, stand_in);
-            setup.buhin.call("attachment_add", input.clone(), &meta)
+            call_standing_in(
+                &setup.buhin,
+                "attachment_add",
+                input.clone(),
+                path,
+                stand_in,
+            )
         };
         let first = add(&stand_in).unwrap();
         assert_eq!(first["attachment"]["filename"], "a.step", "{path}");
@@ -936,7 +930,7 @@ fn a_stand_in_is_read_instead_of_the_path() {
 }
 
 #[test]
-fn the_errors_of_a_stand_in_name_the_path() {
+fn the_errors_of_a_stand_in_name_the_field() {
     let setup = Setup::new();
     let missing = setup.path("stand-in");
     let large = setup.path("large");
@@ -945,14 +939,13 @@ fn the_errors_of_a_stand_in_name_the_path() {
     drop(file);
     for path in FOREIGN {
         let add = |stand_in: &Path| {
-            let meta = standing_in("k", stand_in);
             let input = setup.input(Path::new(path), json!({}));
-            setup.buhin.call("attachment_add", input, &meta)
+            call_standing_in(&setup.buhin, "attachment_add", input, "k", stand_in)
         };
         for stand_in in [missing.as_path(), setup.dir.path()] {
             let error = add(stand_in).unwrap_err();
             assert_eq!(error.code().as_str(), "io");
-            names_only(&error, path, stand_in);
+            names_only(&error, "path", path, stand_in);
         }
         let error = add(&large).unwrap_err();
         assert_eq!(error.code().as_str(), "invalid_input");
@@ -977,8 +970,7 @@ fn an_export_writes_the_stand_in_instead_of_the_destination() {
     for dest in FOREIGN.into_iter().chain([text(&inside), text(&existing)]) {
         for stand_in in [setup.path("new"), existing.clone()] {
             let input = json!({"attachment_id": id, "dest": dest});
-            let meta = standing_in("k", &stand_in);
-            let output = setup.buhin.call("attachment_export", input, &meta);
+            let output = call_standing_in(&setup.buhin, "attachment_export", input, "k", &stand_in);
             assert_eq!(output.unwrap()["path"], "b_c.step", "{dest}");
             assert_eq!(fs::read_to_string(&stand_in).unwrap(), "x");
             fs::remove_file(stand_in).unwrap();
@@ -988,14 +980,12 @@ fn an_export_writes_the_stand_in_instead_of_the_destination() {
 
     let export = |stand_in: &Path| {
         let input = json!({"attachment_id": id, "dest": FOREIGN[0]});
-        let meta = standing_in("k", stand_in);
-        let error = setup.buhin.call("attachment_export", input, &meta);
-        error.unwrap_err()
+        call_standing_in(&setup.buhin, "attachment_export", input, "k", stand_in).unwrap_err()
     };
     let stand_in = setup.path("none").join("stand-in");
     let error = export(&stand_in);
     assert_eq!(error.code().as_str(), "io");
-    names_only(&error, FOREIGN[0], &stand_in);
+    names_only(&error, "dest", FOREIGN[0], &stand_in);
 
     // After an error halfway nothing is left.
     let blob = setup.blobs().remove(0);

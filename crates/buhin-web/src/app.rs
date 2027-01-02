@@ -274,13 +274,14 @@ pub fn protect(routes: Router<App>, app: App) -> Router {
 #[cfg(test)]
 mod tests {
     use buhin_core::ErrorCode;
+    use buhin_core::home::PLACE;
 
     use super::*;
 
     fn app(bind: &str, public_origin: Option<&str>, token: Option<&str>) -> Result<App> {
         let bind = bind.parse().unwrap();
         let config = Config {
-            home: Home::resolve(Some("unused".into())).unwrap(),
+            home: Home::resolve(Some("unused".into()), PLACE).unwrap(),
             bind,
             public_origin: public_origin.map(str::to_owned),
             token: token.map(str::to_owned),
@@ -366,7 +367,7 @@ mod tests {
             ),
         ] {
             let error = app(bind, public_origin, token).err().unwrap();
-            assert_eq!(error.code(), ErrorCode::InvalidInput);
+            assert_eq!(error.code(), ErrorCode::INVALID_INPUT);
             assert_eq!(error.details()["field"], field, "{public_origin:?}");
             assert!(error.hint().is_some());
         }

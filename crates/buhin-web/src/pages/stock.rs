@@ -128,7 +128,10 @@ fn show(request: &PageRequest) -> Result<Response, Failure> {
         }
         Err(failure) => {
             if let Failure::Op(error) = &failure
-                && !matches!(error.code(), ErrorCode::InvalidInput | ErrorCode::NotFound)
+                && !matches!(
+                    error.code(),
+                    ErrorCode::INVALID_INPUT | ErrorCode::NOT_FOUND
+                )
             {
                 return Err(failure);
             }

@@ -14,7 +14,7 @@ use crate::download::download_file;
 use crate::format::kind_label;
 use crate::page::{Failure, Notice, PageRequest, Values, redirect};
 use crate::problem::{ControlPlace, Problem};
-use crate::temp::{TempFile, path_text};
+use crate::temp::TempFile;
 use crate::ui::button::{Variant, button};
 use crate::ui::controls::{Choice, Control};
 use crate::ui::form::{self, Form, Prefix, Submit};
@@ -90,15 +90,16 @@ pub(super) fn add(
             .find(|kind| kind.as_str() == text)
             .ok_or_else(|| Error::invalid_input("kind", super::NOT_AN_OPTION))?,
     };
-    let added = request.run::<AttachmentAdd>(AttachmentAddInput {
+    let input = AttachmentAddInput {
         part_id,
-        path: path_text(upload.path())?.to_owned(),
+        path: upload.filename().to_owned(),
         kind,
         filename: Some(upload.filename().to_owned()),
         media_type: None,
         notes: values.get("notes").to_owned(),
-    })?;
-    let target = format!("/parts/{}", added.output.part_id);
+    };
+    let added = request.run_with_file::<AttachmentAdd>(upload.path(), input)?;
+    let target = format!("/parts/{}", added.part_id);
     Ok(redirect(target, Notice::Saved)?)
 }
 
@@ -152,10 +153,11 @@ pub(super) fn remove(request: &PageRequest, _: &Values) -> Result<Response, Fail
 pub(super) fn download(request: &PageRequest) -> Result<Response, Failure> {
     let (_, file) = load_file(request)?;
     let temp = TempFile::new(request.home())?;
-    request.run::<AttachmentExport>(AttachmentExportInput {
+    let input = AttachmentExportInput {
         attachment_id: file.id,
-        dest: path_text(temp.path())?.to_owned(),
+        dest: file.filename.clone(),
         overwrite: false,
-    })?;
+    };
+    request.run_with_file::<AttachmentExport>(temp.path(), input)?;
     Ok(download_file(temp, &file.filename, &file.media_type)?)
 }

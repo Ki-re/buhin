@@ -29,7 +29,8 @@ cargo test --workspace --all-features
 
 1. **Build on the primitives.** `docs/ARCHITECTURE.md` section 4 lists them. Use
    them; do not re-implement them, wrap them in a parallel abstraction, or bypass
-   them.
+   them. Many of them come from [Dodai](https://github.com/Ki-re/dodai), the engine that
+   Buhin shares with other products: use it directly, and fix its defects there.
 2. **A feature is an operation.** New behaviour is a new `Op` in
    `crates/buhin-core/src/ops/<group>.rs`. The CLI, MCP server and HTTP API pick
    it up from the registry. Transports contain no business rules.

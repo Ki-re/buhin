@@ -9,10 +9,10 @@ use serde_json::{Map, Value};
 use ureq::{Agent, SendBody};
 
 use super::{CALL_MEDIA_TYPE, CALL_PATH, MAX_CALL_LINE, PROTOCOL};
-use crate::error::{Error, ErrorCode, Result, UnauthorizedReason, UnavailableReason};
+use crate::error::{self, Error, ErrorCode, Result, UnauthorizedReason, UnavailableReason};
 use crate::http::{self, BaseUrlError, Timeouts};
 use crate::op::{CallMeta, OpKind, Operation, Paths};
-use crate::validate;
+use crate::{Env, validate};
 
 const TIMEOUTS: Timeouts = Timeouts {
     connect: Duration::from_secs(10),
@@ -116,14 +116,19 @@ impl Remote {
     }
 
     /// Whether a remote store has this operation.
-    pub fn offers(operation: &Operation) -> bool {
+    pub fn offers(operation: &Operation<Env>) -> bool {
         why_not(operation).is_none()
     }
 
     /// Calls an operation of the server. The request is sent at most once.
-    pub fn call(&self, operation: &Operation, input: &Value, meta: &CallMeta) -> Result<Value> {
+    pub fn call(
+        &self,
+        operation: &Operation<Env>,
+        input: &Value,
+        meta: &CallMeta,
+    ) -> Result<Value> {
         if let Some(hint) = why_not(operation) {
-            return Err(Error::unknown_op(operation.name).with_hint(hint));
+            return Err(Error::unknown_op().with_hint(hint));
         }
         let mut line = serde_json::to_vec(&Line {
             protocol: PROTOCOL,
@@ -182,7 +187,7 @@ impl Remote {
         };
         if status == 401 {
             return Err(fail(
-                Error::unauthorized(
+                error::unauthorized(
                     UnauthorizedReason::Token,
                     "the server of the remote store needs a token, or refuses this one",
                 )
@@ -220,7 +225,7 @@ impl Remote {
         }
         if status >= 400
             && let Ok(body) = serde_json::from_slice(&body)
-            && let Some(error) = Error::from_wire(&body)
+            && let Some(error) = error::from_wire(&body)
         {
             // A token with a `"` or `\` is escaped in the text, so the decoded error is searched.
             if self
@@ -235,7 +240,7 @@ impl Remote {
                 .get("kind")
                 .is_some_and(|kind| kind == "address");
             return Err(Failure {
-                error: if status == 404 && error.code() == ErrorCode::NotFound && is_address {
+                error: if status == 404 && error.code() == ErrorCode::NOT_FOUND && is_address {
                     unusable(status).with_hint(
                         "Check the address in BUHIN_URL. If it is right, update Buhin on the server: \
                          versions before 0.4 cannot be used as a remote store.",
@@ -259,7 +264,7 @@ impl Remote {
 }
 
 /// What to do instead of calling an operation that a remote store does not have.
-fn why_not(operation: &Operation) -> Option<&'static str> {
+fn why_not(operation: &Operation<Env>) -> Option<&'static str> {
     if operation.network {
         return Some(
             "Registries and their tokens belong to the machine that has the store. Run this \
@@ -313,7 +318,7 @@ fn no_answer(reason: UnavailableReason) -> Error {
             CHECK_ADDRESS,
         ),
     };
-    Error::unavailable(reason, message).with_hint(hint)
+    error::unavailable(reason, message).with_hint(hint)
 }
 
 fn unusable(status: u16) -> Error {

@@ -13,10 +13,12 @@ publish = false
 axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "json", "multipart", "query", "tokio"] }
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 cssparser = "0.38"
+dodai = { git = "https://github.com/Ki-re/dodai", tag = "v0.2.0" }
 getrandom = "0.4.4"
 http-body-util = { version = "0.1.5", default-features = false, features = ["channel"] }
 maud = "0.28"
 proptest = "1.12"
+# The version that Dodai uses; its types are part of the API.
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 schemars = "1.2"
@@ -26,8 +28,6 @@ serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 serde_path_to_error = "0.1.20"
 sha2 = "0.11"
 tempfile = "3.27"
-thiserror = "2.0.24"
-time = { version = "0.3.55", features = ["formatting", "parsing"] }
 tokio = { version = "1.55", features = ["net", "rt", "signal", "sync", "time"] }
 tokio-util = { version = "0.7", default-features = false, features = ["io"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }

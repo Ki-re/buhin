@@ -2,8 +2,8 @@
 
 use tempfile::TempDir;
 
-use crate::buhin::Buhin;
-use crate::home::Home;
+use crate::Buhin;
+use crate::home::{Home, PLACE};
 use crate::op::CallMeta;
 use crate::ops::store::{StoreCheck, StoreCheckInput};
 
@@ -15,14 +15,14 @@ pub struct TestHome {
 }
 
 impl TestHome {
-    /// An empty directory: the first `Buhin::open` creates the store.
+    /// An empty directory: the first `open` creates the store.
     #[allow(
         clippy::new_without_default,
         reason = "creating a directory is no default"
     )]
     pub fn new() -> Self {
         let dir = TempDir::new().expect("a temporary directory");
-        let home = Home::resolve(Some(dir.path().to_owned())).expect("a home");
+        let home = Home::resolve(Some(dir.path().to_owned()), PLACE).expect("a home");
         Self { home, _dir: dir }
     }
 
@@ -33,7 +33,7 @@ impl TestHome {
 
     /// A handle on the store.
     pub fn open(&self) -> Buhin {
-        Buhin::open(&self.home).expect("the store opens")
+        crate::open(&self.home).expect("the store opens")
     }
 }
 
@@ -43,7 +43,7 @@ pub fn assert_store_consistent(home: &Home) {
     let input = StoreCheckInput {
         verify_hashes: true,
     };
-    let report = Buhin::open(home)
+    let report = crate::open(home)
         .and_then(|buhin| buhin.run::<StoreCheck>(input, &CallMeta::default()))
         .expect("the store can be checked")
         .output;
@@ -59,19 +59,21 @@ mod rows {
     use rusqlite::{TransactionBehavior, params};
 
     use super::Buhin;
+    use crate::Tx;
     use crate::id::{OfferId, PartId, ProjectId, SupplierId};
     use crate::model::MovementReason;
     use crate::normalize::{name_key, sku_key};
-    use crate::op::Tx;
     use crate::store::ledger::Movement;
     use crate::store::parts::{NewPart, insert_part};
     use crate::store::search::reindex_part;
 
     /// Runs `test` in a write transaction and commits it.
     pub(crate) fn with_tx(buhin: &Buhin, test: impl FnOnce(&Tx<'_>)) {
-        let transaction = buhin.store().begin(TransactionBehavior::Immediate).unwrap();
-        test(&Tx::new(&transaction, buhin.env(), "tester"));
-        transaction.commit().unwrap();
+        let scope = buhin
+            .begin(TransactionBehavior::Immediate, "tester")
+            .unwrap();
+        test(scope.tx());
+        scope.commit().unwrap();
     }
 
     /// A part with nothing but a name.

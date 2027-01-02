@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{CatalogDescription, describe};
 use crate::error::Result;
-use crate::op::{Op, OpKind, Paths, Tx};
+use crate::op::{Op, OpKind, Paths};
+use crate::{Env, Tx};
 
 /// Returns the catalog.
 pub struct CatalogDescribe;
@@ -15,7 +16,7 @@ pub struct CatalogDescribe;
 #[serde(deny_unknown_fields)]
 pub struct CatalogDescribeInput {}
 
-impl Op for CatalogDescribe {
+impl Op<Env> for CatalogDescribe {
     const NAME: &'static str = "catalog_describe";
     const DESCRIPTION: &'static str = "List the part categories, the stock units and the \
         parameter keys with their aliases. Read it before the first part_create of a session, \

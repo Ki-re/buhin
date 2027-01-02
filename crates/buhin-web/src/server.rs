@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use buhin_core::{Buhin, Error, Result};
+use buhin_core::{Error, Result};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
@@ -45,7 +45,7 @@ fn serve_until(
     shutdown: impl Future<Output = ()>,
 ) -> Result<()> {
     // An unusable store is reported now and not by every request.
-    Buhin::open(&config.home)?;
+    buhin_core::open(&config.home)?;
     temp::sweep_stale(&config.home);
     // The store is synchronous, so the work is done by the pool for blocking calls.
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -85,8 +85,8 @@ mod tests {
     use std::thread;
     use std::time::{Instant, SystemTime};
 
-    use buhin_core::ErrorCode;
     use buhin_core::testkit::TestHome;
+    use buhin_core::{ErrorCode, home};
 
     use super::*;
 
@@ -103,7 +103,7 @@ mod tests {
     fn answers_a_socket_and_stops_when_told() {
         let home = TestHome::new();
         home.open();
-        let left_behind = home.home().tmp().join("upload-old");
+        let left_behind = home::tmp(home.home()).join("upload-old");
         let file = std::fs::File::create(&left_behind).unwrap();
         let day_and_hour = Duration::from_secs(25 * 60 * 60);
         file.set_modified(SystemTime::now() - day_and_hour).unwrap();
@@ -212,9 +212,9 @@ mod tests {
             serve_until(config, ready, async {}).unwrap_err()
         };
         let error = start(&config);
-        assert_eq!(error.code(), ErrorCode::Io);
+        assert_eq!(error.code(), ErrorCode::IO);
         assert!(error.hint().is_some());
-        std::fs::write(home.home().database(), "This is not a database.").unwrap();
-        assert_eq!(start(&config).code(), ErrorCode::Store);
+        std::fs::write(home::database(home.home()), "This is not a database.").unwrap();
+        assert_eq!(start(&config).code(), ErrorCode::STORE);
     }
 }

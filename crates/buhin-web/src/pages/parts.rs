@@ -234,7 +234,8 @@ pub(super) fn explain(
     failure: &Failure,
     form: FormPlace<'_>,
 ) -> Result<Result<Problem, Response>, Failure> {
-    let archived = Error::conflict(ConflictReason::Archived, "the part is archived").into();
+    let archived =
+        Error::conflict(ConflictReason::Archived.as_str(), "the part is archived").into();
     let failure = if part.archived { &archived } else { failure };
     let form = FormPlace {
         record: Some(record(part)),

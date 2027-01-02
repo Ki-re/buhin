@@ -16,12 +16,10 @@ use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode};
 use axum::middleware::map_response;
 use axum::response::Response;
-use buhin_core::home::Home;
-use buhin_core::model::AttachmentKind;
-use buhin_core::ops::attachments::{
-    AttachmentAdd, AttachmentAddInput, AttachmentExport, AttachmentExportInput,
-};
-use buhin_core::{Error, ErrorCode};
+use buhin_core::Error;
+use buhin_core::home::{self, Home};
+use buhin_core::ops::attachments::{AttachmentExport, AttachmentExportInput};
+use buhin_core::ops::projects::{ProjectGet, ProjectGetInput};
 use buhin_web::page::{Failure, Notice, get, html, redirect};
 use buhin_web::problem::{Answer as Shown, ControlPlace, FormPlace, answer};
 use buhin_web::temp::TempFile;
@@ -30,10 +28,10 @@ use buhin_web::upload::upload;
 use buhin_web::{App, Config, protect};
 use http_body_util::channel::Channel;
 use maud::html as markup;
-use serde_json::json;
-use support::forms::{Part, multipart};
-use support::http::{Answer, Site, set};
 use tokio::sync::oneshot;
+
+use support::forms::{Part, UNKNOWN, multipart};
+use support::http::{Answer, Site, set};
 
 #[test]
 fn static_files_are_checked_on_each_use() {
@@ -179,7 +177,7 @@ impl Uploads {
 }
 
 fn temp_files(home: &Home) -> Vec<PathBuf> {
-    let entries = fs::read_dir(home.tmp()).unwrap();
+    let entries = fs::read_dir(home::tmp(home)).unwrap();
     entries.map(|entry| entry.unwrap().path()).collect()
 }
 
@@ -196,7 +194,7 @@ fn a_file_exists_while_its_page_works_on_it() {
     assert_eq!(answer.status, 303);
     let received = uploads.received.lock().unwrap();
     let (path, filename, found, notes) = &received[0];
-    assert_eq!(path.parent().unwrap(), uploads.site.home().tmp());
+    assert_eq!(path.parent().unwrap(), home::tmp(uploads.site.home()));
     let name = path.file_name().unwrap().to_str().unwrap();
     assert!(name.starts_with("upload-"), "{name}");
     assert_eq!(filename, "reel.png");
@@ -232,66 +230,28 @@ fn a_panic_after_an_upload_is_an_error_page() {
     assert_eq!(temp_files(site.home()), [] as [PathBuf; 0]);
 }
 
-/// The path of the store stays on this machine, also when an operation puts it in its message.
+/// The path of the store stays on this machine, also when an error has it in its message.
 #[test]
-fn a_file_error_of_an_operation_shows_no_path() {
-    fn leaks(error: Error, path: &Path) -> Failure {
-        assert_eq!(error.code(), ErrorCode::Io);
-        let name = path.file_name().unwrap().to_str().unwrap();
-        assert!(error.message().contains(name), "{}", error.message());
-        error.into()
+fn a_file_error_shows_no_path() {
+    fn leak(path: &Path) -> Failure {
+        Error::io(format!("cannot read `{}`", path.display())).into()
     }
     let add = upload(
         CAP,
-        |request, _, upload| {
-            fs::remove_file(upload.path()).unwrap();
-            let input = AttachmentAddInput {
-                part_id: request.id("id", "part")?,
-                path: upload.path().to_str().unwrap().to_owned(),
-                filename: Some("a.txt".to_owned()),
-                kind: AttachmentKind::Other,
-                media_type: None,
-                notes: String::new(),
-            };
-            let result = request.run::<AttachmentAdd>(input);
-            Err(leaks(result.unwrap_err(), upload.path()))
-        },
+        |_, _, upload| Err(leak(upload.path())),
         |_, _, failure| Err(failure.clone()),
     );
-    let export = get(|request| {
-        let missing = request
-            .home()
-            .root()
-            .with_extension("nowhere")
-            .join("a.txt");
-        let input = AttachmentExportInput {
-            attachment_id: request.id("attachment_id", "attachment")?,
-            dest: missing.to_str().unwrap().to_owned(),
-            overwrite: false,
-        };
-        let result = request.run::<AttachmentExport>(input);
-        Err(leaks(result.unwrap_err(), missing.parent().unwrap()))
-    });
+    let export = get(|request| Err(leak(&home::tmp(request.home()))));
     let site = Site::with(
         upload_pages(&Received::default())
-            .route("/parts/{id}/add", add)
-            .route("/files/{attachment_id}", export),
+            .route("/add", add)
+            .route("/export", export),
     );
-    let buhin = buhin_core::Buhin::open(site.home()).unwrap();
-    let call = |op, input| buhin.call(op, input, &Default::default()).unwrap();
-    let part = json!({ "name": "a", "category": "other", "idempotency_key": "part" });
-    let part = call("part_create", part)["part"]["id"].take();
-    let source = site.home().tmp().join("a.txt");
-    fs::write(&source, "a").unwrap();
-    let file = json!({ "part_id": part, "path": source });
-    let file = call("attachment_add", file)["attachment"]["id"].take();
-    fs::remove_file(source).unwrap();
 
     let csrf = site.get("/parts").hidden("csrf");
     let parts = [("csrf", None, csrf.as_bytes()), ("file", Some("x"), b"x")];
-    let action = format!("/parts/{}/add", part.as_str().unwrap());
-    let added = site.send(site.multipart_request(&action, &parts));
-    let exported = site.get(&format!("/files/{}", file.as_str().unwrap()));
+    let added = site.send(site.multipart_request("/add", &parts));
+    let exported = site.get("/export");
     for answer in [added, exported] {
         assert_eq!(answer.status, 500);
         assert_eq!(
@@ -304,6 +264,38 @@ fn a_file_error_of_an_operation_shows_no_path() {
         assert!(!answer.text().contains("tmp"), "{}", answer.text());
     }
     site.assert_consistent();
+}
+
+/// Else the path of the input would be used, or the file ignored without a word.
+#[test]
+fn a_page_gives_a_file_to_an_operation_with_a_path_only() {
+    let without = get(|request| {
+        let input = AttachmentExportInput {
+            attachment_id: UNKNOWN.parse()?,
+            dest: "a.txt".to_owned(),
+            overwrite: false,
+        };
+        let error = request.run::<AttachmentExport>(input).unwrap_err();
+        assert!(error.message().contains("without a file"), "{error}");
+        Err(error.into())
+    });
+    let with = get(|request| {
+        let input = ProjectGetInput {
+            project: "a".to_owned(),
+        };
+        let file = request.home().root().join("a.txt");
+        let error = request.run_with_file::<ProjectGet>(&file, input);
+        let error = error.unwrap_err();
+        assert_eq!(error.details()["field"], "file", "{error}");
+        Err(error.into())
+    });
+    let site = Site::with(
+        Router::new()
+            .route("/without", without)
+            .route("/with", with),
+    );
+    assert_eq!(site.get("/without").status, 500);
+    assert_eq!(site.get("/with").status, 422);
 }
 
 #[test]
@@ -481,7 +473,7 @@ fn a_hostile_file_name_is_only_a_name() {
         let received = uploads.received.lock().unwrap();
         let (path, filename, ..) = received.last().unwrap();
         assert_eq!(filename, safe);
-        assert_eq!(path.parent().unwrap(), uploads.site.home().tmp());
+        assert_eq!(path.parent().unwrap(), home::tmp(uploads.site.home()));
     }
 }
 

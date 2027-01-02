@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::http::{Method, StatusCode};
-use buhin_core::error::{ConflictReason, StoreReason};
+use buhin_core::error::ConflictReason;
+use buhin_core::home;
 use buhin_core::id::PartId;
 use buhin_core::{Error, validate};
 use buhin_web::page::{Failure, get, html, post};
 use maud::html as markup;
+
 use support::check::{Page, assert_page_ok};
 use support::http::{Answer, Reach, Site, TOKEN, answer};
 
@@ -249,8 +251,11 @@ fn every_error_page_follows_the_design() {
 fn any_other_error_shows_its_message() {
     for (error, status) in [
         (Error::internal(HOSTILE), 500),
-        (Error::store(StoreReason::Corrupt, HOSTILE), 500),
-        (Error::conflict(ConflictReason::FileExists, HOSTILE), 500),
+        (Error::store("corrupt", HOSTILE), 500),
+        (
+            Error::conflict(ConflictReason::FileExists.as_str(), HOSTILE),
+            500,
+        ),
         (Error::invalid_input("x", HOSTILE), 422),
     ] {
         let site = failing(PART, &error);
@@ -337,7 +342,7 @@ fn a_panic_is_an_error_page() {
 #[test]
 fn a_store_that_cannot_be_opened_is_an_error_page() {
     let site = Site::with(Router::new().route("/parts", get(|_| unreachable!())));
-    std::fs::write(site.home().database(), "This is not a database.").unwrap();
+    std::fs::write(home::database(site.home()), "This is not a database.").unwrap();
     assert_eq!(site.get("/parts").status, 500);
 }
 

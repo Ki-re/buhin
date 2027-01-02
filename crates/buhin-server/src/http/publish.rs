@@ -11,7 +11,7 @@ use axum::extract::{ConnectInfo, Path as AxumPath, Request, State};
 use axum::http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use buhin_core::error::{ConflictReason, Error, Result};
+use buhin_core::error::{self, ConflictReason, Error, Result};
 use buhin_core::normalize;
 use buhin_core::package::{Package, ReadLimits, listing};
 use buhin_core::registry::Published;
@@ -278,7 +278,7 @@ fn validate_and_commit(
     for (index, part) in package.manifest.parts.iter().enumerate() {
         let pointer = format!("/parts/{index}");
         if part.stock.is_some() {
-            return Err(Error::package_invalid(
+            return Err(error::package_invalid(
                 &format!("{pointer}/stock"),
                 "a published package must not contain stock or location",
             )
@@ -293,7 +293,7 @@ fn validate_and_commit(
         let summary_json = serde_json::to_string(&listed.summary)
             .map_err(|error| Error::internal(format!("cannot encode part summary: {error}")))?;
         if summary_json.len() > MAX_SUMMARY_BYTES {
-            return Err(Error::package_invalid(
+            return Err(error::package_invalid(
                 &pointer,
                 "a part summary must be at most 64 KiB of JSON",
             )
@@ -351,7 +351,7 @@ fn validate_and_commit(
     if let Some(existing) = load_package_by_digest(&tx, &digest)? {
         if existing.withdrawn_at.is_some() {
             return Err(Error::conflict(
-                ConflictReason::Archived,
+                ConflictReason::Archived.as_str(),
                 "this package digest was withdrawn and cannot be published again",
             )
             .with_hint("Change the name, description, or parts to publish a new package."));
@@ -375,7 +375,7 @@ fn validate_and_commit(
     let (cur_packages, cur_bytes) = account_usage(&tx, auth.account_id)?;
     if cur_packages.saturating_add(1) > settings.max_account_packages {
         return Err(Error::conflict(
-            ConflictReason::Quota,
+            ConflictReason::Quota.as_str(),
             "this account has reached the maximum number of visible packages",
         )
         .with_detail("limit", "max_account_packages")
@@ -385,7 +385,7 @@ fn validate_and_commit(
     let added_bytes = file_size.saturating_add(manifest_size);
     if cur_bytes.saturating_add(added_bytes) > settings.max_account_bytes {
         return Err(Error::conflict(
-            ConflictReason::Quota,
+            ConflictReason::Quota.as_str(),
             "this account has reached the maximum storage limit",
         )
         .with_detail("limit", "max_account_bytes")
@@ -476,7 +476,7 @@ fn sync_dir(dir: &Path) -> Result<()> {
 }
 
 fn package_too_large(max_package_bytes: u64) -> Error {
-    Error::package_invalid(
+    error::package_invalid(
         "",
         format!("the package file must be at most {max_package_bytes} bytes"),
     )

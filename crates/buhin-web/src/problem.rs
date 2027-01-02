@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
 use axum::response::Response;
+use buhin_core::error;
 use buhin_core::id::PartId;
 use buhin_core::{Error, ErrorCode, normalize};
 use maud::Html;
@@ -126,7 +127,7 @@ pub(crate) fn error_page(failure: &Failure, at: At<'_>) -> Response {
         },
     };
     let missing = match error.code() {
-        ErrorCode::NotFound => detail(error, "kind"),
+        ErrorCode::NOT_FOUND => detail(error, "kind"),
         _ => "",
     };
     let list = |text, href| Some((text, href));
@@ -164,7 +165,7 @@ pub(crate) fn error_page(failure: &Failure, at: At<'_>) -> Response {
             let record = at.record().filter(|_| at.write);
             let button = record.map_or_else(dashboard, |record| record_button(&record));
             let message = match error.code() {
-                ErrorCode::Io => IO.to_owned(),
+                ErrorCode::IO => IO.to_owned(),
                 _ => full_sentence(error.message()),
             };
             return error_shell(page_status(error), at.entry(), title, &message, button);
@@ -212,24 +213,18 @@ fn error_shell(
 /// The status of an operation's error on a page.
 fn page_status(error: &Error) -> StatusCode {
     match error.code() {
-        ErrorCode::InvalidInput | ErrorCode::PackageInvalid => StatusCode::UNPROCESSABLE_ENTITY,
-        ErrorCode::NotFound => StatusCode::NOT_FOUND,
-        ErrorCode::Conflict if detail(error, "reason") == "file_exists" => {
+        ErrorCode::INVALID_INPUT | error::PACKAGE_INVALID => StatusCode::UNPROCESSABLE_ENTITY,
+        ErrorCode::NOT_FOUND => StatusCode::NOT_FOUND,
+        ErrorCode::CONFLICT if detail(error, "reason") == "file_exists" => {
             StatusCode::INTERNAL_SERVER_ERROR
         }
-        ErrorCode::Conflict
-        | ErrorCode::PossibleDuplicate
-        | ErrorCode::RevisionConflict
-        | ErrorCode::IdempotencyConflict
-        | ErrorCode::InsufficientStock => StatusCode::CONFLICT,
-        ErrorCode::Busy => StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::Io
-        | ErrorCode::Unavailable
-        | ErrorCode::Unauthorized
-        | ErrorCode::Store
-        | ErrorCode::Internal
-        | ErrorCode::UnknownOp
-        | ErrorCode::IdempotencyKeyRequired => StatusCode::INTERNAL_SERVER_ERROR,
+        ErrorCode::CONFLICT
+        | error::POSSIBLE_DUPLICATE
+        | error::REVISION_CONFLICT
+        | ErrorCode::IDEMPOTENCY_CONFLICT
+        | error::INSUFFICIENT_STOCK => StatusCode::CONFLICT,
+        ErrorCode::BUSY => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
@@ -397,9 +392,9 @@ fn explain(at: At<'_>, failure: &Failure, form: &FormPlace<'_>) -> Answer {
     };
     let page = || Answer::Page(error_page(failure, at));
     match error.code() {
-        ErrorCode::InvalidInput => form.invalid(std::slice::from_ref(error)),
-        ErrorCode::PossibleDuplicate => form.duplicates(status, error),
-        ErrorCode::Conflict => match detail(error, "reason") {
+        ErrorCode::INVALID_INPUT => form.invalid(std::slice::from_ref(error)),
+        error::POSSIBLE_DUPLICATE => form.duplicates(status, error),
+        ErrorCode::CONFLICT => match detail(error, "reason") {
             "unique_key" => form.taken(at, status, error).unwrap_or_else(plain),
             "archived" => form.archived(at, status).unwrap_or_else(plain),
             "return_exceeds_use" => {
@@ -408,31 +403,21 @@ fn explain(at: At<'_>, failure: &Failure, form: &FormPlace<'_>) -> Answer {
             }
             _ => page(),
         },
-        ErrorCode::RevisionConflict => form.changed(status),
-        ErrorCode::IdempotencyConflict => form.already_saved(at, status),
-        ErrorCode::InsufficientStock => form.shortages(status, error),
-        ErrorCode::NotFound => form
+        error::REVISION_CONFLICT => form.changed(status),
+        ErrorCode::IDEMPOTENCY_CONFLICT => form.already_saved(at, status),
+        error::INSUFFICIENT_STOCK => form.shortages(status, error),
+        ErrorCode::NOT_FOUND => form
             .unavailable(StatusCode::UNPROCESSABLE_ENTITY, detail(error, "kind"))
             .unwrap_or_else(page),
-        ErrorCode::PackageInvalid => {
-            match form.controls.iter().position(|control| control.is_file) {
-                Some(file) => {
-                    form.at_controls(status, vec![(file, full_sentence(error.message()))])
-                }
-                None => page(),
-            }
-        }
-        ErrorCode::Busy => {
+        error::PACKAGE_INVALID => match form.controls.iter().position(|control| control.is_file) {
+            Some(file) => form.at_controls(status, vec![(file, full_sentence(error.message()))]),
+            None => page(),
+        },
+        ErrorCode::BUSY => {
             let title = "the inventory is busy and nothing was saved. Submit the form again.";
             form.summary(status, title, Vec::new())
         }
-        ErrorCode::Io
-        | ErrorCode::Unavailable
-        | ErrorCode::Unauthorized
-        | ErrorCode::Store
-        | ErrorCode::Internal
-        | ErrorCode::UnknownOp
-        | ErrorCode::IdempotencyKeyRequired => page(),
+        _ => page(),
     }
 }
 

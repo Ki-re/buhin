@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use buhin_core::home::Home;
+use buhin_core::home::{self, Home};
 use buhin_core::{Error, Result};
 
 use crate::app::random_hex;
@@ -25,7 +25,7 @@ pub struct TempFile(PathBuf);
 impl TempFile {
     /// A path that no other request has. Nothing exists there yet.
     pub fn new(home: &Home) -> Result<Self> {
-        let directory = home.tmp();
+        let directory = home::tmp(home);
         fs::create_dir_all(&directory)
             .map_err(|error| Error::io(format!("cannot create a temporary file: {error}")))?;
         Ok(Self(directory.join(format!("{PREFIX}{}", random_hex()?))))
@@ -44,16 +44,9 @@ impl Drop for TempFile {
     }
 }
 
-/// The path of such a file, as an operation takes it.
-pub(crate) fn path_text(path: &Path) -> Result<&str> {
-    path.to_str().ok_or_else(|| {
-        Error::io("the path of the store has characters that cannot be written as text")
-    })
-}
-
 /// Removes the files that a process left behind when it was killed.
 pub(crate) fn sweep_stale(home: &Home) {
-    let Ok(entries) = fs::read_dir(home.tmp()) else {
+    let Ok(entries) = fs::read_dir(home::tmp(home)) else {
         return;
     };
     for entry in entries.flatten() {
@@ -85,7 +78,7 @@ mod tests {
         let home = TestHome::new();
         sweep_stale(home.home());
         home.open();
-        let tmp = home.home().tmp();
+        let tmp = home::tmp(home.home());
         let hours = |hours: u64| SystemTime::now() - Duration::from_secs(hours * 60 * 60);
         for (name, age, stays) in [
             ("upload-old", 25, false),

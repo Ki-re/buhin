@@ -6,11 +6,11 @@ use rusqlite::types::Value;
 use rusqlite::{Params, params_from_iter};
 
 use super::parts::load_part;
+use crate::Tx;
 use crate::error::Result;
 use crate::id::PartId;
 use crate::model::Part;
 use crate::normalize::{is_short_term, name_key};
-use crate::op::Tx;
 use crate::params::ParamMatch;
 use crate::validate::query_terms;
 

@@ -10,7 +10,8 @@ mod common;
 use std::fs;
 use std::process::Command;
 
-use buhin_core::error::ErrorCode;
+use buhin_core::error::{self, ErrorCode};
+use buhin_core::home;
 use buhin_core::op::CallMeta;
 use buhin_core::ops::registry::RegistrySetInput;
 use buhin_core::registry::{NOTICE, Scope};
@@ -137,7 +138,7 @@ fn end_to_end_push_search_pull_versioning_replays_and_secret_audit() {
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(bob_push_err.code(), ErrorCode::Unauthorized);
+    assert_eq!(bob_push_err.code(), error::UNAUTHORIZED);
     assert_eq!(bob_push_err.details()["reason"], "scope");
     captured_texts.push(serde_json::to_string(&bob_push_err).unwrap());
 
@@ -201,7 +202,7 @@ fn end_to_end_push_search_pull_versioning_replays_and_secret_audit() {
             &CallMeta::default(),
         )
         .unwrap_err();
-    assert_eq!(warn_err.code(), ErrorCode::InvalidInput);
+    assert_eq!(warn_err.code(), ErrorCode::INVALID_INPUT);
     assert_eq!(warn_err.details()["field"], "acknowledge_warnings");
     captured_texts.push(serde_json::to_string(&warn_err).unwrap());
 
@@ -209,7 +210,6 @@ fn end_to_end_push_search_pull_versioning_replays_and_secret_audit() {
     let push_meta = CallMeta {
         actor: "alice".to_owned(),
         idempotency_key: Some("e2e-push-1".to_owned()),
-        stand_in: None,
     };
     let push_v1 = alice
         .call(
@@ -235,7 +235,6 @@ fn end_to_end_push_search_pull_versioning_replays_and_secret_audit() {
     let crash_retry_meta = CallMeta {
         actor: "alice".to_owned(),
         idempotency_key: Some("e2e-push-after-crash".to_owned()),
-        stand_in: None,
     };
     let push_v1_retry = alice
         .call(
@@ -274,7 +273,6 @@ fn end_to_end_push_search_pull_versioning_replays_and_secret_audit() {
     let pull_meta = CallMeta {
         actor: "bob".to_owned(),
         idempotency_key: Some("e2e-pull-1".to_owned()),
-        stand_in: None,
     };
     let pulled = bob
         .call("registry_pull", json!({"digest": d1}), &pull_meta)
@@ -445,9 +443,9 @@ fn end_to_end_push_search_pull_versioning_replays_and_secret_audit() {
             );
         }
         for db_file in [
-            alice_home.home().database(),
+            home::database(alice_home.home()),
             alice_home.home().root().join("buhin.db-wal"),
-            bob_home.home().database(),
+            home::database(bob_home.home()),
             bob_home.home().root().join("buhin.db-wal"),
             srv_home.home().database(),
             srv_home.home().root().join("buhin-server.db-wal"),
@@ -511,7 +509,7 @@ fn too_new_database_fails_on_running_server_and_on_start() {
 
     // Starting a new ServerDb or CLI command on the migrated DB also fails with store/too_new.
     let open_err = ServerDb::open(srv_home.home()).unwrap_err();
-    assert_eq!(open_err.code(), ErrorCode::Store);
+    assert_eq!(open_err.code(), ErrorCode::STORE);
     assert_eq!(open_err.details()["reason"], "too_new");
 
     let cli_out = server_bin(srv_home.home().root(), &["account", "list"]);

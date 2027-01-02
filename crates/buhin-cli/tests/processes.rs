@@ -3,19 +3,15 @@
 
 mod common;
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::thread;
-use std::time::Duration;
 
-use buhin_core::home::Home;
+use buhin_core::home::{Home, PLACE};
 use buhin_core::testkit::TestHome;
+use dodai::testkit::process::Conversation;
 use serde_json::{Value, json};
 
-use common::{
-    Conversation, add_part, assert_clean, batch_line, buhin, on_hand, part_count, run, wait,
-};
+use common::{add_part, assert_clean, batch_line, buhin, on_hand, part_count, run};
 
 const PROCESSES: usize = 8;
 const ROUNDS: usize = 3;
@@ -60,7 +56,7 @@ fn change(part: &str, quantity: i64, reason: &str) -> Value {
 fn many_processes_create_the_store_together() {
     for _ in 0..ROUNDS {
         let test = TestHome::new();
-        let store = Home::resolve(Some(test.home().root().join("new"))).unwrap();
+        let store = Home::resolve(Some(test.home().root().join("new")), PLACE).unwrap();
         let answers = race(store.root(), |index| {
             let name = format!("Part {index}");
             let input = json!({"name": name, "category": "other"});
@@ -155,39 +151,6 @@ fn short_lived_processes_lose_no_update() {
     });
     assert_eq!(on_hand(home, &part), (PROCESSES * CALLS) as i64);
     assert_clean(test.home());
-}
-
-#[test]
-fn a_child_that_hangs_is_stopped_and_reported() {
-    let test = TestHome::new();
-    let mut command = buhin(test.home().root());
-    // The server waits for input as long as its stdin is open.
-    let mut child = command.arg("mcp").stdin(Stdio::piped()).spawn().unwrap();
-    let limit = Duration::from_millis(200);
-    let panic = catch_unwind(AssertUnwindSafe(|| wait(&mut child, limit))).unwrap_err();
-    let message = panic.downcast_ref::<String>().unwrap();
-    assert_eq!(
-        message,
-        "the process did not exit within 200ms and was stopped"
-    );
-    // It was killed: at the end of its input it would have ended with success.
-    assert!(!child.try_wait().unwrap().unwrap().success());
-}
-
-#[test]
-#[ignore = "the child of the next test, which never reads its input"]
-fn sleeper() {
-    thread::sleep(Duration::from_secs(10));
-}
-
-#[test]
-fn a_child_that_does_not_read_blocks_no_send() {
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    let command = command.args(["--exact", "sleeper", "--ignored"]);
-    let mut conversation = Conversation::start(command);
-    // More than any pipe holds. A send that waits for room fails when the sleeper ends.
-    conversation.send_bytes(&vec![b' '; 8 * 1024 * 1024]);
-    conversation.kill();
 }
 
 #[test]

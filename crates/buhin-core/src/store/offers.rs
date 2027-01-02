@@ -2,15 +2,15 @@
 //!
 //! The caller has validated the values and reindexes the part afterwards.
 
+use dodai::text_enum;
 use rusqlite::{OptionalExtension, params};
 
 use super::parts::{OfferKeys, load_part};
+use crate::Tx;
 use crate::error::{ConflictReason, Error, Result};
 use crate::id::{OfferId, PartId, SupplierId};
 use crate::money::{Currency, Money};
 use crate::normalize::{name_key, offer_key, sku_key, url_key};
-use crate::op::Tx;
-use crate::text::text_enum;
 use crate::time::Timestamp;
 use crate::validate;
 
@@ -232,7 +232,7 @@ fn identity_taken(tx: &Tx<'_>, part: PartId, other: OfferId) -> Result<Error> {
     let offers = load_part(tx, part)?.offers;
     let existing = offers.into_iter().find(|offer| offer.id == other);
     Ok(Error::conflict(
-        ConflictReason::UniqueKey,
+        ConflictReason::UniqueKey.as_str(),
         format!("offer `{other}` of this part already is this listing"),
     )
     .with_hint("Set that offer by its id instead, or send another supplier, SKU or URL.")
@@ -320,7 +320,7 @@ mod tests {
             };
             for id in [tx.new_id(), of_another_part] {
                 let error = set_offer(tx, part, Some(id), &offer).unwrap_err();
-                assert_eq!(error.code(), ErrorCode::NotFound);
+                assert_eq!(error.code(), ErrorCode::NOT_FOUND);
                 assert_eq!(error.details()["kind"], "offer");
             }
             assert_eq!(load_part(tx, part).unwrap().offers, []);

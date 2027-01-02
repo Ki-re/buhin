@@ -4,9 +4,9 @@
 mod support;
 
 use axum::http::Method;
-use buhin_core::Buhin;
 use buhin_core::op::CallMeta;
 use serde_json::json;
+
 use support::check::Page;
 use support::forms::{HOSTILE, UNKNOWN};
 use support::http::{Site, set};
@@ -274,7 +274,7 @@ fn a_long_log_paginates_and_keeps_filters() {
 #[test]
 fn a_project_beyond_the_limit_can_still_be_filtered() {
     let site = Site::new();
-    let buhin = Buhin::open(site.home()).unwrap();
+    let buhin = buhin_core::open(site.home()).unwrap();
     for number in 0..501 {
         let project = json!({"name": format!("p{number:03}")});
         let meta = CallMeta {

@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use super::offers::offer_part;
 use super::projects::resolve_project;
-use crate::error::{ConflictReason, Error, Result};
+use crate::Tx;
+use crate::error::{self, ConflictReason, Error, Result};
 use crate::id::{MovementId, OfferId, PartId, ProjectId};
 use crate::model::{self, Allocation, MovementReason, ProjectStatus};
 use crate::money::{Currency, Money};
-use crate::op::Tx;
 use crate::validate;
 
 /// A change of stock to be recorded.
@@ -67,7 +67,7 @@ pub(crate) fn post(tx: &Tx<'_>, movement: Movement) -> Result<Posted> {
         let used = net_use(tx, project_id, part_id)?;
         if quantity > used {
             return Err(Error::conflict(
-                ConflictReason::ReturnExceedsUse,
+                ConflictReason::ReturnExceedsUse.as_str(),
                 format!("the project has {used} of this part to return, not {quantity}"),
             )
             .with_hint("Return at most that many; record other found stock as `adjust`."));
@@ -83,7 +83,7 @@ pub(crate) fn post(tx: &Tx<'_>, movement: Movement) -> Result<Posted> {
         )
     })?;
     if balance_after < 0 {
-        return Err(Error::insufficient_stock([Shortage {
+        return Err(error::insufficient_stock([Shortage {
             part_id,
             requested: -quantity,
             on_hand,
@@ -274,7 +274,7 @@ pub(crate) fn check_offer(tx: &Tx<'_>, offer_id: OfferId, part_id: PartId) -> Re
 /// The refusal of an archived record; for operations that write to one without posting a movement.
 pub(crate) fn archived(kind: &str, name: &str) -> Error {
     Error::conflict(
-        ConflictReason::Archived,
+        ConflictReason::Archived.as_str(),
         format!("the {kind} `{name}` is archived"),
     )
     .with_hint(format!("Restore the {kind} before changing it."))
@@ -380,7 +380,7 @@ mod tests {
             ]);
             for (field, case) in cases {
                 let error = post(tx, case.clone()).unwrap_err();
-                assert_eq!(error.code(), ErrorCode::InvalidInput, "{case:?}");
+                assert_eq!(error.code(), ErrorCode::INVALID_INPUT, "{case:?}");
                 assert_eq!(error.details()["field"], field, "{case:?}");
             }
             assert_eq!(movement_count(tx), 0);
@@ -405,7 +405,7 @@ mod tests {
             ];
             for (kind, case) in cases {
                 let error = post(tx, case).unwrap_err();
-                assert_eq!(error.code(), ErrorCode::NotFound);
+                assert_eq!(error.code(), ErrorCode::NOT_FOUND);
                 assert_eq!(error.details()["kind"], kind);
             }
             let error = post(
@@ -416,7 +416,7 @@ mod tests {
                 },
             )
             .unwrap_err();
-            assert_eq!(error.code(), ErrorCode::InvalidInput);
+            assert_eq!(error.code(), ErrorCode::INVALID_INPUT);
             assert_eq!(error.details()["field"], "offer_id");
             assert_eq!(movement_count(tx), 0);
         });
@@ -473,7 +473,7 @@ mod tests {
                 movement(open_part, 1, Purchase, Some(project)),
             ] {
                 let error = post(tx, case).unwrap_err();
-                assert_eq!(error.code(), ErrorCode::Conflict);
+                assert_eq!(error.code(), ErrorCode::CONFLICT);
                 assert_eq!(error.details()["reason"], "archived");
             }
             assert_eq!(movement_count(tx), 0);
@@ -486,7 +486,7 @@ mod tests {
             let part = add_part(tx, "a");
             post(tx, movement(part, 3, Adjust, None)).unwrap();
             let error = post(tx, movement(part, -5, Lost, None)).unwrap_err();
-            assert_eq!(error.code(), ErrorCode::InsufficientStock);
+            assert_eq!(error.code(), error::INSUFFICIENT_STOCK);
             assert_eq!(
                 error.details()["shortages"],
                 json!([{"part_id": part, "requested": 5, "on_hand": 3, "shortage": 2}])
@@ -507,14 +507,16 @@ mod tests {
         let buhin = home.open();
         {
             // Dropped without a commit: no store has this stock.
-            let transaction = buhin.store().begin(TransactionBehavior::Immediate).unwrap();
-            let tx = &Tx::new(&transaction, buhin.env(), "tester");
+            let scope = buhin
+                .begin(TransactionBehavior::Immediate, "tester")
+                .unwrap();
+            let tx = scope.tx();
             let part = add_part(tx, "a");
             tx.conn()
                 .execute("UPDATE parts SET on_hand = ?1", [i64::MAX])
                 .unwrap();
             let error = post(tx, movement(part, 1, Adjust, None)).unwrap_err();
-            assert_eq!(error.code(), ErrorCode::InvalidInput);
+            assert_eq!(error.code(), ErrorCode::INVALID_INPUT);
             assert_eq!(error.details()["field"], "quantity");
             assert!(error.hint().unwrap().contains("record a smaller quantity"));
             assert_eq!(movement_count(tx), 0);
@@ -539,7 +541,7 @@ mod tests {
 
             post(tx, movement(part, 1, Return, Some(lamp))).unwrap();
             let error = post(tx, movement(part, 5, Return, Some(lamp))).unwrap_err();
-            assert_eq!(error.code(), ErrorCode::Conflict);
+            assert_eq!(error.code(), ErrorCode::CONFLICT);
             assert_eq!(error.details()["reason"], "return_exceeds_use");
             post(tx, movement(part, 4, Return, Some(lamp))).unwrap();
             assert_eq!(net_use(tx, lamp, part).unwrap(), 0);

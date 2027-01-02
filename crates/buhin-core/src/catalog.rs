@@ -5,7 +5,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::text::text_enum;
+use dodai::text_enum;
 
 text_enum! {
     /// How the value of a parameter is read.

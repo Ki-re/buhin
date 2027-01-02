@@ -8,7 +8,7 @@
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 
-use crate::error::{Error, Result};
+use crate::error::{self, Error, Result};
 
 /// The text between two values. The syntax has been checked, so nothing else needs telling apart.
 const BETWEEN: [char; 6] = [' ', '\t', '\n', '\r', ',', ':'];
@@ -23,11 +23,11 @@ impl<'a> Json<'a> {
     /// The whole document, once its syntax is known to be valid.
     pub(super) fn document(bytes: &'a [u8]) -> Result<Self> {
         let text = std::str::from_utf8(bytes)
-            .map_err(|_| Error::package_invalid("", "manifest.json is not UTF-8 text"))?;
+            .map_err(|_| error::package_invalid("", "manifest.json is not UTF-8 text"))?;
         serde_json::from_str::<IgnoredAny>(text).map_err(|error| {
             let (line, column) = (error.line(), error.column());
             let message = format!("manifest.json is not valid JSON at line {line} column {column}");
-            Error::package_invalid("", message)
+            error::package_invalid("", message)
         })?;
         Ok(Self {
             text: text.trim_start_matches(BETWEEN),
@@ -45,7 +45,7 @@ impl<'a> Json<'a> {
 
     /// The error that this value breaks a rule.
     pub(super) fn invalid(&self, rule: &str) -> Error {
-        Error::package_invalid(&self.pointer, format!("`{}` {rule}", self.pointer))
+        error::package_invalid(&self.pointer, format!("`{}` {rule}", self.pointer))
     }
 
     /// Applies a rule of `validate.rs`, or one of its form.
@@ -56,7 +56,7 @@ impl<'a> Json<'a> {
                 .details()
                 .get("field")
                 .and_then(|field| field.as_str());
-            Error::package_invalid(field.unwrap_or(&self.pointer), error.message())
+            error::package_invalid(field.unwrap_or(&self.pointer), error.message())
         })
     }
 

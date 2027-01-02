@@ -3,12 +3,12 @@
 
 mod common;
 
+use buhin_core::home;
 use buhin_core::testkit::TestHome;
+use dodai::testkit::process::Conversation;
 use serde_json::{Value, json};
 
-use common::{
-    Conversation, assert_clean, batch_line, buhin, is_remote, part_count, run_with_stdin,
-};
+use common::{assert_clean, batch_line, buhin, is_remote, part_count, run_with_stdin};
 
 fn part(name: &str) -> Value {
     json!({"name": name, "category": "other"})
@@ -130,14 +130,14 @@ fn an_unusable_store_is_the_error_of_each_line() {
     }
     let test = TestHome::new();
     let text = "this is no database, but a text of some length";
-    std::fs::write(test.home().database(), text).unwrap();
+    std::fs::write(home::database(test.home()), text).unwrap();
     let mut batch = Conversation::start(buhin(test.home().root()).arg("batch"));
     for _ in 0..2 {
         let answer = batch.ask(&json!({"op": "store_info"}));
         assert_eq!(answer["error"]["code"], "store", "{answer}");
     }
     // The next line tries to open the store again.
-    std::fs::remove_file(test.home().database()).unwrap();
+    std::fs::remove_file(home::database(test.home())).unwrap();
     assert_eq!(batch.ask(&json!({"op": "store_info"}))["ok"], true);
     assert!(batch.close().success());
     assert_clean(test.home());

@@ -54,7 +54,7 @@ fn race<T: Send>(
 fn write_as(buhin: &Buhin, op: &str, input: &Value, request: &CallMeta) -> Result<Value> {
     let mut result = buhin.call(op, input.clone(), request);
     for _ in 1..20 {
-        if !matches!(&result, Err(error) if error.code() == ErrorCode::Busy) {
+        if !matches!(&result, Err(error) if error.code() == ErrorCode::BUSY) {
             break;
         }
         result = buhin.call(op, input.clone(), request);

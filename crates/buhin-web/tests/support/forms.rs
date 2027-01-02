@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use axum::body::Body;
 use axum::http::{Method, Request};
+use buhin_core::home;
 use scraper::{ElementRef, Html, Selector};
 use serde_json::{Value, json};
 
@@ -175,7 +176,7 @@ impl Site {
         }
         parts.push(("file", Some(filename), content));
         let answer = self.send(self.multipart_request(&form.action, &parts));
-        assert_eq!(fs::read_dir(self.home().tmp()).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(home::tmp(self.home())).unwrap().count(), 0);
         answer
     }
 

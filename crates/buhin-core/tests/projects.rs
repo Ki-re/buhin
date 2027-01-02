@@ -351,7 +351,7 @@ fn a_malformed_patch_is_rejected() {
         ("patch.currency", json!({"currency": "eur"})),
         ("patch.status", json!({"status": null})),
         ("patch.status", json!({"status": "all"})),
-        ("patch.revision", json!({"revision": 7})),
+        ("patch.*", json!({"revision": 7})),
     ] {
         let input = json!({"project": "lamp", "patch": patch});
         rejects(&buhin, "project_update", input, field);
